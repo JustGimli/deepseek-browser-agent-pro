@@ -56,7 +56,9 @@ const defaults = {
 function loadJson(filePath) {
   try {
     if (fs.existsSync(filePath)) {
-      return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      const value = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected an object');
+      return value;
     }
   } catch {
     console.warn('[deepseek-agent] Could not parse config file: ' + filePath);
@@ -76,7 +78,14 @@ const config = {
   ...projectConfig,  // project overrides global
   // MCP servers merge per server name instead of the project list replacing the global one
   mcpServers: { ...globalConfig.mcpServers, ...projectConfig.mcpServers },
+  SUBAGENT_RATE: { ...defaults.SUBAGENT_RATE, ...globalConfig.SUBAGENT_RATE, ...projectConfig.SUBAGENT_RATE },
 };
+
+for (const key of ['perSec', 'perMin']) {
+  if (!Number.isSafeInteger(config.SUBAGENT_RATE[key]) || config.SUBAGENT_RATE[key] <= 0) {
+    throw new Error(`SUBAGENT_RATE.${key} must be a positive integer`);
+  }
+}
 
 // Remove comment keys from JSON files
 delete config._comment;

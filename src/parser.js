@@ -159,9 +159,30 @@ function stripThinkingBlocks(text) {
 /** Attempt to fix common LLM JSON mistakes */
 function attemptJsonFix(str) {
   try {
-    const fixed = str
-      .replace(/,\s*([}\]])/g, '$1')
-      .replace(/([{,]\s*)(\w+)\s*:/g, '$1"$2":');
+    let fixed = '', inString = false, escaped = false, previous = '';
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i];
+      if (inString) {
+        fixed += ch;
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') { inString = false; previous = '"'; }
+        continue;
+      }
+      if (ch === '"') { inString = true; fixed += ch; continue; }
+      if (ch === ',' && /^\s*[}\]]/.test(str.slice(i + 1))) continue;
+      if ((previous === '{' || previous === ',') && /\w/.test(ch)) {
+        const key = str.slice(i).match(/^(\w+)(?=\s*:)/);
+        if (key) {
+          fixed += JSON.stringify(key[1]);
+          i += key[1].length - 1;
+          previous = '"';
+          continue;
+        }
+      }
+      fixed += ch;
+      if (!/\s/.test(ch)) previous = ch;
+    }
     return JSON.parse(fixed);
   } catch {
     return null;

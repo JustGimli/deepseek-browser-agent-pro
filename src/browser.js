@@ -58,8 +58,6 @@ const SEL = {
     '[data-role="assistant"]',
     '[class*="markdown-content"]',
     '.ds-markdown',
-    '[class*="chat-message"]',
-    '[class*="message-bubble"]',
   ],
 
   // Content element of an assistant reply — the last match is the reply being read
@@ -91,6 +89,7 @@ const SEL = {
 
 // Banner DeepSeek shows when its backend is overloaded
 const BUSY_RE = /server is (temporarily )?(busy|unavailable)|temporarily unavailable/i;
+const USER_MESSAGE = '[data-role="user"], [data-message-author-role="user"], [class*="user-message"], [class*="user"][class*="message"]';
 
 /**
  * Chromium keeps SESSION_DIR/SingletonLock → "host-PID" while a browser uses the profile.
@@ -297,11 +296,19 @@ class DeepSeekBrowser {
 
   // ── Sending Messages ───────────────────────────────────────────────────────
 
-  async sendMessage(text) {
-    if (this.rateLimiter) await this.rateLimiter.take();
+  _checkAbort(signal) {
+    signal?.throwIfAborted();
+    if (this.abort) throw Object.assign(new Error('Stopped by user.'), { name: 'AbortError' });
+  }
+
+  async sendMessage(text, { signal } = {}) {
+    this._checkAbort(signal);
+    if (this.rateLimiter) await this.rateLimiter.take(signal);
+    this._checkAbort(signal);
 
     // Find input element
-    const { el, isTextarea } = await this._findInput();
+    const { el, isTextarea } = await this._findInput(signal);
+    this._checkAbort(signal);
 
     // Click to focus
     await el.click({ force: true });
@@ -310,13 +317,14 @@ class DeepSeekBrowser {
     // Clear existing content
     await this.page.keyboard.press('Control+a');
     await this.page.waitForTimeout(100);
+    this._checkAbort(signal);
 
     if (isTextarea) {
       // Standard textarea — use fill() which is reliable
       await el.fill(text);
     } else {
       // contenteditable div — needs execCommand
-      await this.page.evaluate((element, content) => {
+      await this.page.evaluate(({ element, content }) => {
         element.focus();
         // Select all and delete
         document.execCommand('selectAll', false, null);
@@ -325,23 +333,30 @@ class DeepSeekBrowser {
         document.execCommand('insertText', false, content);
         // Belt-and-suspenders: fire input event manually
         element.dispatchEvent(new InputEvent('input', { bubbles: true, data: content }));
-      }, el, text);
+      }, { element: el, content: text });
     }
 
     await this.page.waitForTimeout(config.SEND_DELAY);
+    this._checkAbort(signal);
+    this._responseSelector = null;
+    this._responseBaseline = await this._getMessageCount();
+    this._checkAbort(signal);
 
     // Try send button, fall back to Enter
-    const clicked = await this._clickSendButton();
+    const clicked = await this._clickSendButton(signal);
     if (!clicked) {
+      this._checkAbort(signal);
       // DeepSeek uses plain Enter to submit (Shift+Enter for newlines)
       await this.page.keyboard.press('Enter');
     }
 
     await this.page.waitForTimeout(500);
+    this._checkAbort(signal);
   }
 
-  async _findInput() {
+  async _findInput(signal) {
     for (const sel of SEL.chatInput) {
+      this._checkAbort(signal);
       try {
         const el = await this.page.waitForSelector(sel, { timeout: 4_000, state: 'visible' });
         if (!el) continue;
@@ -365,11 +380,13 @@ class DeepSeekBrowser {
     );
   }
 
-  async _clickSendButton() {
+  async _clickSendButton(signal) {
     for (const sel of SEL.sendButton) {
+      this._checkAbort(signal);
       try {
         const el = await this.page.$(sel);
         if (el && await el.isVisible() && await el.isEnabled()) {
+          this._checkAbort(signal);
           await el.click();
           return true;
         }
@@ -384,101 +401,84 @@ class DeepSeekBrowser {
    * Wait until DeepSeek finishes generating and return the response text.
    *
    * Algorithm:
-   *  1. Record how many assistant messages are on the page right now.
+   *  1. Use the assistant-message count captured before submission.
    *  2. Wait until a new message appears (count goes up).
    *  3. Poll the last message text every 500 ms.
    *  4. When the text has not changed for STABLE_DELAY ms AND
    *     no stop/loading indicator is visible → done.
    */
-  async waitForResponse(expectNew = true) {
-    const timeout     = config.RESPONSE_TIMEOUT;
-    const stableDelay = config.STABLE_DELAY;
-    const start       = Date.now();
+  async waitForResponse(expectNew = true, { signal } = {}) {
+    const timeout = config.RESPONSE_TIMEOUT;
+    if (this._responseBaseline == null) throw new Error('No message has been sent in this chat.');
+    let deadline = Date.now() + timeout;
+    let lastText = '', stableStart = null, busyRetries = 0;
+    // Re-reads use the same pre-send baseline, never a count captured after submission.
+    let appeared = !expectNew;
+    try {
+      while (Date.now() < deadline) {
+        this._checkAbort(signal);
+        if (await this._handleServerBusy(signal)) {
+          if (++busyRetries > config.BUSY_MAX_RETRIES) {
+            throw new Error(`DeepSeek server still unavailable after ${config.BUSY_MAX_RETRIES} retries.`);
+          }
+          lastText = '';
+          stableStart = null;
+          deadline = Math.max(deadline, Date.now() + timeout / 2);
+          await this.page.waitForTimeout(config.BUSY_RETRY_DELAY);
+          continue;
+        }
 
-    // ── Phase 1: wait for a new message to appear ──────────────────────────
-    //  Skipped on a re-read (expectNew=false): the message already exists, so
-    //  waiting for the count to rise would just burn the 12 s timeout.
-    if (expectNew) {
-      const initialCount = await this._getMessageCount();
-      let   appeared     = false;
-
-      while (Date.now() - start < 12_000 && !this.abort) {
         const count = await this._getMessageCount();
-        if (count > initialCount) { appeared = true; break; }
-        await this.page.waitForTimeout(400);
-      }
-
-      if (!appeared) logger.warn('Response may have been delayed — continuing to wait...');
-    }
-
-    // ── Phase 2: wait for text to stabilise ───────────────────────────────
-    let lastText    = '';
-    let stableStart = null;
-    let dotCount    = 0;
-    let busyRetries = 0;
-    let deadline    = start + timeout;
-
-    while (Date.now() < deadline) {
-      if (this.abort) { await this._clickStop(); break; }
-      // Server busy banner → click Continue and keep waiting (never "done")
-      if (await this._handleServerBusy()) {
-        if (++busyRetries > config.BUSY_MAX_RETRIES) {
-          throw new Error(`DeepSeek server still unavailable after ${config.BUSY_MAX_RETRIES} retries.`);
+        if (count <= this._responseBaseline) {
+          await this.page.waitForTimeout(400);
+          continue;
         }
-        lastText    = '';
-        stableStart = null;
-        deadline    = Math.max(deadline, Date.now() + timeout / 2);
-        await this.page.waitForTimeout(config.BUSY_RETRY_DELAY);
-        continue;
-      }
-
-      const text = await this._extractLastMessage();
-
-      if (text !== lastText) {
-        lastText    = text;
-        stableStart = null;
-      } else if (text.length > 0) {
-        if (!stableStart) stableStart = Date.now();
-        else if (Date.now() - stableStart >= stableDelay) {
-          // Confirmed done only if DeepSeek stopped AND the text isn't a tool
-          // call still mid-stream (a server-lag pause can look "stable").
-          // ponytail: on a false positive we just wait to RESPONSE_TIMEOUT and
-          // return anyway — correct, only slower in that rare case.
-          if (!await this._isGenerating() && !looksIncompleteToolCall(text)) break;
-          stableStart = null;                       // still generating, reset
+        appeared = true;
+        const text = await this._extractLastMessage();
+        this._checkAbort(signal);
+        if (text !== lastText) {
+          lastText = text;
+          stableStart = Date.now();
+        } else if (text.length > 0 && stableStart != null &&
+                   Date.now() - stableStart >= config.STABLE_DELAY) {
+          const generating = await this._isGenerating();
+          this._checkAbort(signal);
+          if (!generating && !looksIncompleteToolCall(text)) return this._cleanText(text);
         }
+        logger.thinking(`Receiving response  (${text.length} chars)`);
+        await this.page.waitForTimeout(500);
       }
-
-      // Progress indicator
-      dotCount = (dotCount + 1) % 4;
-      logger.thinking(`Receiving response${'.'.repeat(dotCount)}  (${text.length} chars)`);
-
-      await this.page.waitForTimeout(500);
+      this._checkAbort(signal);
+      throw new Error(`DeepSeek response timed out after ${timeout} ms (${appeared ? 'response unfinished' : 'no new response'}).`);
+    } catch (err) {
+      if (this.abort || signal?.aborted) await this._clickStop();
+      throw err;
+    } finally {
+      logger.clearLine();
     }
-
-    logger.clearLine();
-
-    const final = await this._extractLastMessage();
-    return this._cleanText(final);
   }
 
   // ── DOM Extraction ─────────────────────────────────────────────────────────
 
   /** Count how many "response" blocks are visible */
   async _getMessageCount() {
-    return await this.page.evaluate(candidates => {
+    const result = await this.page.evaluate(({ candidates, userSelector }) => {
       for (const sel of candidates) {
-        const els = document.querySelectorAll(sel);
-        if (els.length > 0) return els.length;
+        const els = [...document.querySelectorAll(sel)].filter(el => !el.closest(userSelector));
+        if (els.length > 0) return { selector: sel, count: els.length };
       }
-      // Broad fallback
-      return document.querySelectorAll('[class*="message"]').length;
-    }, SEL.assistantMessage);
+      return { count: 0 };
+    }, {
+      candidates: this._responseSelector ? [this._responseSelector] : [...SEL.assistantContent, ...SEL.assistantMessage],
+      userSelector: USER_MESSAGE,
+    });
+    if (result.selector) this._responseSelector = result.selector;
+    return result.count;
   }
 
   /** Extract the text of the last assistant message — including code blocks */
   async _extractLastMessage() {
-    return await this.page.evaluate(directSelectors => {
+    return await this.page.evaluate(({ directSelectors, userSelector }) => {
 
       // ── Helper: get all text including code blocks ────────────────────────
       // Walks the DOM and reconstructs text, re-adding fence markers for code
@@ -561,10 +561,10 @@ class DeepSeekBrowser {
 
       // ── Attempt 1: Specific assistant-message selectors ──────────────────
       for (const sel of directSelectors) {
-        const els = document.querySelectorAll(sel);
+        const els = [...document.querySelectorAll(sel)].filter(el => !el.closest(userSelector));
         if (els.length > 0) {
-          const t = getFullText(els[els.length - 1]);
-          if (t.length > 10) return t;
+          // An empty new reply must not fall back to an older, nonempty message.
+          return getFullText(els[els.length - 1]);
         }
       }
 
@@ -596,7 +596,7 @@ class DeepSeekBrowser {
       }
 
       return '';
-    }, SEL.assistantContent);
+    }, { directSelectors: this._responseSelector ? [this._responseSelector] : SEL.assistantContent, userSelector: USER_MESSAGE });
   }
 
   /** Click DeepSeek's "stop generating" button if it is showing */
@@ -610,7 +610,7 @@ class DeepSeekBrowser {
   }
 
   /** If the "server unavailable" banner is up, click Continue/Retry. Returns true if banner seen. */
-  async _handleServerBusy() {
+  async _handleServerBusy(signal) {
     // Only short, visible elements outside chat markdown/code count — the model's own
     // reply (or files it read) can contain the phrase and must not trigger this.
     const busy = await this.page.evaluate(re => {
@@ -630,6 +630,7 @@ class DeepSeekBrowser {
     if (!await btn.isVisible().catch(() => false)) return false;
 
     logger.warn('DeepSeek: server unavailable — clicking Continue...');
+    this._checkAbort(signal);
     try { await btn.click({ timeout: 3_000 }); } catch {}
     return true;
   }

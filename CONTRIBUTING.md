@@ -54,6 +54,12 @@ The tool is automatically included in the AI's system prompt — no other files 
 - Update `README.md` if you add a new tool or config option
 - Run `npm test` and try your change manually before submitting
 
+`npm test` includes local Chromium input tests, with no DeepSeek login or external
+page access. Those tests skip if Chromium is not installed; run
+`npx playwright install chromium` to include them. Release checks should run the
+full suite on Node.js 18 and the current development version. Passing local tests
+does not verify the live DeepSeek UI or Windows behavior.
+
 ## Reporting Bugs
 
 Open a GitHub issue and include:

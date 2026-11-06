@@ -30,6 +30,12 @@ const A = {
 const c  = (code, text) => `${A[code]}${text}${A.reset}`;
 const cb = (code, text) => `${A.bold}${A[code]}${text}${A.reset}`;
 
+// Strip terminal commands from external text before adding our own styles.
+// Node 18's VT stripper does not fully consume OSC strings terminated by ST.
+const safeText = value => stripVTControlCharacters(String(value)
+  .replace(/(?:\x1b\]|\x9d)[\s\S]*?(?:\x07|\x1b\\|\x9c|$)/g, ''))
+  .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
+
 // ── Helpers ──────────────────────────────────────────────────────────────────
 function truncDisplay(str, max = 400) {
   if (!str) return '';
@@ -109,7 +115,7 @@ function renderTable(rows) {
 
 /** Terminal markdown: headings with background, tables, code blocks, inline chips */
 function renderMarkdown(md) {
-  const lines = String(md).split('\n');
+  const lines = safeText(md).split('\n');
   const out   = [];
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -159,14 +165,14 @@ ${c('cyan','╚═════════════════════�
   },
 
   header(msg) {
-    console.log(`\n${c('blue','▍')} ${tag()}${c('white', msg)}\n`);
+    console.log(`\n${c('blue','▍')} ${tag()}${c('white', safeText(msg))}\n`);
   },
 
-  info(msg)    { console.log(`${c('lblue','  ℹ ')} ${tag()}${msg}`); },
-  success(msg) { console.log(`${c('lgreen','  ✓ ')} ${tag()}${c('lgreen', msg)}`); },
-  warn(msg)    { console.log(`${c('lyellow','  ⚠ ')} ${tag()}${c('lyellow', msg)}`); },
-  error(msg)   { console.log(`${c('lred','  ✗ ')} ${tag()}${c('lred', msg)}`); },
-  dim(msg)     { console.log(`${A.dim}    ${tag()}${msg}${A.reset}`); },
+  info(msg)    { console.log(`${c('lblue','  ℹ ')} ${tag()}${safeText(msg)}`); },
+  success(msg) { console.log(`${c('lgreen','  ✓ ')} ${tag()}${c('lgreen', safeText(msg))}`); },
+  warn(msg)    { console.log(`${c('lyellow','  ⚠ ')} ${tag()}${c('lyellow', safeText(msg))}`); },
+  error(msg)   { console.log(`${c('lred','  ✗ ')} ${tag()}${c('lred', safeText(msg))}`); },
+  dim(msg)     { console.log(`${A.dim}    ${tag()}${safeText(msg)}${A.reset}`); },
 
   /** Spinner-style line (overwrites itself with \r) — off under a subagent, they'd fight over one line */
   thinking(msg) {
@@ -187,26 +193,29 @@ ${c('cyan','╚═════════════════════�
   // ── Tool call display ───────────────────────────────────────────────────────
   /** Model's commentary before a tool call */
   thought(msg) {
+    msg = safeText(msg);
     const text = msg.length > 1500 ? msg.slice(0, 1500) + '…' : msg;
     console.log('\n' + renderMarkdown(text).split('\n').map(l => `${c('gray', '▏')} ${l}`).join('\n'));
   },
 
   toolCall(name, args = {}) {
+    name = safeText(name);
     const keys = ['path', 'command', 'url', 'query', 'pattern', 'file'];
     const key  = keys.find(k => typeof args[k] === 'string') || Object.keys(args).find(k => typeof args[k] === 'string');
-    const main = key ? String(args[key]).replace(/\s+/g, ' ') : '';
+    const main = key ? safeText(args[key]).replace(/\s+/g, ' ') : '';
     // Compact the remaining args: long/multiline values become "+N lines" / "N chars"
     const rest = Object.keys(args).filter(k => k !== key).map(k => {
-      const v = typeof args[k] === 'string' ? args[k] : JSON.stringify(args[k]);
-      if (v.includes('\n')) return `${k} +${v.split('\n').length}L`;
-      return v.length > 24 ? `${k} ${v.length}ch` : `${k}=${v}`;
+      const v = safeText(typeof args[k] === 'string' ? args[k] : JSON.stringify(args[k]));
+      const label = safeText(k);
+      if (v.includes('\n')) return `${label} +${v.split('\n').length}L`;
+      return v.length > 24 ? `${label} ${v.length}ch` : `${label}=${v}`;
     }).join(' ');
     const shown = main.length > 60 ? main.slice(0, 60) + '…' : main;
     console.log(`\n${c('lmagenta','●')} ${tag()}${name}${c('gray', '(' + shown + ')')}${rest ? c('gray', '  ' + truncDisplay(rest, 60)) : ''}`);
   },
 
   toolResult(result, isError = false) {
-    const lines = String(result).split('\n');
+    const lines = safeText(result).split('\n');
     const color = isError ? 'lred' : 'gray';
     const max   = isError ? 6 : 8;
     lines.slice(0, max).forEach((l, i) => {

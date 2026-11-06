@@ -1,6 +1,8 @@
 // src/rateLimiter.js — shared send throttle for one DeepSeek account across its tabs
 'use strict';
 
+const { setTimeout: delay } = require('node:timers/promises');
+
 /**
  * Token-bucket over a sliding log of timestamps. One instance is shared by the
  * main tab and every subagent tab of the SAME account, so N parallel tabs never
@@ -8,14 +10,18 @@
  */
 class RateLimiter {
   constructor({ perSec, perMin }) {
+    if (![perSec, perMin].every(n => Number.isSafeInteger(n) && n > 0)) {
+      throw new Error('Rate limits must be positive integers');
+    }
     this.perSec = perSec;
     this.perMin = perMin;
     this.hits   = []; // timestamps (ms) of sends granted so far
   }
 
   /** Resolves once a slot is free under both caps, then reserves it. */
-  async take() {
+  async take(signal) {
     for (;;) {
+      signal?.throwIfAborted();
       const now = Date.now();
       this.hits = this.hits.filter(t => now - t < 60_000);
       const inLastSec = this.hits.filter(t => now - t < 1_000);
@@ -28,7 +34,7 @@ class RateLimiter {
       const blockedBySec = inLastSec.length >= this.perSec;
       const oldest       = blockedBySec ? inLastSec[0] : this.hits[0];
       const windowMs      = blockedBySec ? 1_000 : 60_000;
-      await new Promise(r => setTimeout(r, Math.max(50, oldest + windowMs - now)));
+      await delay(Math.max(50, oldest + windowMs - now), undefined, { signal });
     }
   }
 }

@@ -104,3 +104,12 @@ test('mid-stream read cut after an inner ``` is incomplete', () => {
   const cut = writeReadme.slice(0, writeReadme.indexOf('npm'));
   assert.strictEqual(parseResponse(`${FENCE}tool_call\n${cut}`).type, 'incomplete');
 });
+
+test('JSON repair preserves string contents, escapes and inner object syntax', () => {
+  const content = 'keep,} literally; keep,] too; {key: value}; \\"quote\\"; \\\\; ```\nпривет';
+  const raw = 'tool_call\n{name:"write_file",args:{path:"x.txt",content:' + JSON.stringify(content) + ',},}';
+  const result = parseResponse(raw);
+  assert.strictEqual(result.type, 'tool_call');
+  assert.strictEqual(result.args.content, content);
+  assert.strictEqual(result.args.path, 'x.txt');
+});

@@ -88,6 +88,10 @@ class DeepSeekAgent {
     this.browser.abort = false;
     try {
       return await this._runLoop(task);
+    } catch (err) {
+      if (!this._abort) throw err;
+      await this.browser._clickStop?.();
+      return this._stopped();
     } finally {
       this._running = false; // also on throw, so stop() / Ctrl+C behave after a failed task
     }
@@ -124,7 +128,7 @@ class DeepSeekAgent {
       this._showContext();
 
       // Wait for response from DeepSeek
-      const rawResponse = await this.browser.waitForResponse(expectNew);
+      const rawResponse = await this.browser.waitForResponse(expectNew, { signal: this._ctrl.signal });
       expectNew = true;
       this._saveHistory();
       if (this._abort) return this._stopped();
@@ -161,6 +165,7 @@ class DeepSeekAgent {
         let isError = false;
 
         try {
+          this._ctrl.signal.throwIfAborted();
           result  = await executeTool(parsed.name, parsed.args, { signal: this._ctrl.signal, isSubagent: !!this.options.subagentInfo });
           logger.toolResult(result);
         } catch (err) {
@@ -170,6 +175,7 @@ class DeepSeekAgent {
         }
 
         // Feed result back
+        if (this._abort) return this._stopped();
         const feedbackMsg = this.conversation.addToolResult(parsed.name, result, isError);
         await this._send(feedbackMsg);
         continue;
@@ -371,7 +377,7 @@ class DeepSeekAgent {
         await runTask(task);
       } catch (err) {
         logger.error(`Task failed: ${err.message}`);
-        if (config.DEBUG) console.error(err);
+        if (config.DEBUG) logger.error(err.stack || err);
       }
     }
 
@@ -396,6 +402,7 @@ class DeepSeekAgent {
 
   /** Send a message; if the chat is >= CONTEXT_ROLLOVER of the limit, hand off to a fresh chat first. */
   async _send(msg) {
+    this._ctrl.signal.throwIfAborted();
     if (this._inbox.length) {
       const notes = this._inbox.splice(0).join('\n');
       msg += '\n\nMESSAGE FROM THE USER (sent while you were working — take it into account now):\n' + notes;
@@ -405,24 +412,32 @@ class DeepSeekAgent {
     const projected = this.conversation.estimatedTokens + Math.ceil(msg.length / 3);
     if (projected / config.CONTEXT_LIMIT >= config.CONTEXT_ROLLOVER) {
       try { return await this._rollover(msg); }
-      catch (err) { logger.warn(`Rollover failed (${err.message}) — continuing in the same chat`); }
+      catch (err) {
+        this._ctrl.signal.throwIfAborted();
+        logger.warn(`Rollover failed (${err.message}) — continuing in the same chat`);
+      }
     }
-    return this.browser.sendMessage(msg);
+    this._ctrl.signal.throwIfAborted();
+    return this.browser.sendMessage(msg, { signal: this._ctrl.signal });
   }
 
   /** Ask DeepSeek for a handoff summary, then continue in a new chat with system prompt + summary. */
   async _rollover(pendingMsg) {
+    this._ctrl.signal.throwIfAborted();
     logger.warn(`Context ≥ ${Math.round(config.CONTEXT_ROLLOVER * 100)}% — summarizing and moving to a new chat...`);
     await this.browser.sendMessage(
       'CONTEXT HANDOFF. Do NOT call any tools. Write a compact plain-text summary of this whole conversation ' +
       'so a fresh chat can continue seamlessly: 1) the user\'s goal, 2) what is done (files created/changed, ' +
       'commands run, results), 3) current state and known problems/errors, 4) exact remaining steps, ' +
-      '5) important paths, names and decisions.'
+      '5) important paths, names and decisions.',
+      { signal: this._ctrl.signal }
     );
-    const summary = await this.browser.waitForResponse();
+    const summary = await this.browser.waitForResponse(true, { signal: this._ctrl.signal });
+    this._ctrl.signal.throwIfAborted();
     if (!summary || summary.trim().length < 50) throw new Error('empty summary');
 
     await this.browser.newChat();
+    this._ctrl.signal.throwIfAborted();
     this.conversation = new ConversationManager();
     const original    = (this._chatTask || '').replace(/^↪ /, '');
     this._chatTask    = '↪ ' + original; // history marks the continuation chat
@@ -438,7 +453,7 @@ class DeepSeekAgent {
     ].join('\n');
     const first = this.conversation.buildFirstMessage(task, this._getWorkingDirListing());
     logger.success('New chat started with summary.');
-    return this.browser.sendMessage(first);
+    return this.browser.sendMessage(first, { signal: this._ctrl.signal });
   }
 
   _showContext() {

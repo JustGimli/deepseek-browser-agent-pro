@@ -4,9 +4,7 @@
 
 const path         = require('path');
 const fs           = require('fs');
-const config       = require('./config');
 const logger       = require('./logger');
-const DeepSeekAgent = require('./agent');
 
 // ─────────────────────────────────────────────
 //  Parse CLI arguments
@@ -47,6 +45,7 @@ function parseArgs(argv) {
       case '-d':
       case '--dir':
         opts.workingDir = args[++i];
+        if (!opts.workingDir || opts.workingDir.startsWith('-')) throw new Error('--dir requires a directory path');
         break;
 
       case '-t':
@@ -146,18 +145,22 @@ async function main() {
     process.exit(0);
   }
 
+  // Select the project before any module loads its configuration.
+  if (opts.workingDir) {
+    const resolved = path.resolve(opts.workingDir);
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+      throw new Error(`Working directory is not a directory: ${resolved}`);
+    }
+    process.chdir(resolved);
+  }
+  const config = require('./config');
+  const DeepSeekAgent = require('./agent');
+
   // ── Apply options to config ────────────────────────────────────────────────
   if (opts.debug)      config.DEBUG    = true;
   if (opts.headless)   config.HEADLESS = true;
   if (opts.subagents) config.SUBAGENTS_ENABLED = true;
-  if (opts.workingDir) {
-    const resolved = path.resolve(opts.workingDir);
-    if (!fs.existsSync(resolved)) {
-      logger.error(`Working directory not found: ${resolved}`);
-      process.exit(1);
-    }
-    config.WORKING_DIR = resolved;
-  }
+  if (opts.workingDir) config.WORKING_DIR = process.cwd();
 
   // ── Banner ─────────────────────────────────────────────────────────────────
   logger.banner();
@@ -182,12 +185,12 @@ async function main() {
   process.on('SIGTERM', () => shutdown(0));
   process.on('uncaughtException', async err => {
     logger.error(`Uncaught error: ${err.message}`);
-    if (config.DEBUG) console.error(err.stack);
+    if (config.DEBUG) logger.error(err.stack);
     await shutdown(1);
   });
   process.on('unhandledRejection', async reason => {
     logger.error(`Unhandled rejection: ${reason}`);
-    if (config.DEBUG) console.error(reason);
+    if (config.DEBUG) logger.error(reason?.stack || reason);
     await shutdown(1);
   });
 
@@ -212,7 +215,7 @@ async function main() {
     await agent.init();
   } catch (err) {
     logger.error(`Failed to launch browser: ${err.message}`);
-    if (config.DEBUG) console.error(err.stack);
+    if (config.DEBUG) logger.error(err.stack);
     process.exit(1);
   }
 
@@ -225,11 +228,14 @@ async function main() {
     }
   } catch (err) {
     logger.error(`Agent error: ${err.message}`);
-    if (config.DEBUG) console.error(err.stack);
+    if (config.DEBUG) logger.error(err.stack);
     await shutdown(1);
   }
 
   await shutdown(0);
 }
 
-main();
+main().catch(err => {
+  logger.error(err.message);
+  process.exitCode = 1;
+});

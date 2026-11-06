@@ -20,9 +20,21 @@ This project uses [Semantic Versioning](https://semver.org/).
 - Starting a second instance on the same `SESSION_DIR` fails fast with a clear message instead of opening a window in the running browser and failing with "context closed"
 
 ### Fixed
+- A delayed or missing DeepSeek reply could replay the previous tool call. Replies are now matched against the assistant-message count captured before sending; timeouts reject missing or unfinished replies instead of executing stale text
+- Esc / `/stop` cancels queued rate-limit waits and prevents tool feedback, rollover or another prompt from being sent after cancellation, including in subagents
+- JSON repair preserves quoted file contents and escape sequences while repairing trailing commas and unquoted keys
+- Sending to a `contenteditable` chat input failed with Playwright's "Too many arguments" error
+- `--dir` now selects the project before loading its configuration; non-directory paths and missing `--dir` arguments fail clearly
+- Partial `SUBAGENT_RATE` settings merge with global/default values; invalid limits fail clearly instead of hanging
+- Malformed MCP messages such as `null` no longer crash the agent; closing a server rejects pending requests and clears their timers
+- External text is stripped of terminal control sequences (including screen clearing and OSC clipboard commands) before logger formatting
 - `browser_*` tools could treat a subagent's DeepSeek chat tab as an agent tab (switch into it after an action, or close it via `browser_tab close` / `browser_close`), breaking that subagent
 - Esc / `/stop` now stops running subagents too, not only the main task
 - Subagent chats no longer fill `/history`
+
+### Tests
+- Regression coverage for reply freshness, cancellation, JSON repair, configuration, MCP message validation and terminal output
+- Local Chromium tests for textarea/contenteditable input and immediate identical replies; browser tests skip with a clear reason if Chromium is not installed
 
 ## [1.1.2] — 2026-10-15
 

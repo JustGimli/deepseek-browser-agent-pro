@@ -1,0 +1,81 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const Agent = require('../src/agent');
+const Browser = require('../src/browser');
+const config = require('../src/config');
+const { TOOLS, registerTool } = require('../src/tools');
+const { SubagentPool } = require('../src/subagents');
+const { RateLimiter } = require('../src/rateLimiter');
+
+test('stop during a tool prevents feedback and further tool execution', async t => {
+  const agent = new Agent();
+  const sent = [];
+  let calls = 0;
+  agent.browser = {
+    sendMessage: async msg => sent.push(msg),
+    waitForResponse: async () => 'tool_call\n{"name":"audit_stop","args":{}}',
+    page: { url: () => '' },
+  };
+  registerTool('audit_stop', { parameters: {}, execute: async () => { calls++; agent.stop(); throw new Error('cancelled'); } });
+  t.after(() => delete TOOLS.audit_stop);
+  assert.equal(await agent.run('test cancellation'), 'Stopped by user.');
+  assert.equal(sent.length, 1);
+  assert.equal(calls, 1);
+  assert.equal(agent._running, false);
+});
+
+test('stop during rollover does not create a chat or send fallback messages', async t => {
+  const oldLimit = config.CONTEXT_LIMIT;
+  config.CONTEXT_LIMIT = 1;
+  t.after(() => { config.CONTEXT_LIMIT = oldLimit; });
+  const agent = new Agent();
+  let sends = 0;
+  agent.browser = {
+    sendMessage: async () => { sends++; },
+    waitForResponse: async () => { agent.stop(); return 'summary '.repeat(20); },
+    newChat: async () => assert.fail('must not open a chat after stop'),
+  };
+  assert.equal(await agent.run('rollover cancellation'), 'Stopped by user.');
+  assert.equal(sends, 1);
+});
+
+test('main agent exits a rate-limit wait when stopped', async () => {
+  const agent = new Agent();
+  agent.browser.rateLimiter = new RateLimiter({ perSec: 1, perMin: 1 });
+  await agent.browser.rateLimiter.take();
+  agent.browser._findInput = async () => assert.fail('cancelled request must never reach input');
+  agent.browser._clickStop = async () => {};
+  const run = agent.run('queued send');
+  agent.stop();
+  assert.equal(await run, 'Stopped by user.');
+});
+
+for (const phase of ['tool', 'rate limiter']) {
+  test(`parent stop cancels a subagent during ${phase} and closes its tab`, async t => {
+    const controller = new AbortController();
+    let closed = false, sends = 0;
+    const tab = new Browser();
+    tab.page = { url: () => '', close: async () => { closed = true; } };
+    tab._clickStop = async () => {};
+    tab.rateLimiter = new RateLimiter({ perSec: 1, perMin: 1 });
+    if (phase === 'rate limiter') {
+      await tab.rateLimiter.take();
+      tab._findInput = async () => assert.fail('must not send after parent stop');
+    } else {
+      tab.sendMessage = async () => { sends++; };
+      tab.waitForResponse = async () => 'tool_call\n{"name":"audit_sub_stop","args":{}}';
+      registerTool('audit_sub_stop', { parameters: {}, execute: async () => { controller.abort(); return 'cancelled'; } });
+      t.after(() => delete TOOLS.audit_sub_stop);
+    }
+    const pool = new SubagentPool({ rateLimiter: tab.rateLimiter, openTab: async () => tab });
+    const run = pool.spawn('test child cancellation', 0, 1, controller.signal);
+    if (phase === 'rate limiter') {
+      await new Promise(resolve => setImmediate(resolve));
+      controller.abort();
+    }
+    assert.equal(await run, 'Stopped by user.');
+    assert.equal(sends, phase === 'tool' ? 1 : 0);
+    assert.equal(closed, true);
+  });
+}

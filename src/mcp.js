@@ -42,6 +42,15 @@ class McpServer {
   _onLine(line) {
     let msg;
     try { msg = JSON.parse(line); } catch { return; } // non-JSON noise on stdout
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg) ||
+        msg.jsonrpc !== '2.0' ||
+        (msg.id != null && typeof msg.id !== 'string' && typeof msg.id !== 'number') ||
+        (msg.method !== undefined ? typeof msg.method !== 'string' :
+          msg.id == null || (Object.hasOwn(msg, 'result') === Object.hasOwn(msg, 'error'))) ||
+        (Object.hasOwn(msg, 'error') && (!msg.error || typeof msg.error !== 'object'))) {
+      logger.warn(`MCP ${this.name}: ignored malformed JSON-RPC message`);
+      return;
+    }
 
     // Request / notification from the server: answer ping, refuse the rest (sampling, roots…)
     if (msg.method) {
@@ -112,7 +121,7 @@ class McpServer {
   }
 
   close() {
-    if (!this.dead) this.dead = new Error(`MCP server "${this.name}" closed`);
+    this._failAll('closed');
     this.proc.stdin.end();
     this.proc.kill();
   }

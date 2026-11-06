@@ -173,6 +173,16 @@ Drop `deepseek-agent.config.json` in your project root:
 }
 ```
 
+`--dir <path>` selects that project's configuration before the agent starts. Without
+`--dir`, the configuration is read from the current directory. CLI flags override
+project settings, which override global settings and then built-in defaults.
+Relative session paths are resolved from the selected project directory.
+
+`SUBAGENT_RATE` merges `perSec` and `perMin` separately across defaults, global and
+project settings. For example, `"SUBAGENT_RATE": { "perSec": 1 }` keeps the default
+120-per-minute cap unless the global config sets another value. Both limits must
+be positive integers. Waiting for a send slot can be cancelled with Esc / `/stop`.
+
 ### All settings
 
 | Setting | Default | Description |
@@ -375,7 +385,7 @@ node src/index.js --interactive
 
 ### Areas that need work
 
-- 🧪 **Tests** — parser, file/shell tools, `read_url` and the MCP client are covered; browser tools, the agent loop and subagents need tests
+- 🧪 **Tests** — parser, file/shell tools, `read_url`, MCP, config, logger, response freshness and agent/subagent cancellation are covered; broader browser-tool and live DeepSeek integration coverage is welcome
 - 🎨 **UI selector resilience** — DeepSeek updates their UI occasionally; better selector strategies are welcome
 - 🔌 **More tools** — image generation, database tools, MCP over HTTP, etc.
 - 🌐 **Other AI frontends** — adapting the browser layer to work with other free AI chats

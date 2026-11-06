@@ -10,6 +10,9 @@ const rl = require('readline').createInterface({ input: process.stdin });
 const send = msg => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
 
 process.stdout.write('not json noise\n');
+for (const bad of [null, [], 42, 'noise', {}, { jsonrpc: '2.0', id: {}, result: {} }, { jsonrpc: '2.0', id: 1, error: null }]) {
+  process.stdout.write(JSON.stringify(bad) + '\n');
+}
 rl.on('line', line => {
   const { id, method, params } = JSON.parse(line);
   if (method === 'initialize') return send({ id, result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'fake', version: '0' } } });
@@ -19,6 +22,7 @@ rl.on('line', line => {
   }] } });
   if (method === 'tools/call') {
     const { text, mode } = params.arguments;
+    if (text === 'hang') return;
     if (text === 'fail') return send({ id, result: { isError: true, content: [{ type: 'text', text: 'boom' }] } });
     return send({ id, result: { content: [{ type: 'text', text: mode === 'loud' ? text.toUpperCase() : text }] } });
   }
@@ -41,4 +45,9 @@ test('MCP stdio server tools are registered and callable', async t => {
   assert.strictEqual(await executeTool('mcp__fake_server__echo', { text: 'hi', mode: 'loud' }), 'HI');
   await assert.rejects(executeTool('mcp__fake_server__echo', { text: 'fail' }), /boom/);
   assert.ok(!Object.keys(TOOLS).some(n => n.startsWith('mcp__broken__')), 'failed server registers nothing');
+
+  const pending = executeTool('mcp__fake_server__echo', { text: 'hang' });
+  const rejected = assert.rejects(pending, /closed/);
+  closeMcp();
+  await rejected;
 });
