@@ -131,7 +131,7 @@ class DeepSeekBrowser {
     const sessionDir = path.resolve(config.SESSION_DIR);
     assertProfileFree(sessionDir);
 
-    this.context = await chromium.launchPersistentContext(sessionDir, {
+    const launchOpts = {
       headless      : config.HEADLESS,
       viewport      : { width: 1280, height: 900 },
       userAgent     : [
@@ -145,7 +145,17 @@ class DeepSeekBrowser {
         '--disable-default-apps',
       ],
       ignoreDefaultArgs: ['--enable-automation'],
-    });
+    };
+    try {
+      this.context = await chromium.launchPersistentContext(sessionDir, launchOpts);
+    } catch (err) {
+      // Playwright was updated but its browser build was never downloaded.
+      if (!/Executable doesn't exist/.test(err.message)) throw err;
+      logger.warn('Chromium for this Playwright version is missing — downloading it (one time)...');
+      const cli = path.join(path.dirname(require.resolve('playwright/package.json')), 'cli.js');
+      require('child_process').execFileSync(process.execPath, [cli, 'install', 'chromium'], { stdio: 'inherit' });
+      this.context = await chromium.launchPersistentContext(sessionDir, launchOpts);
+    }
 
     // Grab existing page or open a new one
     const pages   = this.context.pages();
