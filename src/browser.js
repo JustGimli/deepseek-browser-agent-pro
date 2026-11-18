@@ -364,7 +364,7 @@ class DeepSeekBrowser {
     this._checkAbort(signal);
   }
 
-  async _findInput(signal) {
+  async _tryFindInput(signal) {
     for (const sel of SEL.chatInput) {
       this._checkAbort(signal);
       try {
@@ -375,6 +375,30 @@ class DeepSeekBrowser {
         return { el, isTextarea: tagName === 'textarea' && !isContentEditable };
       } catch {}
     }
+    return null;
+  }
+
+  async _findInput(signal) {
+    let found = await this._tryFindInput(signal);
+    if (found) return found;
+
+    // Recover once: the tab may be stuck after a "server unavailable" stall, or gone.
+    logger.warn('Chat input not found — reloading DeepSeek page and retrying...');
+    try {
+      if (!this.page || this.page.isClosed()) {
+        const url = this.page?.url() || '';
+        this.page = await this.context.newPage();
+        await this._navigate(url.startsWith('http') ? url : config.DEEPSEEK_URL);
+      } else {
+        await this.page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 });
+        await this.page.waitForTimeout(1_500);
+      }
+    } catch (err) {
+      logger.warn(`Reload failed: ${err.message}`);
+    }
+    found = await this._tryFindInput(signal);
+    if (found) return found;
+
     let where = '';
     try {
       const shot = path.join(os.homedir(), '.deepseek-agent', 'logs', `input-missing-${Date.now()}.png`);
