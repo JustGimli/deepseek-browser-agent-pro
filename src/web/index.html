@@ -4,10 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b0d12">
 <title>DeepSeek Agent</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<a class="skip-link" href="#main-content">Перейти к содержимому</a>
 <svg class="sprite" width="0" height="0" aria-hidden="true" focusable="false">
   <defs>
     <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol>
@@ -34,16 +36,16 @@
 <div id="shell">
   <nav id="nav" aria-label="Разделы">
     <div class="brand" aria-hidden="true"><span class="brand-mark">DS</span><span class="brand-name">Agent</span></div>
-    <button data-view="chat" aria-current="page"><svg class="ico"><use href="#i-chat"/></svg><span>Чат</span></button>
-    <button data-view="graph"><svg class="ico"><use href="#i-graph"/></svg><span>Граф</span></button>
-    <button data-view="settings"><svg class="ico"><use href="#i-settings"/></svg><span>Настройки</span><i class="nav-dot" id="nav-settings-dot" hidden title="Есть несохранённые изменения"></i></button>
-    <button data-view="profiles"><svg class="ico"><use href="#i-profiles"/></svg><span>Профили</span></button>
+    <button data-view="chat" aria-current="page"><svg class="ico" aria-hidden="true"><use href="#i-chat"/></svg><span>Чат</span></button>
+    <button data-view="graph"><svg class="ico" aria-hidden="true"><use href="#i-graph"/></svg><span>Граф</span></button>
+    <button data-view="settings"><svg class="ico" aria-hidden="true"><use href="#i-settings"/></svg><span>Настройки</span><i class="nav-dot" id="nav-settings-dot" hidden title="Есть несохранённые изменения"></i></button>
+    <button data-view="profiles"><svg class="ico" aria-hidden="true"><use href="#i-profiles"/></svg><span>Профили</span></button>
     <div class="nav-foot" id="conn-chip" role="status"><i class="dot"></i><span id="conn-text">подключение…</span></div>
   </nav>
 
   <div id="col">
     <header id="statusbar" aria-label="Состояние агента">
-      <span class="chip" id="st-profile" title="Активный профиль: отдельная сессия браузера и свои настройки"><svg class="ico"><use href="#i-profiles"/></svg><b>—</b></span>
+      <span class="chip" id="st-profile" title="Активный профиль: отдельная сессия браузера и свои настройки"><svg class="ico" aria-hidden="true"><use href="#i-profiles"/></svg><b>—</b></span>
       <span class="chip" id="st-busy" title="Состояние агента"><i class="dot"></i><span>—</span></span>
       <span class="chip ctx" id="st-ctx" title="Заполнение контекста чата"><span class="ctx-label">ctx</span><span class="bar"><i></i></span><b>—</b></span>
       <span class="chip" id="st-headless" title="Режим браузера (меняется в настройках)">—</span>
@@ -51,20 +53,20 @@
     </header>
 
     <div id="login-banner" role="alert" hidden>
-      <svg class="ico"><use href="#i-alert"/></svg>
-      <div><strong>Нужен вход в DeepSeek.</strong> Войдите в аккаунт в открытом окне Chromium, затем нажмите кнопку.</div>
+      <svg class="ico" aria-hidden="true"><use href="#i-alert"/></svg>
+      <div><strong>Нужен вход в DeepSeek<span id="login-profile"></span>.</strong> Войдите в аккаунт в открытом окне Chromium, затем нажмите кнопку.</div>
       <button id="btn-login" class="primary">Я залогинился</button>
     </div>
 
-    <main>
+    <main id="main-content" tabindex="-1">
       <section id="view-chat" class="view" aria-label="Чат">
         <div class="toolbar">
           <div id="agent-chips" class="chips" role="group" aria-label="Фильтр по агенту"></div>
           <span class="spacer"></span>
-          <button id="btn-todos" class="ghost" aria-pressed="false" title="Список задач агента"><svg class="ico"><use href="#i-list"/></svg><span>Задачи</span><b id="todo-count"></b></button>
-          <button id="btn-continue" class="ghost" title="Продолжить прерванную работу"><svg class="ico"><use href="#i-play"/></svg><span>Продолжить</span></button>
-          <button id="btn-history" class="ghost" title="История чатов"><svg class="ico"><use href="#i-history"/></svg><span>История</span></button>
-          <button id="btn-new" class="ghost" title="Начать новый чат"><svg class="ico"><use href="#i-plus"/></svg><span>Новый чат</span></button>
+          <button id="btn-todos" class="ghost" aria-pressed="false" aria-label="Список задач агента" title="Список задач агента"><svg class="ico" aria-hidden="true"><use href="#i-list"/></svg><span>Задачи</span><b id="todo-count"></b></button>
+          <button id="btn-continue" class="ghost" aria-label="Продолжить прерванную работу" title="Продолжить прерванную работу"><svg class="ico" aria-hidden="true"><use href="#i-play"/></svg><span>Продолжить</span></button>
+          <button id="btn-history" class="ghost" aria-label="История чатов" title="История чатов"><svg class="ico" aria-hidden="true"><use href="#i-history"/></svg><span>История</span></button>
+          <button id="btn-new" class="ghost" aria-label="Начать новый чат" title="Начать новый чат"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg><span>Новый чат</span></button>
         </div>
         <div class="chat-body">
           <div class="chat-main">
@@ -74,11 +76,11 @@
           <aside id="todos" aria-label="Задачи агента" hidden><h3>Задачи</h3><div id="todo-list"></div></aside>
         </div>
         <form id="composer">
-          <div class="composer-meta"><button type="button" id="btn-dir" class="ghost dir-chip" title="Рабочая папка чата"><svg class="ico"><use href="#i-folder"/></svg><span id="dir-text">—</span></button></div>
+          <div class="composer-meta"><button type="button" id="btn-dir" class="ghost dir-chip" title="Рабочая папка чата"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg><span id="dir-text">—</span></button></div>
           <div class="composer-box">
-            <textarea id="input" rows="1" aria-label="Задача или сообщение" placeholder="Опишите задачу…"></textarea>
-            <button id="btn-stop" class="danger" type="button" title="Остановить (Esc)" hidden><svg class="ico"><use href="#i-stop"/></svg><span>Стоп</span></button>
-            <button id="btn-send" class="primary" type="submit" disabled><svg class="ico"><use href="#i-send"/></svg><span id="send-label">Отправить</span></button>
+            <textarea id="input" name="message" rows="1" aria-label="Задача или сообщение" placeholder="Опишите задачу…" autocomplete="off"></textarea>
+            <button id="btn-stop" class="danger" type="button" aria-label="Остановить работу" title="Остановить (Esc)" hidden><svg class="ico" aria-hidden="true"><use href="#i-stop"/></svg><span>Стоп</span></button>
+            <button id="btn-send" class="primary" type="submit" aria-label="Отправить сообщение" disabled><svg class="ico" aria-hidden="true"><use href="#i-send"/></svg><span id="send-label">Отправить</span></button>
           </div>
           <div class="hint" id="composer-hint">Enter — отправить · Shift+Enter — новая строка · Esc — стоп</div>
         </form>
@@ -92,10 +94,11 @@
           <button id="btn-graph-all" class="ghost">Показать всех</button>
           <button id="btn-zoom-out" class="ghost icon-only" aria-label="Уменьшить" title="Уменьшить">−</button>
           <button id="btn-zoom-in" class="ghost icon-only" aria-label="Увеличить" title="Увеличить">+</button>
-          <button id="btn-fit" class="ghost" title="Вписать граф"><svg class="ico"><use href="#i-fit"/></svg><span>Вписать</span></button>
+          <button id="btn-fit" class="ghost" title="Вписать граф"><svg class="ico" aria-hidden="true"><use href="#i-fit"/></svg><span>Вписать</span></button>
         </div>
         <div id="graph-wrap">
-          <svg id="graph" role="img" aria-label="Граф взаимодействия агентов"></svg>
+          <svg id="graph" role="img" aria-label="Граф чатов, задач, агентов и профилей" aria-describedby="graph-list"></svg>
+          <ol id="graph-list" class="visually-hidden" aria-label="Список узлов графа"></ol>
           <div id="graph-empty" class="empty-note" hidden>Агентов пока нет. Запустите задачу в чате.</div>
           <div class="graph-tip">Перетаскивайте для сдвига · колесо — масштаб · клик по узлу — фильтр чата</div>
         </div>
@@ -113,8 +116,8 @@
           <div id="profiles-list" class="grid"></div>
           <form id="profile-create" class="card dashed" novalidate>
             <h3>Новый профиль</h3>
-            <label class="f">Имя<input id="pc-name" maxlength="40" required placeholder="work-2" autocomplete="off" spellcheck="false"><span class="e" id="pc-name-err" role="alert"></span></label>
-            <label class="f">Переопределения настроек (JSON, необязательно)<textarea id="pc-settings" rows="3" placeholder='{"PROXY": "http://host:port"}' spellcheck="false"></textarea><span class="e" id="pc-settings-err" role="alert"></span></label>
+            <label class="f">Имя<input id="pc-name" name="profile-name" maxlength="40" required placeholder="work-2" autocomplete="off" spellcheck="false"><span class="e" id="pc-name-err" role="alert"></span></label>
+            <label class="f">Переопределения настроек (JSON, необязательно)<textarea id="pc-settings" name="profile-settings" rows="3" placeholder='{"PROXY": "http://host:port"}' autocomplete="off" spellcheck="false"></textarea><span class="e" id="pc-settings-err" role="alert"></span></label>
             <div class="row"><button class="primary" type="submit">Создать профиль</button></div>
           </form>
         </div>
@@ -124,20 +127,20 @@
 </div>
 
 <dialog id="history-dialog" aria-labelledby="history-title">
-  <div class="dlg-head"><h3 id="history-title">История чатов</h3><button class="ghost icon-only" id="history-close" aria-label="Закрыть"><svg class="ico"><use href="#i-x"/></svg></button></div>
+  <div class="dlg-head"><h3 id="history-title">История чатов</h3><button class="ghost icon-only" id="history-close" aria-label="Закрыть"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <ul id="history-list" class="hist"></ul>
 </dialog>
 
 <dialog id="dir-dialog" aria-labelledby="dir-title">
-  <div class="dlg-head"><h3 id="dir-title">Рабочая папка чата</h3><button type="button" class="ghost icon-only" id="dir-close" aria-label="Закрыть"><svg class="ico"><use href="#i-x"/></svg></button></div>
+  <div class="dlg-head"><h3 id="dir-title">Рабочая папка чата</h3><button type="button" class="ghost icon-only" id="dir-close" aria-label="Закрыть"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <p id="dir-note" class="muted dir-note" hidden>Смена папки начнёт новый чат.</p>
   <form id="dir-form" class="dir-bar" novalidate>
-    <button type="button" id="dir-up" class="ghost" title="На уровень выше"><svg class="ico"><use href="#i-up"/></svg><span>Вверх</span></button>
-    <input id="dir-path" aria-label="Путь к папке" autocomplete="off" spellcheck="false">
+    <button type="button" id="dir-up" class="ghost" title="На уровень выше"><svg class="ico" aria-hidden="true"><use href="#i-up"/></svg><span>Вверх</span></button>
+    <input id="dir-path" name="directory" aria-label="Путь к папке" autocomplete="off" spellcheck="false">
     <button type="submit" class="ghost">Перейти</button>
   </form>
   <div class="e" id="dir-err" role="alert"></div>
-  <label class="dir-hidden"><input type="checkbox" id="dir-show-hidden"> Скрытые папки</label>
+  <label class="dir-hidden"><input type="checkbox" id="dir-show-hidden" name="show-hidden"> Скрытые папки</label>
   <ul id="dir-list" class="hist dir-list" aria-label="Подпапки"></ul>
   <h4 id="dir-recent-title" class="dir-sub" hidden>Недавние</h4>
   <ul id="dir-recent" class="hist dir-list"></ul>

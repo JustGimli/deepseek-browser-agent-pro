@@ -101,12 +101,15 @@
   }
 
   // ===== state =====
-  const S = { agents: new Map(), links: [], messages: [], todos: new Map(), asks: new Map(), status: {}, settings: null, profiles: null, filter: '', todosOpen: null };
+  const S = { agents: new Map(), chats: new Map(), tasks: new Map(), links: [], messages: [], todos: new Map(), asks: new Map(), status: {}, settings: null, profiles: null, filter: '', todosOpen: null };
   const MAX_MSGS = 2000, MAX_NODES = 1500;
   const ACTIVE = new Set(['running', 'waiting']);
 
   function loadSnapshot(s) {
+    const previousProfile = S.profiles?.active || S.status.profile;
     S.agents = new Map((s.agents || []).map((a) => [a.id, a]));
+    S.chats = new Map((s.chats || []).map((c) => [c.id, c]));
+    S.tasks = new Map((s.tasks || []).map((t) => [t.id, t]));
     S.links = s.links || [];
     S.messages = s.messages || [];
     const t = s.todos || {};
@@ -115,6 +118,7 @@
     S.status = s.status || {};
     S.settings = s.settings || S.settings;
     S.profiles = s.profiles || S.profiles;
+    if (previousProfile && previousProfile !== (S.profiles?.active || S.status.profile)) form.dirty = false;
     if (S.filter && !S.agents.has(S.filter)) S.filter = '';
     graph.fitted = false;
     renderAll();
@@ -127,6 +131,16 @@
         S.agents.set(ev.id, Object.assign(S.agents.get(ev.id) || {}, ev));
         if (!ACTIVE.has(ev.status)) settleTools(ev.id, 'lost');
         renderAgentChips(); renderGraph(); return;
+      case 'chat': S.chats.set(ev.id, Object.assign(S.chats.get(ev.id) || {}, ev)); renderGraph(); return;
+      case 'task': S.tasks.set(ev.id, Object.assign(S.tasks.get(ev.id) || {}, ev)); renderGraph(); return;
+      case 'profiles': {
+        const changed = S.profiles?.active && S.profiles.active !== ev.profiles?.active;
+        S.profiles = ev.profiles || S.profiles; S.settings = ev.settings || S.settings; S.status = ev.status || S.status;
+        if (changed) form.dirty = false;
+        renderProfiles(); renderStatus();
+        if (changed || !form.dirty) renderSettings();
+        return;
+      }
       case 'link':
         if (!S.links.some((l) => l.from === ev.from && l.to === ev.to && l.kind === ev.kind)) S.links.push(ev);
         renderGraph(); return;
@@ -533,6 +547,7 @@
     dc.disabled = busy;
     if (!dir.home && s.workingDir && !dir.homeAsked) { dir.homeAsked = true; api('GET', '/api/dirs').then((r) => { dir.home = r.home || ''; renderStatus(); }).catch(() => {}); }
     $('login-banner').hidden = !s.loginRequired;
+    $('login-profile').textContent = s.loginProfile ? ` для профиля «${s.loginProfile}»` : '';
     $('btn-stop').hidden = !busy;
     $('composer').classList.toggle('busy', busy);
     $('send-label').textContent = busy ? 'В очередь' : 'Отправить';
@@ -584,12 +599,29 @@
   function renderGraph() {
     if ($('view-graph').hidden) return;
     const svg = $('graph'); svg.textContent = '';
-    const agents = [...S.agents.values()];
-    $('graph-empty').hidden = agents.length > 0;
-    $('graph-count').textContent = agents.length ? agents.length + ' ' + plural(agents.length, 'агент', 'агента', 'агентов') : '';
+    const chats = [...S.chats.values()].map((c) => ({ ...c, type: 'chat', parentId: null }));
+    const tasks = [...S.tasks.values()].map((t) => ({ ...t, type: 'task', taskId: t.id, parentId: t.chatId || null }));
+    // One logical agent can execute many tasks over time. Give every task a stable
+    // execution node so old chat → task → agent relations survive later runs/resets.
+    const taskRuns = tasks.map((t) => ({
+      id: `run:${t.id}`, type: 'agent', taskId: t.id, agentId: t.agentId,
+      label: t.agentLabel || t.agentId || 'agent', profile: t.profile,
+      status: t.status, task: t.title, parentId: t.id,
+    }));
+    const idleAgents = [...S.agents.values()]
+      .filter((a) => !a.taskId || !S.tasks.has(a.taskId))
+      .map((a) => ({ ...a, type: 'agent', parentId: a.parentId }));
+    const agents = [...taskRuns, ...idleAgents];
+    const nodes = [...chats, ...tasks, ...agents];
+    const nodeById = new Map(nodes.map((n) => [n.id, n]));
+    const graphList = $('graph-list'); graphList.textContent = '';
+    for (const n of nodes) graphList.append(el('li', { text: `${n.type === 'chat' ? 'Чат' : n.type === 'task' ? 'Задача' : 'Агент'}: ${n.title || n.label || n.id}; профиль ${n.profile || 'не указан'}; ${STATUS_LABEL[n.status] || n.status || 'ожидает'}` }));
+    $('graph-empty').hidden = nodes.length > 0;
+    $('graph-count').textContent = nodes.length ? nodes.length + ' ' + plural(nodes.length, 'узел', 'узла', 'узлов') : '';
     const links = S.links.slice();
-    for (const a of agents) if (a.parentId && !links.some((l) => l.kind === 'spawn' && l.to === a.id)) links.push({ from: a.parentId, to: a.id, kind: 'spawn' });
-    const { pos, width, height } = layout(agents, links);
+    for (const t of tasks) if (t.chatId) links.push({ from: t.chatId, to: t.id, kind: 'contains' });
+    for (const a of agents) if (a.parentId && !links.some((l) => l.to === a.id && l.from === a.parentId)) links.push({ from: a.parentId, to: a.id, kind: a.type === 'agent' ? 'assign' : 'spawn' });
+    const { pos, width, height } = layout(nodes, links);
     graph.w = width; graph.h = height;
     const root = svgEl('g', { id: 'graph-root' });
     const defs = svgEl('defs', {});
@@ -600,32 +632,44 @@
     root.append(defs);
     for (const l of links) {
       const a = pos.get(l.from), b = pos.get(l.to); if (!a || !b) continue;
-      const live = l.kind === 'spawn' && S.agents.get(l.to)?.status === 'running';
+      const live = ['spawn', 'assign'].includes(l.kind) && nodeById.get(l.to)?.status === 'running';
       const kind = live ? 'live' : (['result', 'failover'].includes(l.kind) ? l.kind : 'spawn');
       const p = svgEl('path', { d: edgePath(a, b), class: 'edge ' + kind, 'marker-end': `url(#ar-${kind})` });
       p.append(svgEl('title', {}, `${l.from} → ${l.to} (${l.kind})`));
       root.append(p);
     }
-    for (const a of agents) {
+    for (const a of nodes) {
       const p = pos.get(a.id); if (!p) continue;
-      const st = a.status || 'idle', task = oneLine(a.task || '');
-      const g = svgEl('g', { class: `gnode st-${st}` + (S.filter === a.id ? ' sel' : ''), tabindex: 0, role: 'button', 'aria-label': `${a.id}, ${STATUS_LABEL[st] || st}. ${task}`, transform: `translate(${p.x},${p.y})` });
+      const st = a.status || 'idle', task = oneLine(a.title || a.task || '');
+      const kindLabel = a.type === 'chat' ? 'Чат' : a.type === 'task' ? 'Задача' : 'Агент';
+      const logicalAgent = a.agentId || a.id;
+      const title = a.type === 'agent' ? logicalAgent + (a.label && a.label !== logicalAgent ? ' · ' + a.label : '') : `${kindLabel} · ${a.profile || '—'}`;
+      const currentChatTask = a.type === 'chat' ? [...S.tasks.values()].find((t) => t.chatId === a.id && S.agents.get(t.agentId)?.taskId === t.id) : null;
+      const targetAgent = a.type === 'agent' ? logicalAgent : a.agentId || currentChatTask?.agentId;
+      const relatedTask = a.type === 'chat' ? currentChatTask?.id : a.taskId;
+      const interactive = targetAgent && S.agents.has(targetAgent) && (!relatedTask || S.agents.get(targetAgent).taskId === relatedTask);
+      const attrs = { class: `gnode type-${a.type} st-${st}` + (interactive && S.filter === targetAgent ? ' sel' : ''), role: interactive ? 'button' : 'group', 'aria-label': `${kindLabel} ${title}, ${STATUS_LABEL[st] || st}. ${task}`, transform: `translate(${p.x},${p.y})` };
+      if (interactive) attrs.tabindex = 0;
+      const g = svgEl('g', attrs);
       g.append(svgEl('rect', { class: 'halo', width: NODE.w, height: NODE.h, rx: 12 }));
       g.append(svgEl('rect', { class: 'card', width: NODE.w, height: NODE.h, rx: 12 }));
       g.append(svgEl('circle', { class: 'led', cx: 16, cy: 19, r: 4.5 }));
-      g.append(svgEl('text', { class: 'title', x: 30, y: 23 }, trunc(a.id + (a.label && a.label !== a.id ? ' · ' + a.label : ''), 20)));
+      // Reserve the right side for localized status labels (for example, "ОЖИДАЕТ").
+      g.append(svgEl('text', { class: 'title', x: 30, y: 23 }, trunc(title, 12)));
       g.append(svgEl('text', { class: 'state', x: NODE.w - 12, y: 23, 'text-anchor': 'end' }, STATUS_LABEL[st] || st));
       const cut = task.length > 32 ? Math.max(task.lastIndexOf(' ', 32), 20) : task.length;
       g.append(svgEl('text', { class: 'sub', x: 14, y: 43 }, task.slice(0, cut)));
       g.append(svgEl('text', { class: 'sub', x: 14, y: 58 }, trunc(task.slice(cut).trim(), 34)));
-      g.append(svgEl('title', {}, `${a.id} [${STATUS_LABEL[st] || st}]\n${a.task || ''}\nКлик — показать чат этого агента`));
-      const go = () => { if (S.filter === a.id) setFilter(''); else { setFilter(a.id); show('chat'); } };
-      g.addEventListener('click', go);
-      g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+      g.append(svgEl('title', {}, `${kindLabel}: ${title} [${STATUS_LABEL[st] || st}]\n${task}\n${interactive ? 'Клик — показать чат исполнителя' : ''}`));
+      if (interactive) {
+        const go = () => { if (S.filter === targetAgent) setFilter(''); else { setFilter(targetAgent); show('chat'); } };
+        g.addEventListener('click', go);
+        g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+      }
       root.append(g);
     }
     svg.append(root);
-    if (!graph.fitted && agents.length) fitGraph();
+    if (!graph.fitted && nodes.length) fitGraph();
     applyView();
   }
   function applyView() {
@@ -671,6 +715,8 @@
   }
   function renderLegend() {
     const lg = $('legend');
+    lg.append(el('span', null, el('i', { class: 'shape chat' }), 'чат'), el('span', null, el('i', { class: 'shape task' }), 'задача'), el('span', null, el('i', { class: 'shape agent' }), 'агент'));
+    lg.append(el('i', { class: 'sep' }));
     for (const k of ['running', 'waiting', 'done', 'error', 'failover', 'stopped']) lg.append(el('span', null, el('i', { class: 'dot st st-' + k }), STATUS_LABEL[k]));
     lg.append(el('i', { class: 'sep' }));
     for (const [k, t] of [['spawn', 'запуск'], ['result', 'результат'], ['failover', 'перенос при сбое']]) {
@@ -683,11 +729,11 @@
   const GROUPS = [
     { title: 'Браузер', hint: 'Окно DeepSeek, прокси и ожидание ответа.', keys: ['HEADLESS', 'PROXY', 'RESPONSE_TIMEOUT', 'STABLE_DELAY', 'SEND_DELAY', 'BUSY_MAX_RETRIES', 'BUSY_RETRY_DELAY'] },
     { title: 'Агент', hint: 'Лимиты шагов и контекста, свои инструкции.', keys: ['MAX_ITERATIONS', 'CONTEXT_LIMIT', 'CONTEXT_ROLLOVER', 'MAX_OUTPUT_LENGTH', 'EXTRA_INSTRUCTIONS'] },
-    { title: 'Субагенты и отказоустойчивость', hint: 'Субагенты работают во вкладках того же аккаунта. При лимите или сбое задача переносится в новый чат вместе с кратким итогом сделанного.', keys: ['SUBAGENTS_ENABLED', 'MAX_SUBAGENTS', 'SUBAGENT_RATE', 'SUBAGENT_RETRIES', 'SUBAGENT_RETRY_DELAY'] },
+    { title: 'Субагенты и отказоустойчивость', hint: 'Задачи автоматически распределяются по отдельным профилям; каждый профиль использует свою сессию, прокси и лимитер. Если профилей не хватает, оставшиеся задачи открываются во вкладках главного аккаунта.', keys: ['SUBAGENTS_ENABLED', 'MAX_SUBAGENTS', 'SUBAGENT_RATE', 'SUBAGENT_RETRIES', 'SUBAGENT_RETRY_DELAY'] },
     { title: 'MCP', hint: 'Внешние MCP-серверы с дополнительными инструментами.', keys: ['mcpServers', 'MCP_START_TIMEOUT', 'MCP_CALL_TIMEOUT'] },
   ];
   const RELAUNCH = new Set(['HEADLESS', 'PROXY']);
-  const form = { fields: [], dirty: false };
+  const form = { fields: [], dirty: false, profile: null };
 
   const normalize = (type, v) => (type === 'boolean' ? !!v : type === 'number' || type === 'json' ? (v === undefined ? null : v) : v == null ? '' : String(v));
 
@@ -695,11 +741,11 @@
     const id = 'set-' + s.key;
     const f = { key: s.key, type: s.type, orig: normalize(s.type, v), err: '', value: null };
     let input;
-    if (s.type === 'boolean') { input = el('input', { type: 'checkbox', id }); input.checked = f.orig; }
-    else if (s.type === 'number') input = el('input', { type: 'number', id, step: 'any', value: f.orig == null ? '' : f.orig });
-    else if (s.type === 'json') { input = el('textarea', { id, rows: 5, spellcheck: 'false', class: 'mono' }); input.value = f.orig == null ? '' : JSON.stringify(f.orig, null, 2); }
-    else if (s.key === 'EXTRA_INSTRUCTIONS') { input = el('textarea', { id, rows: 4 }); input.value = f.orig; }
-    else input = el('input', { type: 'text', id, value: f.orig, autocomplete: 'off', spellcheck: 'false' });
+    if (s.type === 'boolean') { input = el('input', { type: 'checkbox', id, name: s.key }); input.checked = f.orig; }
+    else if (s.type === 'number') input = el('input', { type: 'number', id, name: s.key, step: 'any', value: f.orig == null ? '' : f.orig });
+    else if (s.type === 'json') { input = el('textarea', { id, name: s.key, rows: 5, spellcheck: 'false', class: 'mono', autocomplete: 'off' }); input.value = f.orig == null ? '' : JSON.stringify(f.orig, null, 2); }
+    else if (s.key === 'EXTRA_INSTRUCTIONS') { input = el('textarea', { id, name: s.key, rows: 4, autocomplete: 'off' }); input.value = f.orig; }
+    else input = el('input', { type: s.key === 'PROXY' ? 'password' : 'text', id, name: s.key, value: f.orig, autocomplete: 'off', spellcheck: 'false' });
     f.input = input;
     f.errNode = el('div', { class: 'e', role: 'alert' });
     const desc = [(s.description || '').trim().replace(/([^.!?])$/, '$1.'), RELAUNCH.has(s.key) ? 'Применение перезапускает браузер (только когда агент свободен).' : ''].filter((x) => x && x !== '.').join(' ');
@@ -732,6 +778,7 @@
   function renderSettings() {
     const root = $('settings-form'); root.textContent = '';
     form.fields = [];
+    form.profile = S.profiles?.active || S.status.profile || null;
     const page = el('div', { class: 'page' }, el('h2', { text: 'Настройки' }), el('p', { class: 'lead', text: 'Сохраняются в активный профиль: ' + (S.status.profile || '—') + '.' }));
     root.append(page);
     if (!S.settings || !S.settings.schema) { page.append(el('p', { class: 'muted', text: 'Загрузка…' })); return; }
@@ -766,6 +813,9 @@
   }
   async function saveSettings(e) {
     e.preventDefault();
+    if (form.profile && form.profile !== (S.profiles?.active || S.status.profile)) {
+      form.dirty = false; renderSettings(); toast('Профиль изменился — форма обновлена', 'bad'); return;
+    }
     form.fields.forEach((f) => { readField(f); markField(f); });
     const bad = form.fields.find((f) => f.err);
     if (bad) { bad.input.focus(); refreshBar(); return; }
@@ -791,7 +841,7 @@
     const ta = el('textarea', { rows: 6, class: 'mono', spellcheck: 'false', 'aria-label': 'Настройки профиля ' + p.name }); ta.value = JSON.stringify(settings, null, 2);
     const err = el('div', { class: 'e', role: 'alert' });
     const tags = el('div', { class: 'tags' });
-    if (settings.PROXY) tags.append(el('span', { class: 'tag', title: 'Прокси профиля', text: 'прокси ' + maskProxy(settings.PROXY) }));
+    if (settings.PROXY) tags.append(el('span', { class: 'tag', title: 'Прокси профиля', text: 'прокси ' + (settings.PROXY === '__DSA_SECRET__' ? 'настроен' : maskProxy(settings.PROXY)) }));
     const n = Object.keys(settings).length;
     tags.append(el('span', { class: 'tag', text: n ? n + ' ' + plural(n, 'переопределение', 'переопределения', 'переопределений') : 'настройки по умолчанию' }));
     const url = '/api/profiles/' + encodeURIComponent(p.name);
@@ -944,25 +994,34 @@
     if (!form.dirty) renderSettings();
   }
 
+  let sending = false;
   function autoGrow() {
     const t = $('input');
     t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 200) + 'px';
-    $('btn-send').disabled = !t.value.trim();
+    $('btn-send').disabled = sending || !t.value.trim();
   }
   async function send() {
     const t = $('input'), text = t.value.trim();
-    if (!text) return;
-    $('btn-send').disabled = true;
-    const r = await act('POST', '/api/task', { text });
-    if (!r) { autoGrow(); return; }
-    t.value = ''; autoGrow(); scrollEnd();
-    if (r.queued) toast('Агент занят: сообщение в очереди', 'ok');
+    if (!text || sending) return;
+    sending = true; autoGrow();
+    const original = t.value;
+    try {
+      const r = await act('POST', '/api/task', { text });
+      if (!r) return;
+      if (t.value === original) t.value = '';
+      autoGrow(); scrollEnd();
+      if (r.queued) toast('Агент занят: сообщение в очереди', 'ok');
+    } finally { sending = false; autoGrow(); }
   }
   function wire() {
     $('composer').addEventListener('submit', (e) => { e.preventDefault(); send(); });
     $('input').addEventListener('input', autoGrow);
     $('input').addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } // Ctrl/Cmd+Enter lands here too
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        if (e.isComposing || e.keyCode === 229) return;
+        $('composer').requestSubmit();
+      }
     });
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && S.status.busy && !document.querySelector('dialog[open]')) { e.preventDefault(); act('POST', '/api/stop'); }
@@ -981,7 +1040,7 @@
     $('history-close').addEventListener('click', () => $('history-dialog').close());
     $('confirm-ok').addEventListener('click', () => $('confirm-dialog').close('ok'));
     $('confirm-cancel').addEventListener('click', () => $('confirm-dialog').close('cancel'));
-    $('btn-login').addEventListener('click', () => act('POST', '/api/login-done'));
+    $('btn-login').addEventListener('click', () => act('POST', '/api/login-done', { profile: S.status.loginProfile }));
     $('btn-graph-all').addEventListener('click', () => setFilter(''));
     $('btn-todos').addEventListener('click', () => { S.todosOpen = $('todos').hidden; renderTodos(); });
     $('jump').addEventListener('click', scrollEnd);
@@ -997,6 +1056,7 @@
     });
     $('settings-form').addEventListener('submit', saveSettings);
     $('profile-create').addEventListener('submit', createProfile);
+    window.addEventListener('beforeunload', (e) => { if (form.dirty) e.preventDefault(); });
     document.querySelectorAll('#nav > button').forEach((b) => b.addEventListener('click', () => show(b.dataset.view)));
     initGraphInput();
   }

@@ -19,6 +19,8 @@ const MAX_BODY  = 1024 * 1024;
 const MAX_MSGS  = 500;
 const MAX_LOGS  = 300;
 const MAX_AGENTS = 200;
+const MAX_CHATS = 100;
+const MAX_TASKS = 1000;
 const FINISHED = new Set(['done', 'stopped', 'error']);
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
 
@@ -54,12 +56,20 @@ const asksView = () => [...pendingAsks].map(([id, a]) => ({ id, agentId: a.agent
 function newState() {
   return {
     agents: new Map([['main', { id: 'main', parentId: null, label: 'Main agent', status: 'idle' }]]),
-    links: [], messages: [], logs: [], todos: {},
+    chats: new Map(), tasks: new Map(), links: [], messages: [], logs: [], todos: {},
   };
 }
 
 function collect(state, ev) {
   switch (ev.type) {
+    case 'chat':
+      state.chats.set(ev.id, { ...state.chats.get(ev.id), ...ev });
+      evictHistory(state);
+      break;
+    case 'task':
+      state.tasks.set(ev.id, { ...state.tasks.get(ev.id), ...ev });
+      evictHistory(state);
+      break;
     case 'agent':
       state.agents.set(ev.id, { ...state.agents.get(ev.id), ...ev });
       if (state.agents.size > MAX_AGENTS) { // long sessions: forget the oldest FINISHED agents (Map keeps insertion order); live ones and 'main' stay
@@ -86,7 +96,35 @@ function collect(state, ev) {
   }
 }
 
-const settingsView = () => ({ values: profiles.values(), schema: profiles.SCHEMA });
+/** Bound replay history without ever discarding work that is still active. */
+function evictFinished(items, limit, canEvict = () => true) {
+  const removed = [];
+  while (items.size > limit) {
+    const oldest = [...items].find(([id, item]) => FINISHED.has(item.status) && canEvict(id, item));
+    if (!oldest) break;
+    items.delete(oldest[0]);
+    removed.push(oldest[0]);
+  }
+  return removed;
+}
+
+function evictHistory(state) {
+  const removedTasks = new Set();
+  const removedChats = evictFinished(state.chats, MAX_CHATS, id =>
+    ![...state.tasks.values()].some(task => task.chatId === id && !FINISHED.has(task.status)));
+  for (const chatId of removedChats) {
+    for (const [taskId, task] of state.tasks) {
+      if (task.chatId === chatId && FINISHED.has(task.status)) {
+        state.tasks.delete(taskId);
+        removedTasks.add(taskId);
+      }
+    }
+  }
+  for (const taskId of evictFinished(state.tasks, MAX_TASKS)) removedTasks.add(taskId);
+  if (removedTasks.size) state.links = state.links.filter(link => !removedTasks.has(link.from) && !removedTasks.has(link.to));
+}
+
+const settingsView = () => ({ values: profiles.publicValues(), schema: profiles.SCHEMA });
 
 // ── Opening the panel ───────────────────────────────────────────────────────────
 
@@ -172,10 +210,10 @@ async function start(agent, opts = {}) {
 
   const snapshot = () => ({
     type: 'snapshot', ts: Date.now(),
-    agents: [...state.agents.values()], links: state.links, todos: state.todos,
+    agents: [...state.agents.values()], chats: [...state.chats.values()], tasks: [...state.tasks.values()], links: state.links, todos: state.todos,
     // Log lines ride along in `messages` (the panel renders both kinds from one list, as it does live)
     messages: [...state.messages, ...state.logs].sort((a, b) => a.ts - b.ts),
-    asks: asksView(), status: getStatus(), settings: settingsView(), profiles: profiles.list(),
+    asks: asksView(), status: getStatus(), settings: settingsView(), profiles: profiles.publicList(),
   });
   const broadcast = obj => { const line = `data: ${JSON.stringify(obj)}\n\n`; for (const c of clients) c.write(line); };
   const onEvent = ev => { collect(state, ev); broadcast(ev); };
@@ -184,7 +222,15 @@ async function start(agent, opts = {}) {
   heartbeat.unref();
 
   /** Forget the old chat's agents/messages and tell every client to rebuild */
-  const resetState = () => { state = newState(); broadcast(snapshot()); };
+  const resetState = () => {
+    const next = newState();
+    next.chats = new Map(state.chats);
+    next.tasks = new Map(state.tasks);
+    next.links = state.links.filter(link => next.tasks.has(link.from) && next.tasks.has(link.to));
+    state = next;
+    broadcast(snapshot());
+  };
+  const profilesChanged = () => broadcast({ type: 'profiles', profiles: profiles.publicList(), settings: settingsView(), status: getStatus() });
   /** Reset up front (events from fn belong to the new chat), but put the old chat back if fn throws */
   const resetThen = async fn => {
     const old = state;
@@ -302,19 +348,21 @@ async function start(agent, opts = {}) {
 
     if (route('GET', '/api/settings')) return sendJson(res, 200, settingsView());
     if (route('PUT', '/api/settings')) {
-      const clean = profiles.validate(body.values);
+      const clean = profiles.validate(profiles.restoreSecrets(body.values));
       const relaunch = ['HEADLESS', 'PROXY'].some(k => k in clean && clean[k] !== config[k]);
       if (relaunch) idleOnly();
       profiles.saveActive(clean);
       agent.publishStatus();
+      profilesChanged();
       if (relaunch) background('Browser restart', () => agent.restartBrowser());
       return sendJson(res, 200, { ...settingsView(), relaunching: relaunch });
     }
 
-    if (route('GET', '/api/profiles')) return sendJson(res, 200, profiles.list());
+    if (route('GET', '/api/profiles')) return sendJson(res, 200, profiles.publicList());
     if (route('POST', '/api/profiles')) {
-      const list = profiles.create(body.name, body.settings);
-      return sendJson(res, 201, list);
+      profiles.create(body.name, body.settings);
+      profilesChanged();
+      return sendJson(res, 201, profiles.publicList());
     }
     const pm = pathname.match(/^\/api\/profiles\/([\w-]{1,40})(\/activate)?$/);
     if (pm) {
@@ -325,19 +373,25 @@ async function start(agent, opts = {}) {
         idleOnly();
         await resetThen(() => profiles.activate(name));
         background('Profile switch', () => agent.restartBrowser());
+        profilesChanged();
         return sendJson(res, 200, { ok: true, active: name });
       }
       if (!pm[2] && m === 'PUT') {
-        if (name !== profiles.activeName()) return sendJson(res, 200, profiles.update(name, body.settings));
+        if (name !== profiles.activeName()) {
+          profiles.update(name, profiles.restoreSecrets(body.settings, name));
+          profilesChanged();
+          return sendJson(res, 200, profiles.publicList());
+        }
         // Editing the active profile changes the live config: HEADLESS / PROXY need a relaunch.
         idleOnly();
         const before = { HEADLESS: config.HEADLESS, PROXY: config.PROXY };
-        const list = profiles.update(name, body.settings);
+        profiles.update(name, profiles.restoreSecrets(body.settings, name));
         agent.publishStatus();
+        profilesChanged();
         if (before.HEADLESS !== config.HEADLESS || before.PROXY !== config.PROXY) background('Browser restart', () => agent.restartBrowser());
-        return sendJson(res, 200, list);
+        return sendJson(res, 200, profiles.publicList());
       }
-      if (!pm[2] && m === 'DELETE') return sendJson(res, 200, profiles.remove(name));
+      if (!pm[2] && m === 'DELETE') { profiles.remove(name); profilesChanged(); return sendJson(res, 200, profiles.publicList()); }
     }
 
     const am = pathname.match(/^\/api\/ask\/([\w-]+)$/);
@@ -348,7 +402,7 @@ async function start(agent, opts = {}) {
       ask.resolve(body.answer);
       return sendJson(res, 200, { ok: true });
     }
-    if (route('POST', '/api/login-done')) return sendJson(res, 200, { ok: browser.resolveLogin() });
+    if (route('POST', '/api/login-done')) return sendJson(res, 200, { ok: browser.resolveLogin(body.profile) });
 
     throw new HttpError(404, 'Not found');
   }

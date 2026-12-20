@@ -66,13 +66,13 @@ test('proxyOption splits credentials from the server url', () => {
 
 test('subagent that hits a rate limit is replaced by a new worker that gets the progress summary', async t => {
   const events = setup(t);
-  registerTool('audit_progress', { parameters: {}, execute: async () => 'step output 42' });
+  registerTool('audit_progress', { parameters: {}, retrySafe: true, execute: async () => 'step output 42' });
   t.after(() => delete TOOLS.audit_progress);
   const { pool, sent } = fakePool([
     ['tool_call\n{"name":"audit_progress","args":{}}', rateLimit()],
     ['All finished, nothing else to do.'],
   ]);
-  const result = await pool.spawn('build the thing', 0, 1, undefined);
+  const result = await pool.spawn('build the thing', 0, 1, undefined, undefined, 'task-main');
   assert.equal(result, 'All finished, nothing else to do.');
   const second = sent.find(([tab]) => tab === 2)[1];
   assert.match(second, /ORIGINAL TASK:\nbuild the thing/);
@@ -82,11 +82,13 @@ test('subagent that hits a rate limit is replaced by a new worker that gets the 
   assert.match(second, /Continue from here, do not redo finished steps\./);
   assert.match(second, /SUBAGENT MODE/i, 'the new chat gets the full system prompt');
   const ids = events.filter(e => e.type === 'agent' && e.status === 'idle').map(e => e.id);
+  const taskIds = [...new Set(events.filter(e => e.type === 'task').map(e => e.id))];
   assert.equal(ids.length, 2);
-  assert.notEqual(ids[0], ids[1]);
-  assert.ok(events.some(e => e.type === 'link' && e.kind === 'failover' && e.from === ids[0] && e.to === ids[1]));
+  assert.equal(taskIds.length, 2);
+  assert.ok(events.some(e => e.type === 'link' && e.kind === 'spawn' && e.from === 'task-main' && e.to === taskIds[0]));
+  assert.ok(events.some(e => e.type === 'link' && e.kind === 'failover' && e.from === taskIds[0] && e.to === taskIds[1]));
   assert.ok(events.some(e => e.type === 'agent' && e.id === ids[0] && e.status === 'failover'));
-  assert.ok(events.some(e => e.type === 'link' && e.kind === 'result' && e.from === ids[1]));
+  assert.ok(events.some(e => e.type === 'link' && e.kind === 'result' && e.from === taskIds[1] && e.to === 'task-main'));
 });
 
 test('failover gives up after SUBAGENT_RETRIES and surfaces the error', async t => {
@@ -94,6 +96,25 @@ test('failover gives up after SUBAGENT_RETRIES and surfaces the error', async t 
   const { pool, sent } = fakePool([[rateLimit()], [rateLimit()], [rateLimit()], ['never reached']]);
   await assert.rejects(pool.spawn('task', 0, 1), err => err.code === 'RATE_LIMIT');
   assert.equal(new Set(sent.map(([tab]) => tab)).size, 3);
+});
+
+test('subagent does not repeat a non-transient failure that may follow side effects', async t => {
+  setup(t, 2);
+  const { pool, sent } = fakePool([[new Error('invalid task state')], ['must not run']]);
+  await assert.rejects(pool.spawn('task', 0, 1), /invalid task state/);
+  assert.equal(new Set(sent.map(([tab]) => tab)).size, 1);
+});
+
+test('subagent does not retry a transient failure after a successful unsafe tool', async t => {
+  setup(t, 2);
+  registerTool('unsafe_action', { parameters: {}, execute: async () => 'changed external state' });
+  t.after(() => delete TOOLS.unsafe_action);
+  const { pool, sent } = fakePool([
+    ['tool_call\n{"name":"unsafe_action","args":{}}', rateLimit()],
+    ['must not run'],
+  ]);
+  await assert.rejects(pool.spawn('task', 0, 1), err => err.code === 'RATE_LIMIT');
+  assert.equal(new Set(sent.map(([tab]) => tab)).size, 1);
 });
 
 test('retry delay doubles and a stop during the wait aborts the failover', async t => {
@@ -119,8 +140,8 @@ test('a user stop is not a failover case', async t => {
 });
 
 test('main agent moves to a new chat with a local summary after a rate limit', async t => {
-  setup(t);
-  registerTool('audit_main_progress', { parameters: {}, execute: async () => 'main step output' });
+  const events = setup(t);
+  registerTool('audit_main_progress', { parameters: {}, retrySafe: true, execute: async () => 'main step output' });
   t.after(() => delete TOOLS.audit_main_progress);
   const agent = new Agent();
   const sent = [];
@@ -142,6 +163,9 @@ test('main agent moves to a new chat with a local summary after a rate limit', a
   assert.match(restart, /ORIGINAL TASK: main task/);
   assert.match(restart, /PROGRESS SO FAR \(previous attempt failed: DeepSeek rate limit\)/);
   assert.match(restart, /main step output/);
+  assert.ok(new Set(events.filter(e => e.type === 'chat').map(e => e.id)).size >= 2);
+  assert.ok(new Set(events.filter(e => e.type === 'task').map(e => e.id)).size >= 2);
+  assert.ok(events.some(e => e.type === 'link' && e.kind === 'failover'));
 });
 
 test('main agent surfaces the rate limit once retries are used up', async t => {
@@ -150,4 +174,92 @@ test('main agent surfaces the rate limit once retries are used up', async t => {
   agent.browser = { sendMessage: async () => {}, waitForResponse: async () => { throw rateLimit(); }, newChat: async () => {}, page: { url: () => '' } };
   await assert.rejects(agent.run('x'), err => err.code === 'RATE_LIMIT');
   assert.equal(agent.busy, false);
+});
+
+test('profile assignments rotate across inactive accounts and respect explicit choices', () => {
+  const profileStore = {
+    activeName: () => 'main-profile',
+    list: () => ({ profiles: ['main-profile', 'worker-a', 'worker-b'].map(name => ({ name })) }),
+  };
+  const pool = new SubagentPool({ rateLimiter: null }, { profileStore });
+  assert.deepEqual(pool.assignTasks(['one', { task: 'two', profile: 'worker-b' }, 'three']), [
+    { task: 'one', profile: 'worker-a' },
+    { task: 'two', profile: 'worker-b' },
+    { task: 'three', profile: 'main-profile' },
+  ]);
+  assert.throws(() => pool.assignTasks([{ task: 'x', profile: 'missing' }]), /unknown profile/);
+  assert.throws(() => pool.assignTasks([{ task: 'x', profile: 'worker-a' }, { task: 'y', profile: 'worker-a' }]), /already assigned/);
+});
+
+test('an inactive profile runs in its own browser context and closes it afterwards', async t => {
+  setup(t, 0);
+  const seen = [];
+  class ProfileBrowser {
+    constructor(runtime, options) {
+      this.runtime = runtime; this.options = options; this.rateLimiter = null;
+      this.page = { url: () => '', close: async () => { seen.push('page-close'); } };
+      seen.push(['construct', runtime.SESSION_DIR, runtime.PROXY, options.profileName]);
+    }
+    async launch() { seen.push('launch'); }
+    async newChat() { seen.push('new-chat'); }
+    async sendMessage() { seen.push('send'); }
+    async waitForResponse() { return 'Profile task finished.'; }
+    async close() { seen.push('browser-close'); }
+  }
+  const profileStore = {
+    activeName: () => 'main-profile',
+    list: () => ({ profiles: [{ name: 'main-profile' }, { name: 'worker-a' }] }),
+    runtime: name => ({ ...config, SESSION_DIR: `/sessions/${name}`, PROXY: 'http://proxy-a:3128' }),
+  };
+  const mainBrowser = { rateLimiter: null, openTab: async () => { throw new Error('must not use main context'); } };
+  const pool = new SubagentPool(mainBrowser, { profileStore, Browser: ProfileBrowser });
+  assert.equal(await pool.spawn('task', 0, 1, undefined, 'worker-a'), 'Profile task finished.');
+  assert.deepEqual(seen[0], ['construct', '/sessions/worker-a', 'http://proxy-a:3128', 'worker-a']);
+  assert.ok(seen.includes('launch') && seen.includes('new-chat') && seen.includes('browser-close'));
+});
+
+test('sequential tasks on an inactive profile reuse its rate limiter history', async t => {
+  setup(t, 0);
+  const limiters = [];
+  class ProfileBrowser {
+    constructor() { this.page = { url: () => '' }; }
+    async launch() { limiters.push(this.rateLimiter); }
+    async newChat() {}
+    async sendMessage() {}
+    async waitForResponse() { return 'done'; }
+    async close() {}
+  }
+  const profileStore = {
+    activeName: () => 'main-profile',
+    list: () => ({ profiles: [{ name: 'main-profile' }, { name: 'worker-a' }] }),
+    runtime: () => ({ ...config, SESSION_DIR: '/sessions/worker-a', SUBAGENT_RATE: { perSec: 2, perMin: 120 } }),
+  };
+  const pool = new SubagentPool({ rateLimiter: null }, { profileStore, Browser: ProfileBrowser });
+  await pool.spawn('one', 0, 1, undefined, 'worker-a');
+  await pool.spawn('two', 0, 1, undefined, 'worker-a');
+  assert.equal(limiters.length, 2);
+  assert.equal(limiters[0], limiters[1]);
+});
+
+test('stop while an inactive profile is opening closes its browser and settles', async t => {
+  setup(t, 0);
+  const seen = [];
+  class OpeningBrowser {
+    constructor() { this.page = { url: () => '' }; }
+    launch() { return new Promise(resolve => { this.finishLaunch = resolve; }); }
+    async newChat() { assert.fail('must not start a chat after stop'); }
+    async close() { seen.push('close'); this.finishLaunch?.(); }
+  }
+  const profileStore = {
+    activeName: () => 'main-profile',
+    list: () => ({ profiles: [{ name: 'main-profile' }, { name: 'worker-a' }] }),
+    runtime: () => ({ ...config, SESSION_DIR: '/sessions/worker-a' }),
+  };
+  const ctrl = new AbortController();
+  const pool = new SubagentPool({ rateLimiter: null }, { profileStore, Browser: OpeningBrowser });
+  const run = pool.spawn('task', 0, 1, ctrl.signal, 'worker-a');
+  await new Promise(resolve => setImmediate(resolve));
+  ctrl.abort();
+  await assert.rejects(run, /Stopped/);
+  assert.ok(seen.length >= 1);
 });

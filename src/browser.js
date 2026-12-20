@@ -130,10 +130,15 @@ function installChromium(cmd) {
 }
 
 // Pending "I'm logged in" wait; resolved by the panel via resolveLogin()
-let loginWaiter = null;
-function resolveLogin() {
-  if (!loginWaiter) return false;
-  loginWaiter();
+const loginWaiters = new Map();
+function syncLoginStatus() {
+  const profileName = loginWaiters.keys().next().value || null;
+  setStatus({ loginRequired: !!profileName, loginProfile: profileName });
+}
+function resolveLogin(profileName) {
+  const waiter = profileName ? loginWaiters.get(profileName) : loginWaiters.values().next().value;
+  if (!waiter) return false;
+  waiter();
   return true;
 }
 
@@ -175,7 +180,11 @@ function assertProfileFree(sessionDir) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 class DeepSeekBrowser {
-  constructor() {
+  constructor(runtimeConfig = config, options = {}) {
+    this.config      = runtimeConfig;
+    this.chromium    = options.chromium || chromium;
+    this.profileName = options.profileName || 'default';
+    this.publishStatus = options.publishStatus !== false;
     this.context     = null;
     this.page        = null;
     this._closed     = false;
@@ -186,64 +195,78 @@ class DeepSeekBrowser {
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
 
-  async launch() {
+  async launch({ signal } = {}) {
     logger.info('Launching browser with persistent session...');
-
-    const sessionDir = path.resolve(config.SESSION_DIR);
-    assertProfileFree(sessionDir);
-
-    const launchOpts = {
-      headless      : config.HEADLESS,
-      viewport      : { width: 1280, height: 900 },
-      userAgent     : [
-        'Mozilla/5.0 (X11; Linux x86_64)',
-        'AppleWebKit/537.36 (KHTML, like Gecko)',
-        'Chrome/124.0.0.0 Safari/537.36',
-      ].join(' '),
-      args: [
-        '--disable-blink-features=AutomationControlled',
-        '--no-first-run',
-        '--disable-default-apps',
-      ],
-      ignoreDefaultArgs: ['--enable-automation'],
-      proxy: proxyOption(config.PROXY),
-    };
-    try {
-      this.context = await chromium.launchPersistentContext(sessionDir, launchOpts);
-    } catch (err) {
-      // Playwright was updated but its browser build was never downloaded.
-      if (!/Executable doesn't exist/.test(err.message)) throw err;
-      logger.warn('Chromium for this Playwright version is missing — downloading it (one time)...');
-      await installChromium();
-      this.context = await chromium.launchPersistentContext(sessionDir, launchOpts);
-    }
-
-    // Grab existing page or open a new one
-    const pages   = this.context.pages();
-    this.page     = pages.length > 0 ? pages[0] : await this.context.newPage();
-
-    // Mask automation signals
-    await this.page.addInitScript(() => {
-      Object.defineProperty(navigator, 'webdriver', { get: () => false });
-    });
+    signal?.throwIfAborted();
+    const onAbort = () => { this.close().catch(() => {}); };
+    signal?.addEventListener('abort', onAbort, { once: true });
 
     try {
-      await this._navigate(config.DEEPSEEK_URL);
+      const sessionDir = path.resolve(this.config.SESSION_DIR);
+      assertProfileFree(sessionDir);
+
+      const launchOpts = {
+        headless      : this.config.HEADLESS,
+        viewport      : { width: 1280, height: 900 },
+        userAgent     : [
+          'Mozilla/5.0 (X11; Linux x86_64)',
+          'AppleWebKit/537.36 (KHTML, like Gecko)',
+          'Chrome/124.0.0.0 Safari/537.36',
+        ].join(' '),
+        args: [
+          '--disable-blink-features=AutomationControlled',
+          '--no-first-run',
+          '--disable-default-apps',
+        ],
+        ignoreDefaultArgs: ['--enable-automation'],
+        proxy: proxyOption(this.config.PROXY),
+      };
+      try {
+        this.context = await this.chromium.launchPersistentContext(sessionDir, launchOpts);
+      } catch (err) {
+        // Playwright was updated but its browser build was never downloaded.
+        if (!/Executable doesn't exist/.test(err.message)) throw err;
+        logger.warn('Chromium for this Playwright version is missing — downloading it (one time)...');
+        await installChromium();
+        signal?.throwIfAborted();
+        this.context = await this.chromium.launchPersistentContext(sessionDir, launchOpts);
+      }
+      signal?.throwIfAborted();
+
+      // Grab existing page or open a new one
+      const pages = this.context.pages();
+      this.page = pages.length > 0 ? pages[0] : await this.context.newPage();
+
+      // Mask automation signals
+      await this.page.addInitScript(() => {
+        Object.defineProperty(navigator, 'webdriver', { get: () => false });
+      });
+      signal?.throwIfAborted();
+
+      await this._navigate(this.config.DEEPSEEK_URL);
+      signal?.throwIfAborted();
       await this._ensureLoggedIn();
+      signal?.throwIfAborted();
+
+      if (this.publishStatus) setStatus({ headless: this.config.HEADLESS });
+      logger.success('Browser ready!');
     } catch (err) {
       // Don't leave a half-started Chromium holding the profile lock: a later relaunch must work.
       await this.close();
       throw err;
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
     }
-
-    setStatus({ headless: config.HEADLESS });
-    logger.success('Browser ready!');
   }
 
   async close() {
-    if (this._closed) return;
+    // An abort can arrive while launchPersistentContext is still resolving. If a
+    // context appears afterwards, a second close() must still release that lock.
+    if (this._closed && !this.context) return;
     this._closed = true;
-    try { await this.context?.close(); } catch {}
+    const context = this.context;
+    this.context = null;
+    try { await context?.close(); } catch {}
   }
 
   /** Restart the browser with the current config (headless, proxy, session dir) */
@@ -264,6 +287,10 @@ class DeepSeekBrowser {
   async openTab() {
     const page = await this.context.newPage();
     const tab  = Object.create(DeepSeekBrowser.prototype);
+    tab.config      = this.config;
+    tab.chromium    = this.chromium;
+    tab.profileName = this.profileName;
+    tab.publishStatus = false;
     tab.context     = this.context;
     tab.page        = page;
     tab._closed     = false;
@@ -273,11 +300,16 @@ class DeepSeekBrowser {
     this.chatPages.add(page);
     page.once('close', () => this.chatPages.delete(page));
 
-    await page.addInitScript(() => {
-      Object.defineProperty(navigator, 'webdriver', { get: () => false });
-    });
-    await tab._navigate(config.DEEPSEEK_URL);
-    return tab;
+    try {
+      await page.addInitScript(() => {
+        Object.defineProperty(navigator, 'webdriver', { get: () => false });
+      });
+      await tab._navigate(this.config.DEEPSEEK_URL);
+      return tab;
+    } catch (err) {
+      try { await page.close(); } catch {}
+      throw err;
+    }
   }
 
   // ── Navigation ─────────────────────────────────────────────────────────────
@@ -306,7 +338,7 @@ class DeepSeekBrowser {
     }
 
     // Fallback: navigate to home which usually opens a fresh chat
-    await this._navigate(config.DEEPSEEK_URL);
+    await this._navigate(this.config.DEEPSEEK_URL);
     logger.dim('Navigated to DeepSeek home (new chat)');
   }
 
@@ -329,18 +361,21 @@ class DeepSeekBrowser {
     });
 
     if (needsLogin) {
-      if (config.HEADLESS) {
+      if (this.config.HEADLESS) {
         throw new Error('Login required — turn Headless off in Settings, log in once, then switch it back (the session is saved).');
       }
       logger.warn('Login required: log in to DeepSeek in the browser window, then click "I\'m logged in" in the panel.');
       const closed = new Promise((_, reject) =>
         this.context.once('close', () => reject(new Error('The browser was closed before login finished.'))));
-      setStatus({ loginRequired: true });
+      const login = new Promise(resolve => {
+        loginWaiters.set(this.profileName, resolve);
+        syncLoginStatus();
+      });
       try {
-        await Promise.race([new Promise(resolve => { loginWaiter = resolve; }), closed]);
+        await Promise.race([login, closed]);
       } finally {
-        loginWaiter = null;
-        setStatus({ loginRequired: false });
+        loginWaiters.delete(this.profileName);
+        syncLoginStatus();
       }
       await this.page.waitForTimeout(2_000);
     }
@@ -389,7 +424,7 @@ class DeepSeekBrowser {
       }, { element: el, content: text });
     }
 
-    await this.page.waitForTimeout(config.SEND_DELAY);
+    await this.page.waitForTimeout(this.config.SEND_DELAY);
     this._checkAbort(signal);
     this._responseSelector = null;
     await this._markSeen();
@@ -432,7 +467,7 @@ class DeepSeekBrowser {
       if (!this.page || this.page.isClosed()) {
         const url = this.page?.url() || '';
         this.page = await this.context.newPage();
-        await this._navigate(url.startsWith('http') ? url : config.DEEPSEEK_URL);
+        await this._navigate(url.startsWith('http') ? url : this.config.DEEPSEEK_URL);
       } else {
         await this.page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 });
         await this.page.waitForTimeout(1_500);
@@ -486,7 +521,7 @@ class DeepSeekBrowser {
    *     no stop/loading indicator is visible → done.
    */
   async waitForResponse(expectNew = true, { signal } = {}) {
-    const timeout = config.RESPONSE_TIMEOUT;
+    const timeout = this.config.RESPONSE_TIMEOUT;
     if (!this._sent) throw new Error('No message has been sent in this chat.');
     let deadline = Date.now() + timeout;
     let lastText = '', stableStart = null, busyRetries = 0;
@@ -496,13 +531,13 @@ class DeepSeekBrowser {
       while (Date.now() < deadline) {
         this._checkAbort(signal);
         if (await this._handleServerBusy(signal)) {
-          if (++busyRetries > config.BUSY_MAX_RETRIES) {
-            throw new Error(`DeepSeek server still unavailable after ${config.BUSY_MAX_RETRIES} retries.`);
+          if (++busyRetries > this.config.BUSY_MAX_RETRIES) {
+            throw new Error(`DeepSeek server still unavailable after ${this.config.BUSY_MAX_RETRIES} retries.`);
           }
           lastText = '';
           stableStart = null;
           deadline = Math.max(deadline, Date.now() + timeout / 2);
-          await this.page.waitForTimeout(config.BUSY_RETRY_DELAY);
+          await this.page.waitForTimeout(this.config.BUSY_RETRY_DELAY);
           continue;
         }
 
@@ -522,7 +557,7 @@ class DeepSeekBrowser {
           lastText = text;
           stableStart = Date.now();
         } else if (text.length > 0 && stableStart != null &&
-                   Date.now() - stableStart >= config.STABLE_DELAY) {
+                   Date.now() - stableStart >= this.config.STABLE_DELAY) {
           const generating = await this._isGenerating();
           this._checkAbort(signal);
           if (!generating && !looksIncompleteToolCall(text)) return this._cleanText(text);
@@ -732,7 +767,7 @@ class DeepSeekBrowser {
       // started, the send itself failed — re-send the same text.
       if (!afterUser || !this._lastSentText || await this._getMessageCount() > 0) return false;
       logger.warn('DeepSeek: server unavailable on send — resending...');
-      await this.page.waitForTimeout(config.BUSY_RETRY_DELAY);
+      await this.page.waitForTimeout(this.config.BUSY_RETRY_DELAY);
       this._checkAbort(signal);
       await this.sendMessage(this._lastSentText, { signal });
       return true;

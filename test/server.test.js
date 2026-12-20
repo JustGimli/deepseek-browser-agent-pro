@@ -195,7 +195,7 @@ test('SSE: first event is a snapshot, then live bus events', async () => {
   });
   const snap = JSON.parse(chunks.join('').split('\n\n')[0].replace(/^data: /, ''));
   assert.equal(snap.type, 'snapshot');
-  for (const k of ['agents', 'links', 'messages', 'todos', 'asks', 'status', 'settings', 'profiles']) assert.ok(k in snap, k);
+  for (const k of ['agents', 'chats', 'tasks', 'links', 'messages', 'todos', 'asks', 'status', 'settings', 'profiles']) assert.ok(k in snap, k);
   assert.equal(snap.agents[0].id, 'main');
   assert.equal((await call('GET', '/api/events', { token: null })).status, 401);
 });
@@ -291,6 +291,47 @@ test('agent eviction drops only finished agents', () => {
   const live = server.newState();
   for (let i = 0; i < 205; i++) server.collect(live, { type: 'agent', id: `r${i}`, status: 'running' });
   assert.equal(live.agents.size, 206, 'running agents are never evicted');
+});
+
+test('chat and task events are retained with profile assignments in snapshots', () => {
+  const st = server.newState();
+  server.collect(st, { type: 'chat', id: 'chat-1', title: 'Build feature', profile: 'default', status: 'running' });
+  server.collect(st, { type: 'task', id: 'task-1', chatId: 'chat-1', agentId: 'sub-1', profile: 'worker-a', title: 'Audit API', status: 'running' });
+  server.collect(st, { type: 'task', id: 'task-1', status: 'done' });
+  assert.equal(st.chats.get('chat-1').profile, 'default');
+  assert.deepEqual(st.tasks.get('task-1'), {
+    type: 'task', id: 'task-1', chatId: 'chat-1', agentId: 'sub-1', profile: 'worker-a', title: 'Audit API', status: 'done',
+  });
+});
+
+test('finished chat and task replay history is bounded while active work is retained', () => {
+  const st = server.newState();
+  server.collect(st, { type: 'chat', id: 'chat-live', status: 'running' });
+  for (let i = 0; i < 110; i++) server.collect(st, { type: 'chat', id: `chat-${i}`, status: 'done' });
+  assert.equal(st.chats.size, 100);
+  assert.ok(st.chats.has('chat-live'));
+  server.collect(st, { type: 'task', id: 'task-live', status: 'running' });
+  for (let i = 0; i < 1010; i++) server.collect(st, { type: 'task', id: `task-${i}`, status: 'done' });
+  assert.equal(st.tasks.size, 1000);
+  assert.ok(st.tasks.has('task-live'));
+
+  const linked = server.newState();
+  for (let i = 0; i < 101; i++) {
+    server.collect(linked, { type: 'chat', id: `linked-chat-${i}`, status: 'done' });
+    server.collect(linked, { type: 'task', id: `linked-task-${i}`, chatId: `linked-chat-${i}`, status: 'done' });
+    if (i === 1) server.collect(linked, { type: 'link', from: 'linked-task-0', to: 'linked-task-1', kind: 'continuation' });
+  }
+  assert.equal(linked.chats.size, 100);
+  assert.equal(linked.tasks.size, 100, 'tasks of an evicted chat are removed with it');
+  assert.equal(linked.links.length, 0, 'links to evicted tasks are removed');
+});
+
+test('profile APIs never return proxy credentials', async () => {
+  await call('PUT', '/api/profiles/default', { body: { settings: { PROXY: 'http://user:secret@127.0.0.1:3130' } } });
+  const list = await call('GET', '/api/profiles');
+  const settings = await call('GET', '/api/settings');
+  assert.doesNotMatch(list.text + settings.text, /user:secret|secret@/);
+  assert.match(list.text + settings.text, new RegExp(require('../src/profiles').SECRET_MASK));
 });
 
 test('/api/dirs lists folders and /api/workdir switches the folder (token required)', async () => {

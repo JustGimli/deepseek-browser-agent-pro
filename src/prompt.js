@@ -9,9 +9,9 @@ const config = require('./config');
 //  System prompt — sent as the first message
 // ─────────────────────────────────────────────
 
-function buildSystemPrompt(subagentInfo) {
+function buildSystemPrompt(subagentInfo, runtimeConfig = config) {
   const toolDocs = getToolDescriptions();
-  const cwd      = config.WORKING_DIR;
+  const cwd      = runtimeConfig.WORKING_DIR;
   const platform = os.platform() + ' ' + os.release();
   const nodeVer  = process.version;
   const now      = new Date().toISOString();
@@ -22,9 +22,9 @@ function buildSystemPrompt(subagentInfo) {
   // We build the string with an array join + a FENCE variable instead.
 
   const FENCE = '```';
-  const maxSub = config.MAX_SUBAGENTS || 4;
-  const rate   = { perSec: 2, perMin: 120, ...(config.SUBAGENT_RATE || {}) };
-  const extra  = config.EXTRA_INSTRUCTIONS || '';
+  const maxSub = runtimeConfig.MAX_SUBAGENTS || 4;
+  const rate   = { perSec: 2, perMin: 120, ...(runtimeConfig.SUBAGENT_RATE || {}) };
+  const extra  = runtimeConfig.EXTRA_INSTRUCTIONS || '';
   const hasMcp = Object.keys(TOOLS).some(name => name.startsWith('mcp__'));
 
   const lines = [
@@ -43,9 +43,10 @@ function buildSystemPrompt(subagentInfo) {
     ...(subagentInfo ? [
       'SUBAGENT MODE',
       '─────────────',
-      `You are subagent ${subagentInfo.index}/${subagentInfo.total}: a parallel worker in your own browser`,
-      'tab under the SAME DeepSeek account. The send-rate budget is shared, so your sends',
-      'may pause briefly while another subagent is using its turn — that is expected.',
+      `You are subagent ${subagentInfo.index}/${subagentInfo.total}, assigned to browser profile ${subagentInfo.profile || 'default'}.`,
+      subagentInfo.sharedAccount
+        ? 'You share the main profile context and its send-rate budget.'
+        : 'This profile has its own persistent login, browser context, proxy and send-rate budget.',
       '- Do ONLY the task below. Do not spawn subagents, and do not wait on or coordinate',
       '  with the others. Other subagents may edit other files: touch only what your task needs.',
       '- browser_* tools are NOT available to you (one shared tab); use read_url / http_request.',
@@ -139,9 +140,10 @@ function buildSystemPrompt(subagentInfo) {
     ...(!subagentInfo ? [
       'SUBAGENTS',
       '─────────',
-      'spawn_subagents runs 2+ INDEPENDENT subtasks AT ONCE, each in its own tab of this',
-      'same DeepSeek account (at most ' + maxSub + ' at a time; shared send budget of ' + rate.perSec + '/sec and',
-      rate.perMin + '/min — they queue for it). Use it for work pieces that do not depend on each',
+      'spawn_subagents runs 2+ INDEPENDENT subtasks AT ONCE. Assign a named browser profile',
+      'to a task when account choice matters; otherwise profiles rotate automatically. Each profile',
+      'has its own login, proxy and send budget (at most ' + maxSub + ' workers; active-profile tabs share ' + rate.perSec + '/sec and ' + rate.perMin + '/min).',
+      'Use it for work pieces that do not depend on each',
       'other (investigating unrelated files, drafting independent modules); not for a single',
       'task or for steps that must happen in order.',
       'Each subtask is a self-contained brief — the subagent sees NOTHING of this chat. Give:',
@@ -192,7 +194,8 @@ function buildSystemPrompt(subagentInfo) {
 // ─────────────────────────────────────────────
 
 class ConversationManager {
-  constructor() {
+  constructor(runtimeConfig = config) {
+    this.config        = runtimeConfig;
     this.messages      = [];
     this.primed        = false; // true once the chat already holds the system prompt
     this.baseChars     = 0;     // chars carried over from a resumed chat
@@ -227,7 +230,7 @@ class ConversationManager {
       : '';
 
     const firstMessage = [
-      buildSystemPrompt(subagentInfo),
+      buildSystemPrompt(subagentInfo, this.config),
       '',
       '═'.repeat(60),
       '',

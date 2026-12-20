@@ -129,7 +129,7 @@ dsa --browser                        # system browser instead of the app window
 Everything the terminal UI used to do lives in the panel (vanilla JS, no CDN, no build step). Tabs:
 
 - **Chat** — an empty chat shows only a heading; the working-folder chip sits above the input. Pick All / `main` / `sub-n`, watch thoughts, tool calls (collapsible, with results) and final answers. Send a task with Enter (Shift+Enter = new line); text sent while the agent works is delivered with its next step. Buttons: **Stop**, **Continue** (after the step limit), **New chat**, **History** (reopen a saved chat — resume; each entry shows its folder).
-- **Graph** — agents as nodes (main and subagents), edges for spawn / result / failover, node color by status; click a node to filter the chat to it.
+- **Graph** — chats, tasks and agents as linked nodes, including the assigned profile, status and failover/result edges; click a node to filter the corresponding agent chat.
 - **Settings** — a form for the settings below (HEADLESS, MAX_ITERATIONS, subagents, PROXY, EXTRA_INSTRUCTIONS, mcpServers, ...). Saved into the active profile. Changing HEADLESS or PROXY relaunches the browser and is refused while the agent is busy.
 - **Profiles** — create, edit, activate and delete profiles, see [Profiles](#-profiles).
 - **ask_user** — when the agent calls `ask_user`, a card with the question (and option buttons or a free-text field) appears inline in the chat.
@@ -151,19 +151,19 @@ The status bar shows the profile, step, context usage, headless and subagent sta
 
 A profile is its own browser session (a separate DeepSeek login) plus its own settings overrides. Profiles live in `~/.deepseek-agent/profiles.json`; a `default` profile is created on first run, other sessions are stored in `~/.deepseek-agent/profiles/<name>/session`.
 
-Effective settings = built-in defaults, then global `config.json`, then project config, then the **active profile's** settings. Exactly one profile is active at a time and you switch it manually in the Profiles tab (only while the agent is idle): the browser is closed, relaunched with that profile's session and a new chat starts. Log in once per profile. Deleting a profile keeps its session folder on disk; the active and `default` profiles cannot be deleted.
+Effective settings = built-in defaults, then global `config.json`, then project config, then the profile's settings. Exactly one profile is the main profile and can be switched manually while the agent is idle. When subagents are enabled, inactive profiles can run concurrently in isolated browser contexts without changing the main profile. Log in once per profile before assigning it. Deleting a profile keeps its session folder on disk; the active and `default` profiles cannot be deleted.
 
-`PROXY` (for example `http://user:pass@host:port` or `socks5://host:port`) is a global browser setting (it can also be set in a profile's settings overrides like any other setting). It applies only to the DeepSeek browser; `read_url`, `http_request` and `run_command` connect directly and ignore it.
+`PROXY` (for example `http://user:pass@host:port` or `socks5://host:port`) can be overridden per profile. Each concurrently running profile launches Chromium with its own proxy. Proxy credentials are stored in the mode-0600 profile file and are masked in panel API responses. The proxy applies only to the DeepSeek browser; `read_url`, `http_request` and `run_command` connect directly and ignore it.
 
 ---
 
 ## 🛡️ Fault tolerance
 
 - **Rate-limit detection** — banners such as "too many requests", "rate limit", "reached the daily/usage limit", "try again later" are detected while waiting for a reply and raise a rate-limit error instead of a vague timeout.
-- **Failover on the same account** — when a subagent fails (rate limit, busy retries exhausted, timeout, page crash — not a user stop), it waits `SUBAGENT_RETRY_DELAY` (doubled each attempt), then restarts in a fresh tab and chat with a local summary of what the failed attempt already did (original task, tool calls with truncated results, last assistant text) plus the full system prompt, and continues from there. Up to `SUBAGENT_RETRIES` attempts. The graph shows the failover link.
-- **Main agent** — on a rate limit it waits with the same backoff and continues in a new chat with a local progress summary and the system prompt, up to `SUBAGENT_RETRIES` times.
+- **Failover on the assigned profile** — on a transient failure (rate limit, timeout, browser/page crash — not a user stop), the worker waits `SUBAGENT_RETRY_DELAY` (doubled each attempt), then restarts the same assigned profile in a fresh chat with a local summary. To prevent duplicate side effects, automatic retry is disabled as soon as the attempt has called a mutating or unknown tool. Up to `SUBAGENT_RETRIES` safe attempts; the graph shows the failover link.
+- **Main agent** — on a rate limit it uses the same guarded backoff and continues in a new chat with a local progress summary and the system prompt, up to `SUBAGENT_RETRIES` safe attempts.
 
-Failover stays on the **same account**; it does not switch accounts or work around DeepSeek's limits.
+Failover stays on the task's assigned profile so a retry never silently changes identity, login or proxy.
 
 ---
 
@@ -229,7 +229,7 @@ be positive integers. Waiting for a send slot can be cancelled with Stop in the 
 | `MCP_CALL_TIMEOUT` | `120000` | Max ms for one MCP tool call |
 | `SUBAGENTS_ENABLED` | `false` | Whether DeepSeek may call `spawn_subagents` (toggle in the panel) |
 | `MAX_SUBAGENTS` | `4` | Max subagents at once |
-| `SUBAGENT_RATE` | `{ perSec: 2, perMin: 120 }` | Shared send-rate budget across every tab of the one account |
+| `SUBAGENT_RATE` | `{ perSec: 2, perMin: 120 }` | Send-rate budget per profile context; tabs of the active account share one budget |
 | `SUBAGENT_RETRIES` | `2` | Failover attempts per subagent (and for the main agent) after a limit / timeout |
 | `SUBAGENT_RETRY_DELAY` | `30000` | Ms before the first failover attempt; doubles each attempt |
 
@@ -258,7 +258,7 @@ The agent can use these tools autonomously to complete your task:
 | `git_status` / `git_diff` / `git_log` | Read-only git inspection in the working directory (`git_diff`: `path?`, `staged?`; `git_log`: `limit?`, `path?`) |
 | `ask_user` | Ask the user a question (optional answer options) in the panel and wait for the answer |
 | `todo_write` | Maintain the task todo list shown in the panel |
-| `spawn_subagents` | Run 2+ independent subtasks in parallel, each in its own tab under this same account (off by default — see [Subagents](#-subagents)) |
+| `spawn_subagents` | Run 2+ independent subtasks across named profiles; accepts strings or `{task, profile}` objects and rotates automatically when profile is omitted (off by default) |
 
 `stat` and anything else goes through `run_command`. File search is pure Node — no `find` / `grep` needed.
 
@@ -284,13 +284,13 @@ The agent gets its own tab in the same Chromium that talks to DeepSeek (cookies 
 
 ## 🧩 Subagents
 
-DeepSeek can decide, on its own, to split a task into independent pieces and run them in parallel — each subagent gets its own browser tab, its own chat and its own full tool-calling system prompt, under the **same logged-in DeepSeek account** as the main chat. There's no human-driven "run these tasks" command: the main agent studies what you asked, and reaches for `spawn_subagents` only when it finds genuinely independent work (e.g. "check the exports of three unrelated files") — never for a single task or steps that depend on each other.
+DeepSeek can split a task into independent pieces and run them in parallel. The main profile receives the orchestrator prompt; each worker receives a focused subagent prompt plus the settings and extra instructions of its assigned profile. The main agent may explicitly pass `{ "task": "...", "profile": "worker-a" }`, or pass a task string and let the pool rotate over inactive profiles.
 
-Off by default. Turn it on with the subagents toggle in the panel (or `SUBAGENTS_ENABLED`); `MAX_SUBAGENTS` caps how many run at once. Failed subagents are restarted automatically, see [Fault tolerance](#-fault-tolerance).
+Off by default. Turn it on with the subagents toggle in the panel (or `SUBAGENTS_ENABLED`); `MAX_SUBAGENTS` caps how many run at once. Transient failures are restarted automatically only when doing so cannot repeat a mutating tool, see [Fault tolerance](#-fault-tolerance).
 
-**One account, not several.** Every tab — the main chat and every subagent — shares a single send-rate budget (`SUBAGENT_RATE`, default 2 req/sec · 120 req/min); they queue for it, never exceed it. This is a deliberate design decision: spreading requests across *multiple* DeepSeek accounts to multiply that limit would be rate-limit evasion, not a feature, so it isn't supported and won't be added.
+Every inactive profile runs in its own persistent Chromium context with its own login, proxy and `SUBAGENT_RATE` limiter. A persistent profile is assigned at most once in one parallel batch. If there are more tasks than inactive profiles, the remaining tasks use extra tabs of the active profile and share its limiter, preserving the previous single-profile behavior.
 
-Because subagents run concurrently, the panel shows each as its own agent (`sub-n`) in the chat selector and in the Graph tab.
+The Graph tab keeps the lineage `chat -> task -> agent/profile`, plus spawn, result and failover connections.
 
 ---
 
@@ -383,7 +383,7 @@ deepseek-browser-agent-pro/
 │   ├── agent.js          ← Core agent loop (send → wait → parse → execute)
 │   ├── browser.js        ← Playwright controller for chat.deepseek.com
 │   ├── tools/            ← Tool registry (index.js) + fs, shell, net, git, interact, browser, subagents tools, util
-│   ├── subagents.js      ← SubagentPool: runs a task to completion in its own tab
+│   ├── subagents.js      ← SubagentPool: rotates tasks across isolated profile contexts (or active-account tabs)
 │   ├── rateLimiter.js    ← Shared send-rate throttle across the main tab + subagent tabs
 │   ├── mcp.js            ← MCP client: starts servers, registers their tools
 │   ├── parser.js         ← Extracts tool calls from AI responses (several fallback formats)
@@ -425,7 +425,7 @@ node src/index.js
 
 ### Areas that need work
 
-- 🧪 **Tests** — 137 tests cover the parser, tools, web panel server, profiles, failover, working folders and agent control; broader browser-tool and live DeepSeek integration coverage is welcome
+- 🧪 **Tests** — 151 tests cover the parser, tools, real Chromium panel flows, profiles, failover, working folders and agent control; live DeepSeek integration coverage is welcome
 - 🎨 **UI selector resilience** — DeepSeek updates their UI occasionally; better selector strategies are welcome
 - 🔌 **More tools** — image generation, database tools, MCP over HTTP, etc.
 - 🌐 **Other AI frontends** — adapting the browser layer to work with other free AI chats

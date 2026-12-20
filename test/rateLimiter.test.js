@@ -58,3 +58,23 @@ test('SubagentPool re-reads SUBAGENT_RATE for the existing limiter', () => {
     assert.equal(injected.perSec, 1);
   } finally { config.SUBAGENT_RATE = old; }
 });
+
+test('SubagentPool restores each account limiter when the active profile changes', () => {
+  const { SubagentPool } = require('../src/subagents');
+  let active = 'profile-a';
+  const runtime = { SUBAGENT_RATE: { perSec: 2, perMin: 120 } };
+  const profileStore = {
+    activeName: () => active,
+    list: () => ({ profiles: [{ name: 'profile-a' }, { name: 'profile-b' }] }),
+  };
+  const main = { config: runtime };
+  const pool = new SubagentPool(main, { profileStore });
+  const limiterA = main.rateLimiter;
+  const limiterB = pool._limiterFor('profile-b', runtime);
+  active = 'profile-b';
+  pool._syncLimits();
+  assert.equal(main.rateLimiter, limiterB);
+  active = 'profile-a';
+  pool._syncLimits();
+  assert.equal(main.rateLimiter, limiterA);
+});

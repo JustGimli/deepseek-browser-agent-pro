@@ -98,11 +98,31 @@ test('login wait ends (with an error) when the browser is closed, and resolves v
     assert.equal(Browser.resolveLogin(), false, 'no stale waiter is left behind');
 
     const ok = make();
+    ok.profileName = 'worker-a';
+    ok.publishStatus = false;
     const q = ok._ensureLoggedIn();
     await new Promise(r => setImmediate(r));
-    assert.equal(Browser.resolveLogin(), true);
+    assert.equal(require('../src/events').getStatus().loginProfile, 'worker-a');
+    assert.equal(Browser.resolveLogin('worker-a'), true);
     await q;
+    assert.equal(require('../src/events').getStatus().loginRequired, false);
   } finally { config.HEADLESS = oldHeadless; }
+});
+
+test('abort before persistent context launch resolves still closes the eventual context', async () => {
+  let finishLaunch;
+  let closed = false;
+  const context = { close: async () => { closed = true; }, pages: () => [] };
+  const chromium = { launchPersistentContext: () => new Promise(resolve => { finishLaunch = () => resolve(context); }) };
+  const runtime = { ...config, SESSION_DIR: `/tmp/dsa-launch-abort-${process.pid}-${Date.now()}` };
+  const b = new Browser(runtime, { chromium, publishStatus: false });
+  const ctrl = new AbortController();
+  const launch = b.launch({ signal: ctrl.signal });
+  await new Promise(resolve => setImmediate(resolve));
+  ctrl.abort();
+  finishLaunch();
+  await assert.rejects(launch, { name: 'AbortError' });
+  assert.equal(closed, true);
 });
 
 test('a limit banner next to an already finished reply does not fail the turn', async t => {

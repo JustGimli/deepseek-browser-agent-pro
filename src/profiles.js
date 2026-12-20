@@ -18,9 +18,9 @@ const SCHEMA = [
   ['BUSY_RETRY_DELAY',    'number',  'Busy retry delay (ms)',  'Pause between busy retries.'],
   ['CONTEXT_LIMIT',       'number',  'Context limit (tokens)', 'Estimated context window of the chat.'],
   ['CONTEXT_ROLLOVER',    'number',  'Context rollover',       'Fraction (0-1] of the limit at which the chat is summarized and moved to a new one.'],
-  ['SUBAGENTS_ENABLED',   'boolean', 'Subagents enabled',      'Let the agent spawn parallel subagents (tabs of this one account).'],
+  ['SUBAGENTS_ENABLED',   'boolean', 'Subagents enabled',      'Let the main profile assign parallel work to other profiles.'],
   ['MAX_SUBAGENTS',       'number',  'Max subagents',          'Most subagents running at once.'],
-  ['SUBAGENT_RATE',       'json',    'Send rate',              '{"perSec": 2, "perMin": 120} — shared by all tabs of the account.'],
+  ['SUBAGENT_RATE',       'json',    'Send rate',              '{"perSec": 2, "perMin": 120} — applied separately to each profile context.'],
   ['SUBAGENT_RETRIES',    'number',  'Failover retries',       'How many times a failed subagent (or the main agent after a rate limit) is restarted in a fresh chat.'],
   ['SUBAGENT_RETRY_DELAY','number',  'Failover delay (ms)',    'Wait before the first failover attempt; doubles each attempt.'],
   ['MAX_OUTPUT_LENGTH',   'number',  'Max tool output',        'Characters of a tool result shown to the model.'],
@@ -41,7 +41,9 @@ const baseSessionDir = config.SESSION_DIR;
 
 const MIN = { MAX_ITERATIONS: 1, MAX_SUBAGENTS: 1, RESPONSE_TIMEOUT: 1, CONTEXT_LIMIT: 1, MAX_OUTPUT_LENGTH: 1 };
 const NAME_RE = /^[\w-]{1,40}$/;
+const SECRET_MASK = '__DSA_SECRET__';
 const isObj = v => v && typeof v === 'object' && !Array.isArray(v);
+const clone = value => JSON.parse(JSON.stringify(value));
 
 function parseJson(key, value) {
   if (typeof value !== 'string') return value;
@@ -119,6 +121,41 @@ function view(data) {
 const list = () => view(load());
 const activeName = () => load().active;
 
+/** Effective immutable settings for one profile without touching the process-wide active config. */
+function runtime(name) {
+  const p = load().profiles[name];
+  if (!p) throw new Error(`no such profile: ${name}`);
+  return clone({ ...config, ...base, ...p.settings, SESSION_DIR: p.sessionDir, WORKING_DIR: config.WORKING_DIR });
+}
+
+const hasProxyCredentials = value => {
+  if (!value) return false;
+  try { const u = new URL(value); return !!(u.username || u.password); } catch { return false; }
+};
+
+/** Panel-safe profile data: credentials never leave the server process. */
+function publicList() {
+  const data = list();
+  for (const p of data.profiles) {
+    if (hasProxyCredentials(p.settings.PROXY)) p.settings.PROXY = SECRET_MASK;
+  }
+  return data;
+}
+
+function publicValues() {
+  const out = values();
+  if (hasProxyCredentials(out.PROXY)) out.PROXY = SECRET_MASK;
+  return out;
+}
+
+/** Replace the panel's unchanged-secret marker with the stored value before validation. */
+function restoreSecrets(input, name = activeName()) {
+  if (!isObj(input) || input.PROXY !== SECRET_MASK) return input;
+  const p = load().profiles[name];
+  if (!p) throw new Error(`no such profile: ${name}`);
+  return { ...input, PROXY: p.settings.PROXY || base.PROXY || '' };
+}
+
 function create(name, settings = {}) {
   if (typeof name !== 'string' || !NAME_RE.test(name)) throw new Error('name must match ^[\\w-]{1,40}$');
   const data = load();
@@ -184,4 +221,7 @@ function saveActive(vals) {
   return values();
 }
 
-module.exports = { SCHEMA, KEYS, validate, list, activeName, create, update, remove, apply, activate, values, saveActive };
+module.exports = {
+  SCHEMA, KEYS, SECRET_MASK, validate, list, publicList, publicValues, restoreSecrets, runtime,
+  activeName, create, update, remove, apply, activate, values, saveActive,
+};

@@ -11,7 +11,7 @@ const profiles                     = require('./profiles');
 const workdir                      = require('./workdir');
 const { emit, setStatus }          = require('./events');
 const { setTimeout: sleep }        = require('node:timers/promises');
-const { executeTool }              = require('./tools');
+const { TOOLS, executeTool }       = require('./tools');
 const web                          = require('./tools/browser');
 const subagentsTool                = require('./tools/subagents');
 const { stopProcesses }            = require('./tools/shell');
@@ -26,6 +26,9 @@ const { SubagentPool }             = require('./subagents');
 const server                       = require('./server');
 
 const HISTORY_FILE = path.join(os.homedir(), '.deepseek-agent', 'history.json');
+let chatCounter = 0;
+let taskCounter = 0;
+const RETRY_SAFE_TOOLS = new Set(['read_file', 'list_directory', 'find_files', 'search_in_files', 'git_status', 'git_diff', 'git_log', 'read_url']);
 
 function loadHistory() {
   try { return JSON.parse(fs.readFileSync(HISTORY_FILE, 'utf8')); } catch { return []; }
@@ -37,10 +40,14 @@ function loadHistory() {
 
 class DeepSeekAgent {
   constructor(options = {}) {
-    this.browser      = new DeepSeekBrowser();
-    this.conversation = new ConversationManager();
+    this.config       = options.runtimeConfig || config;
+    this.profileName  = options.profileName || profiles.activeName();
+    this.chatId       = options.chatId || `chat-${Date.now().toString(36)}-${++chatCounter}`;
+    this.browser      = options.browser || new DeepSeekBrowser(this.config, { profileName: this.profileName, publishStatus: !options.subagentInfo });
+    this.conversation = new ConversationManager(this.config);
     this.options      = options;
     this.id           = options.id || 'main';
+    this.label        = options.label || (options.subagentInfo ? `Subagent ${options.subagentInfo.index}/${options.subagentInfo.total}` : 'Main agent');
     this._running     = false;
     this._abort       = false;   // set by stop(): finish current wait, then end the task
     this._inbox       = [];      // messages typed while the agent is working
@@ -74,6 +81,9 @@ class DeepSeekAgent {
     this.starting = true;
     try {
       await web.closeWeb();
+      this.profileName = profiles.activeName();
+      this.browser.profileName = this.profileName;
+      this._subagentPool?._syncLimits();
       await this.browser.relaunch();
       await this.newChat();
       this.ready = true;
@@ -102,9 +112,14 @@ class DeepSeekAgent {
     this._abort     = false;
     this._ctrl      = new AbortController(); // stop() aborts the running tool (e.g. a long command)
     this.browser.abort = false;
+    this._unsafeToolAttempted = false;
+    this._taskId = this.options.taskId || `task-${Date.now().toString(36)}-${++taskCounter}`;
+    emit('chat', { id: this.chatId, agentId: this.id, title: (this._chatTask || task).slice(0, 120), profile: this.profileName, status: 'running' });
+    emit('task', { id: this._taskId, chatId: this.chatId, agentId: this.id, agentLabel: this.label, profile: this.profileName, title: task.slice(0, 200), status: 'running' });
+    if (this.options.parentTaskId) emit('link', { from: this.options.parentTaskId, to: this._taskId, kind: this.options.taskLinkKind || 'spawn' });
     this._setState('running', task);
     this._pub({ busy: true });
-    emit('message', { agentId: this.id, role: 'user', text: task });
+    emit('message', { agentId: this.id, chatId: this.chatId, taskId: this._taskId, role: 'user', text: task });
     try {
       let result = await this._runLoop(task);
       // Messages typed during the last step have nothing left to ride along with: answer them now.
@@ -135,14 +150,16 @@ class DeepSeekAgent {
   /** Message typed while the agent works: goes out with the next step */
   queue(text) {
     this._inbox.push(text.trim());
-    emit('message', { agentId: this.id, role: 'user', text });
+    emit('message', { agentId: this.id, chatId: this.chatId, taskId: this._taskId, role: 'user', text });
     logger.info('Queued — goes out with the next step.');
   }
 
   /** Fresh DeepSeek chat; the old one stays in history */
   async newChat() {
     await this.browser.newChat();
-    this.conversation = new ConversationManager();
+    this.conversation = new ConversationManager(this.config);
+    this.chatId = `chat-${Date.now().toString(36)}-${++chatCounter}`;
+    this._taskId = null;
     this._chatTask = null;
     this._inbox.length = 0;
     this._setState('idle');
@@ -153,9 +170,9 @@ class DeepSeekAgent {
   async setWorkingDir(dir) {
     if (this._running) throw new Error('The agent is busy — stop it first.');
     const resolved = workdir.resolveDir(dir); // throws if not a directory
-    if (resolved === config.WORKING_DIR) return resolved;
+    if (resolved === this.config.WORKING_DIR) return resolved;
     if (this.conversation.primed || this._chatTask) await this.newChat();
-    config.WORKING_DIR = resolved;
+    this.config.WORKING_DIR = resolved;
     workdir.remember(resolved);
     this.publishStatus();
     logger.success(`Working folder: ${resolved}`);
@@ -172,16 +189,18 @@ class DeepSeekAgent {
     const h = loadHistory()[index];
     if (!h) throw new Error('No such chat.');
     await this.browser._navigate(h.url);
-    this.conversation = new ConversationManager();
+    this.conversation = new ConversationManager(this.config);
+    this.chatId = `chat-${Date.now().toString(36)}-${++chatCounter}`;
+    this._taskId = null;
     this.conversation.primed    = true;
     this.conversation.baseChars = h.chars || 0;
     this._chatTask = h.title;
     this._inbox.length = 0;
     if (h.dir && fs.existsSync(h.dir) && fs.statSync(h.dir).isDirectory()) {
-      config.WORKING_DIR = h.dir;
+      this.config.WORKING_DIR = h.dir;
       workdir.remember(h.dir);
     } else if (h.dir) {
-      logger.warn(`Working folder of this chat no longer exists (${h.dir}) — keeping ${config.WORKING_DIR}`);
+      logger.warn(`Working folder of this chat no longer exists (${h.dir}) — keeping ${this.config.WORKING_DIR}`);
     }
     this.publishStatus();
     this._setState('idle');
@@ -191,7 +210,9 @@ class DeepSeekAgent {
 
   /** Push the slow-changing status fields (profile, headless, subagents, dir) to the panel */
   publishStatus() {
-    this._pub({ profile: profiles.activeName(), headless: config.HEADLESS, subagents: config.SUBAGENTS_ENABLED, workingDir: config.WORKING_DIR, recentDirs: workdir.recent() });
+    this.profileName = profiles.activeName();
+    this._subagentPool?._syncLimits();
+    this._pub({ profile: this.profileName, headless: this.config.HEADLESS, subagents: this.config.SUBAGENTS_ENABLED, workingDir: this.config.WORKING_DIR, recentDirs: workdir.recent() });
   }
 
   /** Status bar belongs to the main agent only */
@@ -200,16 +221,21 @@ class DeepSeekAgent {
   }
 
   _setState(status, task) {
-    const sub = this.options.subagentInfo;
     emit('agent', {
       id: this.id, parentId: this.options.parentId || null, status,
-      label: this.options.label || (sub ? `Subagent ${sub.index}/${sub.total}` : 'Main agent'),
+      label: this.label,
+      profile: this.profileName, chatId: this.chatId, taskId: this._taskId,
       ...(task && { task: task.slice(0, 200) }),
     });
+    if (this._taskId) emit('task', { id: this._taskId, agentId: this.id, agentLabel: this.label, profile: this.profileName, chatId: this.chatId, status });
+    if (this._taskId || this._chatTask) {
+      const chatStatus = status === 'idle' ? 'idle' : ['done', 'error', 'stopped'].includes(status) ? status : 'running';
+      emit('chat', { id: this.chatId, agentId: this.id, profile: this.profileName, status: chatStatus });
+    }
   }
 
   async _runLoop(task) {
-    const maxIter   = config.MAX_ITERATIONS;
+    const maxIter   = this.config.MAX_ITERATIONS;
     let formatRetries = 0; // "looks like a tool call" re-asks in a row — capped so a final answer can't loop
     let incompleteRetries = 0; // mid-stream re-reads in a row — capped so a truly broken read can't loop
     let expectNew = true;      // false after an incomplete read: re-read the same message, don't wait for a new one
@@ -223,7 +249,7 @@ class DeepSeekAgent {
       : this.conversation.buildFirstMessage(task, this._getWorkingDirListing(), this.options.subagentInfo);
     this._chatTask = this._chatTask || task; // first task of this chat: history title + rollover context
 
-    if (config.DEBUG) {
+    if (this.config.DEBUG) {
       logger.dim('--- First message (truncated) ---');
       logger.dim(firstMsg.slice(0, 600) + '...');
     }
@@ -243,7 +269,7 @@ class DeepSeekAgent {
         rawResponse = await this.browser.waitForResponse(expectNew, { signal: this._ctrl.signal });
       } catch (err) {
         // Subagents are failed over by the pool; the main agent moves to a fresh chat itself
-        if (err.code !== 'RATE_LIMIT' || this.options.subagentInfo || ++limitRetries > config.SUBAGENT_RETRIES) throw err;
+        if (err.code !== 'RATE_LIMIT' || this.options.subagentInfo || this._unsafeToolAttempted || ++limitRetries > this.config.SUBAGENT_RETRIES) throw err;
         await this._recoverFromLimit(err, limitRetries);
         expectNew = true;
         continue;
@@ -259,7 +285,7 @@ class DeepSeekAgent {
         continue;
       }
 
-      if (config.DEBUG) {
+      if (this.config.DEBUG) {
         logger.dim(`--- Raw response (${rawResponse.length} chars) ---`);
         logger.dim(rawResponse.slice(0, 400));
       }
@@ -283,6 +309,9 @@ class DeepSeekAgent {
 
         let result;
         let isError = false;
+        // A mutating tool may change state before throwing. Mark the attempt up
+        // front so automatic failover never blindly repeats a possible side effect.
+        if (!RETRY_SAFE_TOOLS.has(parsed.name) && TOOLS[parsed.name]?.retrySafe !== true) this._unsafeToolAttempted = true;
 
         try {
           this._ctrl.signal.throwIfAborted();
@@ -290,6 +319,8 @@ class DeepSeekAgent {
             signal: this._ctrl.signal,
             isSubagent: !!this.options.subagentInfo,
             agentId: this.id,
+            chatId: this.chatId,
+            taskId: this._taskId,
             askUser: (question, options) => server.askUser(this.id, question, options, this._ctrl.signal),
           });
           logger.toolResult(result);
@@ -391,7 +422,7 @@ class DeepSeekAgent {
       logger.info('Your message was delivered.');
     }
     const projected = this.conversation.estimatedTokens + Math.ceil(msg.length / 3);
-    if (projected / config.CONTEXT_LIMIT >= config.CONTEXT_ROLLOVER) {
+    if (projected / this.config.CONTEXT_LIMIT >= this.config.CONTEXT_ROLLOVER) {
       try { return await this._rollover(msg); }
       catch (err) {
         this._ctrl.signal.throwIfAborted();
@@ -405,7 +436,7 @@ class DeepSeekAgent {
   /** Ask DeepSeek for a handoff summary, then continue in a new chat with system prompt + summary. */
   async _rollover(pendingMsg) {
     this._ctrl.signal.throwIfAborted();
-    logger.warn(`Context ≥ ${Math.round(config.CONTEXT_ROLLOVER * 100)}% — summarizing and moving to a new chat...`);
+    logger.warn(`Context ≥ ${Math.round(this.config.CONTEXT_ROLLOVER * 100)}% — summarizing and moving to a new chat...`);
     await this.browser.sendMessage(
       'CONTEXT HANDOFF. Do NOT call any tools. Write a compact plain-text summary of this whole conversation ' +
       'so a fresh chat can continue seamlessly: 1) the user\'s goal, 2) what is done (files created/changed, ' +
@@ -417,7 +448,7 @@ class DeepSeekAgent {
     this._ctrl.signal.throwIfAborted();
     if (!summary || summary.trim().length < 50) throw new Error('empty summary');
 
-    return this._newChatWith('SUMMARY OF THE PREVIOUS CHAT (it ran out of context — continue from here, do not redo finished work):\n' + summary, pendingMsg);
+    return this._newChatWith('SUMMARY OF THE PREVIOUS CHAT (it ran out of context — continue from here, do not redo finished work):\n' + summary, pendingMsg, 'continuation');
   }
 
   /** Deterministic progress summary of this chat (no browser needed) */
@@ -427,24 +458,33 @@ class DeepSeekAgent {
 
   /** The chat hit a rate limit: back off, then continue in a fresh chat with a local progress summary */
   async _recoverFromLimit(err, attempt) {
-    const wait = config.SUBAGENT_RETRY_DELAY * 2 ** (attempt - 1);
-    logger.warn(`${err.message} — retrying in a new chat in ${Math.round(wait / 1000)}s (attempt ${attempt}/${config.SUBAGENT_RETRIES})`);
+    const wait = this.config.SUBAGENT_RETRY_DELAY * 2 ** (attempt - 1);
+    logger.warn(`${err.message} — retrying in a new chat in ${Math.round(wait / 1000)}s (attempt ${attempt}/${this.config.SUBAGENT_RETRIES})`);
     this._setState('failover');
     await sleep(wait, undefined, { signal: this._ctrl.signal });
     const original = (this._chatTask || '').replace(/^↪ /, '');
     const progress = `PROGRESS SO FAR (previous attempt failed: ${err.message}):\n` + this.localSummary(original);
-    await this._newChatWith(progress, null);
-    this._setState('running');
+    await this._newChatWith(progress, null, 'failover');
   }
 
   /** Open a new chat and send system prompt + original task + `progress` (+ the pending message, if any) */
-  async _newChatWith(progress, pendingMsg) {
+  async _newChatWith(progress, pendingMsg, linkKind = 'continuation') {
     this._ctrl.signal.throwIfAborted();
     await this.browser.newChat();
     this._ctrl.signal.throwIfAborted();
-    this.conversation = new ConversationManager();
+    const previousChatId = this.chatId;
+    const previousTaskId = this._taskId;
+    if (previousTaskId) emit('task', { id: previousTaskId, agentId: this.id, chatId: previousChatId, status: 'done' });
+    emit('chat', { id: previousChatId, agentId: this.id, profile: this.profileName, status: 'done' });
+    this.chatId = `chat-${Date.now().toString(36)}-${++chatCounter}`;
+    this._taskId = `task-${Date.now().toString(36)}-${++taskCounter}`;
+    this.conversation = new ConversationManager(this.config);
     const original    = (this._chatTask || '').replace(/^↪ /, '');
     this._chatTask    = '↪ ' + original; // history marks the continuation chat
+    emit('chat', { id: this.chatId, agentId: this.id, title: this._chatTask, profile: this.profileName, status: 'running' });
+    emit('task', { id: this._taskId, chatId: this.chatId, agentId: this.id, agentLabel: this.label, profile: this.profileName, title: this._chatTask, status: 'running' });
+    if (previousTaskId) emit('link', { from: previousTaskId, to: this._taskId, kind: linkKind });
+    this._setState('running');
 
     const task = [
       'ORIGINAL TASK: ' + (original || '(see summary)'),
@@ -460,7 +500,7 @@ class DeepSeekAgent {
 
   _showContext() {
     const used  = this.conversation.estimatedTokens;
-    const limit = config.CONTEXT_LIMIT;
+    const limit = this.config.CONTEXT_LIMIT;
     const pct   = Math.round(used / limit * 100);
     this._pub({ ctx: `${pct}% (${Math.round(used / 1000)}k/${Math.round(limit / 1000)}k)` });
     if (pct >= 80) logger.warn(`Context ≈ ${pct}% of the limit — consider a new chat`);
@@ -474,7 +514,7 @@ class DeepSeekAgent {
       if (!/\/a\/chat\/s\//.test(url)) return; // chat not created yet
       const list  = loadHistory();
       const entry = list.find(h => h.url === url) || { url, title: (this._chatTask || '').slice(0, 60) };
-      entry.dir   ||= config.WORKING_DIR;
+      entry.dir   ||= this.config.WORKING_DIR;
       entry.chars   = this.conversation.chars;
       entry.updated = new Date().toISOString();
       fs.mkdirSync(path.dirname(HISTORY_FILE), { recursive: true });
@@ -485,7 +525,7 @@ class DeepSeekAgent {
   }
 
   _getWorkingDirListing() {
-    const root = config.WORKING_DIR;
+    const root = this.config.WORKING_DIR;
     const list = walk(root, { hidden: true, maxDepth: 3, limit: 80 })
       .map(p => './' + path.relative(root, p) + (p.endsWith(path.sep) ? '/' : ''));
     return list.join('\n') || '(empty directory)';
@@ -502,7 +542,7 @@ class DeepSeekAgent {
         `DeepSeek Agent — Session Log`,
         `Date: ${new Date().toISOString()}`,
         `Task: ${task}`,
-        `Working Dir: ${config.WORKING_DIR}`,
+        `Working Dir: ${this.config.WORKING_DIR}`,
         '═'.repeat(60),
         this.conversation.exportLog(),
         '',

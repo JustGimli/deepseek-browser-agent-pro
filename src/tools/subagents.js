@@ -13,13 +13,13 @@ function bind(p) {
 
 module.exports.tools = {
   spawn_subagents: {
-    description: 'Run 2+ INDEPENDENT subtasks at once, each in its own browser tab under ' +
-      'this same DeepSeek account (shared send-rate budget — see SUBAGENTS in your ' +
-      'instructions). Only for pieces of work that do not depend on each other or on ' +
+    description: 'Run 2+ INDEPENDENT subtasks at once across named browser profiles. ' +
+      'Each profile has its own persistent login, proxy and rate budget; omit profile for automatic rotation. ' +
+      'Only for pieces of work that do not depend on each other or on ' +
       'order; for a single task or ordered steps, just do them yourself. Disabled unless ' +
       'the user turned it on (/subagents on).',
     parameters: {
-      tasks: { type: 'array', required: true, description: 'Array of strings: one self-contained brief per subagent (goal, files, done criteria). A subagent sees nothing else.' },
+      tasks: { type: 'array', required: true, description: 'Array of task strings or {"task":"self-contained brief","profile":"name"}. Omit profile for automatic rotation.' },
     },
     async execute({ tasks }, ctx = {}) {
       if (ctx.isSubagent) throw new Error('Subagents cannot spawn further subagents.');
@@ -27,17 +27,18 @@ module.exports.tools = {
       if (!pool) throw new Error('Subagent pool not ready.');
 
       const arr = Array.isArray(tasks) ? tasks : [tasks];
-      if (!arr.length || arr.some(t => typeof t !== 'string' || !t.trim())) throw new Error('tasks must be a non-empty array of non-empty task description strings.');
+      if (!arr.length) throw new Error('tasks must be a non-empty array.');
       if (arr.length > config.MAX_SUBAGENTS) {
         throw new Error(`Max ${config.MAX_SUBAGENTS} subagents at once (MAX_SUBAGENTS).`);
       }
 
+      const assigned = pool.assignTasks(arr);
       const results = await Promise.allSettled(
-        arr.map((t, i) => pool.spawn(t, i, arr.length, ctx.signal))
+        assigned.map((spec, i) => pool.spawn(spec.task, i, assigned.length, ctx.signal, spec.profile, ctx.taskId))
       );
 
       return results
-        .map((r, i) => `[subagent ${i + 1}] ` + (r.status === 'fulfilled' ? r.value : `ERROR: ${r.reason?.message || r.reason}`))
+        .map((r, i) => `[subagent ${i + 1} · ${assigned[i].profile}] ` + (r.status === 'fulfilled' ? r.value : `ERROR: ${r.reason?.message || r.reason}`))
         .join('\n\n');
     },
   },

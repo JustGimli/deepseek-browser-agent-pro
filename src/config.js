@@ -30,10 +30,10 @@ const defaults = {
   // Agent browser tab (browser_* tools)
   WEB_TIMEOUT      : 30_000,
 
-  // Subagents — parallel tabs under the SAME DeepSeek account (no multi-account pooling)
+  // Subagents — rotate over named profiles; overflow tasks use tabs of the active profile.
   SUBAGENTS_ENABLED : false,       // DeepSeek may call spawn_subagents only when true — toggle in the web panel
   MAX_SUBAGENTS     : 4,
-  SUBAGENT_RATE     : { perSec: 2, perMin: 120 }, // shared by every tab of the one account
+  SUBAGENT_RATE     : { perSec: 2, perMin: 120 }, // one limiter per profile/context
 
   // MCP servers — same format as Claude Desktop / Cursor: { "name": { command, args, env, cwd } }
   mcpServers        : {},

@@ -98,3 +98,26 @@ test('legacy WORKING_DIR in settings is ignored and never changes the live folde
   profiles.apply('default');
   assert.equal(config.WORKING_DIR, before);
 });
+
+test('runtime config is isolated per profile and does not mutate the active config', () => {
+  profiles.create('worker', { MAX_ITERATIONS: 9, PROXY: 'http://user:secret@127.0.0.1:8080', EXTRA_INSTRUCTIONS: 'worker only' });
+  profiles.activate('default');
+  const before = { ...config };
+  const runtime = profiles.runtime('worker');
+  assert.equal(runtime.MAX_ITERATIONS, 9);
+  assert.equal(runtime.PROXY, 'http://user:secret@127.0.0.1:8080');
+  assert.equal(runtime.EXTRA_INSTRUCTIONS, 'worker only');
+  assert.match(runtime.SESSION_DIR, /worker/);
+  assert.deepEqual(config, before);
+});
+
+test('public profile views mask proxy credentials and preserve an unchanged secret marker', () => {
+  profiles.update('worker', { PROXY: 'http://user:secret@proxy.local:3128', DEBUG: true });
+  const visible = profiles.publicList();
+  const worker = visible.profiles.find(p => p.name === 'worker');
+  assert.equal(worker.settings.PROXY, profiles.SECRET_MASK);
+  assert.doesNotMatch(JSON.stringify(visible), /user|secret/);
+  assert.deepEqual(profiles.restoreSecrets({ PROXY: profiles.SECRET_MASK, DEBUG: false }, 'worker'), {
+    PROXY: 'http://user:secret@proxy.local:3128', DEBUG: false,
+  });
+});

@@ -9,6 +9,18 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- Multi-account subagent orchestration: tasks can target named profiles or rotate automatically across available accounts, with a separate Chromium session, proxy, prompt and rate-limit history per profile
+- The Graph panel now keeps chat, task and execution lineage, including profile assignment and spawn, failover and result links
+
+### Changed
+- Subagent retries are limited to transient failures and stop after potentially mutating tool calls, preventing accidental duplicate side effects
+- Profile and proxy settings are isolated per runtime; proxy credentials are masked in panel API responses
+
+### Fixed
+- Panel submissions are protected from double-send and IME Enter races; unsaved settings survive same-profile refreshes and cannot be written to the wrong profile
+- Cancelling a profile while its browser context is opening now closes the eventual context without leaking a process
+
 ## [1.4.0] — 2026-12-20
 
 ### Added

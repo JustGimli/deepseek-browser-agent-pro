@@ -13,7 +13,7 @@ test('main prompt: web panel, planning, tools, live subagent limits, extra instr
     const p = new ConversationManager().buildFirstMessage('task');
     assert.ok(!/terminal-based/.test(p));
     assert.match(p, /web panel/);
-    assert.match(p, /at most 7 at a time/);
+    assert.match(p, /at most 7 workers/);
     assert.match(p, /3\/sec and\s+99\/min/);
     assert.ok(!p.includes('120/min'));
     assert.match(p, /todo_write/);
@@ -27,10 +27,12 @@ test('main prompt: web panel, planning, tools, live subagent limits, extra instr
   } finally { config.MAX_SUBAGENTS = save.m; config.SUBAGENT_RATE = save.r; config.EXTRA_INSTRUCTIONS = save.e; }
 });
 
-test('subagent prompt: mode rules, no SUBAGENTS section', () => {
-  const p = new ConversationManager().buildFirstMessage('task', '', { index: 2, total: 3 });
+test('subagent prompt: mode rules, assigned profile, no SUBAGENTS section', () => {
+  const p = new ConversationManager().buildFirstMessage('task', '', { index: 2, total: 3, profile: 'worker-a', sharedAccount: false });
   assert.match(p, /SUBAGENT MODE/);
   assert.match(p, /subagent 2\/3/);
+  assert.match(p, /profile worker-a/);
+  assert.match(p, /own persistent login, browser context, proxy/);
   assert.match(p, /PROGRESS SO FAR/);
   assert.match(p, /files changed/);
   assert.match(p, /Do not spawn/);

@@ -1,8 +1,9 @@
-// src/subagents.js — run several tasks in parallel tabs of ONE DeepSeek account
-// (no multi-account pooling: that's rate-limit evasion, out of scope on purpose)
+// src/subagents.js — run independent tasks across named browser profiles.
 'use strict';
 
 const config               = require('./config');
+const profiles             = require('./profiles');
+const DeepSeekBrowser      = require('./browser');
 const logger                = require('./logger');
 const { RateLimiter }      = require('./rateLimiter');
 const { emit }             = require('./events');
@@ -10,47 +11,122 @@ const { setTimeout: sleep } = require('node:timers/promises');
 
 let counter = 0; // global subagent counter: ids are sub-1, sub-2, ...
 
+function isRetryable(err) {
+  if (err?.code === 'RATE_LIMIT' || err?.code === 'ECONNRESET' || err?.code === 'ETIMEDOUT') return true;
+  return /rate limit|too many requests|timed? out|timeout|server.*(?:busy|unavailable)|(?:page|browser|target).*(?:closed|crash)/i.test(err?.message || '');
+}
+
 class SubagentPool {
-  constructor(mainBrowser) {
+  constructor(mainBrowser, options = {}) {
     this.mainBrowser = mainBrowser;
-    // Shared by the main tab too, once subagents are in play — same account either way.
-    this._ownsLimiter = !this.mainBrowser.rateLimiter; // a limiter handed in from outside keeps its own caps
-    if (this._ownsLimiter) this.mainBrowser.rateLimiter = new RateLimiter(config.SUBAGENT_RATE);
+    this.config = mainBrowser.config || config;
+    this.profileStore = options.profileStore || profiles;
+    this.Browser = options.Browser || DeepSeekBrowser;
+    this._rotation = 0;
+    this._profileLimiters = new Map();
+    this._managedLimiters = new Set();
+    // Tabs of the active account share one limiter; separate profiles get one limiter per context.
+    this._ownsLimiter = !this.mainBrowser.rateLimiter;
+    if (this._ownsLimiter) {
+      this.mainBrowser.rateLimiter = new RateLimiter(this.config.SUBAGENT_RATE);
+      this._managedLimiters.add(this.mainBrowser.rateLimiter);
+    }
+    this._profileLimiters.set(this.profileStore.activeName(), this.mainBrowser.rateLimiter);
   }
 
-  /** The limiter outlives Settings edits: re-read SUBAGENT_RATE into the one we built */
+  /** Select the active account's persistent limiter and apply its current caps. */
   _syncLimits() {
-    if (this._ownsLimiter) this.mainBrowser.rateLimiter.setLimits(config.SUBAGENT_RATE);  }
+    const active = this.profileStore.activeName();
+    let limiter = this._profileLimiters.get(active);
+    if (!limiter) {
+      limiter = new RateLimiter(this.config.SUBAGENT_RATE);
+      this._profileLimiters.set(active, limiter);
+      this._managedLimiters.add(limiter);
+    }
+    if (this._managedLimiters.has(limiter)) limiter.setLimits(this.config.SUBAGENT_RATE);
+    this.mainBrowser.rateLimiter = limiter;
+  }
+
+  /** Normalize task specs and reserve each inactive persistent profile at most once per batch. */
+  assignTasks(tasks) {
+    const active = this.profileStore.activeName();
+    const names = this.profileStore.list().profiles.map(p => p.name);
+    const known = new Set(names);
+    for (const [name, limiter] of this._profileLimiters) {
+      if (known.has(name)) continue;
+      this._profileLimiters.delete(name);
+      this._managedLimiters.delete(limiter);
+    }
+    const specs = tasks.map(value => typeof value === 'string' ? { task: value } : value);
+    if (specs.some(s => !s || typeof s.task !== 'string' || !s.task.trim())) {
+      throw new Error('tasks must contain non-empty strings or { task, profile } objects.');
+    }
+    for (const s of specs) if (s.profile != null && !known.has(s.profile)) throw new Error(`unknown profile: ${s.profile}`);
+
+    const reserved = new Set();
+    for (const s of specs) {
+      if (!s.profile || s.profile === active) continue;
+      if (reserved.has(s.profile)) throw new Error(`profile already assigned in this batch: ${s.profile}`);
+      reserved.add(s.profile);
+    }
+    const inactive = names.filter(name => name !== active && !reserved.has(name));
+    if (inactive.length) {
+      const shift = this._rotation % inactive.length;
+      inactive.push(...inactive.splice(0, shift));
+    }
+    const assigned = specs.map(s => ({ task: s.task.trim(), profile: s.profile || inactive.shift() || active }));
+    this._rotation += assigned.filter(s => s.profile !== active).length;
+    return assigned;
+  }
+
+  /** Keep rate history across sequential browser contexts of the same account. */
+  _limiterFor(profileName, runtimeConfig) {
+    let limiter = this._profileLimiters.get(profileName);
+    if (!limiter) {
+      limiter = new RateLimiter(runtimeConfig.SUBAGENT_RATE);
+      this._profileLimiters.set(profileName, limiter);
+      this._managedLimiters.add(limiter);
+    } else if (this._managedLimiters.has(limiter)) {
+      limiter.setLimits(runtimeConfig.SUBAGENT_RATE);
+    }
+    return limiter;
+  }
 
   /**
-   * Run `task` to completion in a fresh tab under the main tab's browser context
-   * (same login/cookies). Returns the subagent's final plain-text answer.
+   * Run `task` to completion in its assigned profile context. The active profile
+   * uses a fresh tab (same login/cookies); an inactive profile gets its own browser.
+   * Returns the subagent's final plain-text answer.
    * `signal` (the main task's) aborting stops this subagent too — the panel's Stop button.
    *
    * A worker that fails for any other reason (rate limit, timeout, page crash) is
    * replaced by a new worker in a fresh tab and chat, which gets the original task plus a
    * local progress summary — up to SUBAGENT_RETRIES times, with doubling backoff.
    */
-  async spawn(task, index, total, signal) {
+  async spawn(task, index, total, signal, profileName = this.profileStore.activeName(), parentTaskId = null) {
     this._syncLimits();
     if (signal?.aborted) throw new Error('Stopped before start.');
-    let current = task, prevId = null, progress = '';
+    let current = task, previousTaskId = null, progress = '';
     for (let attempt = 0; ; attempt++) {
       const id = `sub-${++counter}`;
       const label = `Subagent ${index + 1}/${total}` + (attempt ? ` (retry ${attempt})` : '');
-      emit('agent', { id, parentId: 'main', label, status: 'idle', task: task.slice(0, 200) });
-      emit('link', prevId ? { from: prevId, to: id, kind: 'failover' } : { from: 'main', to: id, kind: 'spawn' });
+      emit('agent', { id, parentId: 'main', label, status: 'idle', task: task.slice(0, 200), profile: profileName });
       const run = {};
       try {
-        const result = await this._attempt(run, { id, label, task: current, index, total, signal });
-        emit('link', { from: id, to: 'main', kind: 'result' });
+        const result = await this._attempt(run, {
+          id, label, task: current, index, total, signal, profileName,
+          parentTaskId: previousTaskId || parentTaskId,
+          taskLinkKind: previousTaskId ? 'failover' : 'spawn',
+        });
+        if (parentTaskId && run.worker?._taskId) emit('link', { from: run.worker._taskId, to: parentTaskId, kind: 'result' });
         return result;
       } catch (err) {
-        if (signal?.aborted || run.worker?._abort || attempt >= config.SUBAGENT_RETRIES) throw err;
-        const wait = config.SUBAGENT_RETRY_DELAY * 2 ** attempt;
+        // Never repeat arbitrary tool/logic failures: the previous attempt may already
+        // have changed files or external state. Fail over only for transient transport/UI failures.
+        if (signal?.aborted || run.worker?._abort || run.worker?._unsafeToolAttempted || !isRetryable(err) || attempt >= this.config.SUBAGENT_RETRIES) throw err;
+        const wait = this.config.SUBAGENT_RETRY_DELAY * 2 ** attempt;
         logger.withContext({ agentId: id, index: index + 1, total }, () =>
-          logger.warn(`${err.message} — failing over to a new chat in ${Math.round(wait / 1000)}s (attempt ${attempt + 1}/${config.SUBAGENT_RETRIES})`));
-        emit('agent', { id, parentId: 'main', label, status: 'failover', task: task.slice(0, 200) });
+          logger.warn(`${err.message} — failing over to a new chat in ${Math.round(wait / 1000)}s (attempt ${attempt + 1}/${this.config.SUBAGENT_RETRIES})`));
+        emit('agent', { id, parentId: 'main', label, status: 'failover', task: task.slice(0, 200), profile: profileName });
         await sleep(wait, undefined, { signal });
         const later = run.worker ? run.worker.localSummary(task) : '';
         progress = ((progress ? progress + '\n\n(later attempt)\n' : '') + later).slice(-8000);
@@ -59,19 +135,52 @@ class SubagentPool {
           `PROGRESS SO FAR (previous attempt failed: ${err.message}):`, progress || '(nothing recorded)', '',
           'Continue from here, do not redo finished steps.',
         ].join('\n');
-        prevId = id;
+        previousTaskId = run.worker?._taskId || previousTaskId;
       }
     }
   }
 
   /** One worker in one tab. The worker is stored in `run` so a failed attempt can still be summarized. */
-  async _attempt(run, { id, label, task, index, total, signal }) {
-    const tab = await this.mainBrowser.openTab();
+  async _attempt(run, { id, label, task, index, total, signal, profileName, parentTaskId, taskLinkKind }) {
+    const sharedAccount = profileName === this.profileStore.activeName();
+    let tab;
+    let ownBrowser = null;
+    if (sharedAccount) {
+      if (signal?.aborted) throw new Error('Stopped.');
+      tab = await this.mainBrowser.openTab();
+      if (signal?.aborted) {
+        try { await tab.page.close(); } catch {}
+        throw new Error('Stopped.');
+      }
+    } else {
+      const runtimeConfig = this.profileStore.runtime(profileName);
+      ownBrowser = new this.Browser(runtimeConfig, { profileName, publishStatus: false });
+      ownBrowser.rateLimiter = this._limiterFor(profileName, runtimeConfig);
+      const abortOpening = () => { ownBrowser.close().catch(() => {}); };
+      signal?.addEventListener('abort', abortOpening, { once: true });
+      try {
+        if (signal?.aborted) throw new Error('Stopped.');
+        await ownBrowser.launch({ signal });
+        if (signal?.aborted) throw new Error('Stopped.');
+        await ownBrowser.newChat();
+        if (signal?.aborted) throw new Error('Stopped.');
+        tab = ownBrowser;
+      } catch (err) {
+        await ownBrowser.close().catch(() => {});
+        throw err;
+      } finally {
+        signal?.removeEventListener('abort', abortOpening);
+      }
+    }
 
     // Required late (not at top) to dodge the agent.js <-> subagents.js circular require.
     const DeepSeekAgent = require('./agent');
-    const worker = run.worker = new DeepSeekAgent({ id, label, parentId: 'main', subagentInfo: { index: index + 1, total } });
-    worker.browser = tab; // skip init(): no new persistent context, just this tab
+    const worker = run.worker = new DeepSeekAgent({
+      id, label, parentId: 'main', profileName, parentTaskId, taskLinkKind,
+      runtimeConfig: tab.config || this.config,
+      browser: tab,
+      subagentInfo: { index: index + 1, total, profile: profileName, sharedAccount },
+    });
     // ponytail: browser_* web-research tools stay bound to the main tab (the `web`
     // module is a process-wide singleton) — a subagent calling them acts on the main
     // tab, not its own. Fine for coding tasks; give subagents their own web binding
@@ -84,9 +193,10 @@ class SubagentPool {
       return await logger.withContext({ agentId: id, index: index + 1, total }, () => worker.run(task));
     } finally {
       signal?.removeEventListener('abort', onAbort);
-      try { await tab.page.close(); } catch {}
+      if (ownBrowser) await ownBrowser.close().catch(() => {});
+      else try { await tab.page.close(); } catch {}
     }
   }
 }
 
-module.exports = { SubagentPool };
+module.exports = { SubagentPool, isRetryable };
