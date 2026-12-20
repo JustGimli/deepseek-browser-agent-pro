@@ -104,10 +104,17 @@ test('http_request: methods, JSON body, headers, errors', async t => {
   await assert.rejects(executeTool('http_request', { url: base + '/slow' }, { signal: ac.signal }), /aborted/);
 });
 
-test('todo_write validates and renders', async () => {
-  const out = await executeTool('todo_write', { items: [{ content: 'a', status: 'completed' }, { content: 'b', status: 'in_progress' }, { content: 'c' }] }, { agentId: 'main' });
+test('todo_write validates, renders and attributes the plan to the current chat task', async t => {
+  const { bus } = require('../src/events');
+  const events = [];
+  const onEvent = event => events.push(event);
+  bus.on('event', onEvent); t.after(() => bus.off('event', onEvent));
+  const out = await executeTool('todo_write', { items: [{ content: 'a', status: 'completed' }, { content: 'b', status: 'in_progress' }, { content: 'c' }] }, { agentId: 'main', chatId: 'chat-plan', taskId: 'task-plan' });
   assert.match(out, /1\/3 done/);
   assert.match(out, /\[x\] a\n\[~\] b\n\[ \] c/);
+  assert.deepEqual(events.find(event => event.type === 'todo'), { type: 'todo', ts: events.find(event => event.type === 'todo').ts, agentId: 'main', chatId: 'chat-plan', taskId: 'task-plan', items: [
+    { content: 'a', status: 'completed' }, { content: 'b', status: 'in_progress' }, { content: 'c', status: 'pending' },
+  ] });
   await assert.rejects(executeTool('todo_write', { items: [{ content: 'a', status: 'bogus' }] }), /status must be/);
   await assert.rejects(executeTool('todo_write', { items: [{ content: '' }] }), /content/);
   await assert.rejects(executeTool('todo_write', { items: 'x' }), /array/);

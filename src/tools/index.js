@@ -8,6 +8,7 @@ const TOOLS = {
   ...require('./git').tools,
   ...require('./net').tools,
   ...require('./interact').tools,
+  ...require('./projectTasks').tools,
   ...require('./browser').tools,
   ...require('./subagents').tools,
 };
@@ -41,6 +42,13 @@ async function executeTool(name, args, ctx = {}) {
   if (!tool) {
     const available = Object.keys(TOOLS).join(', ');
     throw new Error(`Unknown tool: "${name}". Available tools: ${available}`);
+  }
+  if (new Set(['architect', 'reviewer']).has(ctx.role)) {
+    const allowed = new Set([
+      'read_file', 'list_directory', 'find_files', 'search_in_files', 'git_status', 'git_diff', 'git_log', 'read_url',
+      'ask_user', 'todo_write', 'project_task_create', 'project_task_list', 'project_task_update',
+    ]);
+    if (!allowed.has(name)) throw new Error(`Role ${ctx.role} is read-only and cannot call ${name}.`);
   }
   const missing = Object.entries(tool.parameters || {})
     .filter(([k, p]) => p.required && args[k] == null)

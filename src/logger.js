@@ -6,10 +6,19 @@ const { emit }              = require('./events');
 
 // Which agent is logging right now ({ agentId, index, total }) — carried across awaits, concurrency-safe.
 const ctxStore = new AsyncLocalStorage();
-const agentId  = () => ctxStore.getStore()?.agentId || 'main';
+const context = () => {
+  const stored = ctxStore.getStore() || {};
+  const out = {};
+  for (const key of ['agentId', 'chatId', 'taskId', 'projectDir', 'role', 'projectTaskId']) {
+    const value = typeof stored[key] === 'function' ? stored[key]() : stored[key];
+    if (value != null) out[key] = value;
+  }
+  out.agentId ||= 'main';
+  return out;
+};
 
-const log = (level, text) => emit('log', { agentId: agentId(), level, text: String(text) });
-const message = (role, text, extra) => emit('message', { agentId: agentId(), role, text: String(text), ...extra });
+const log = (level, text) => emit('log', { ...context(), level, text: String(text) });
+const message = (role, text, extra) => emit('message', { ...context(), role, text: String(text), ...extra });
 
 const logger = {
   header : msg => log('info', msg),

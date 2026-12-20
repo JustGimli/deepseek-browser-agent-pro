@@ -43,3 +43,6 @@ desktop.ini
 /dist/
 /build/
 out/
+
+# ── Generated code graph ──────────────────────
+/graphify-out/

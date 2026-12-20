@@ -37,7 +37,7 @@ module.exports.tools = {
         if (!STATUSES.includes(status)) throw new Error(`item ${i + 1}: status must be one of ${STATUSES.join(', ')}`);
         return { content: it.content.trim(), status };
       });
-      try { require('../events').emit('todo', { agentId: ctx.agentId || 'main', items: list }); } catch { /* events bus not available */ }
+      try { require('../events').emit('todo', { agentId: ctx.agentId || 'main', chatId: ctx.chatId || null, taskId: ctx.taskId || null, items: list }); } catch { /* events bus not available */ }
       const done   = list.filter(t => t.status === 'completed').length;
       const active = list.filter(t => t.status === 'in_progress').length;
       const warn   = active > 1 ? `\n⚠ ${active} items are in_progress — keep exactly one.` : '';

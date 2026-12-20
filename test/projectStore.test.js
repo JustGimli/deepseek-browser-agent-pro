@@ -1,0 +1,106 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const { ProjectStore } = require('../src/projectStore');
+
+function fixture() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsa-project-store-'));
+  const a = path.join(home, 'project-a');
+  const b = path.join(home, 'project-b');
+  fs.mkdirSync(a); fs.mkdirSync(b);
+  return { home, a, b, clean: () => fs.rmSync(home, { recursive: true, force: true }) };
+}
+
+test('project snapshots persist chat timelines and graph independently per working directory', t => {
+  const f = fixture(); t.after(f.clean);
+  const store = new ProjectStore({ home: f.home });
+  store.recordEvent(f.a, { type: 'chat', id: 'chat-a', title: 'Persistent chat', profile: 'default', status: 'running', ts: 1 });
+  store.recordEvent(f.a, { type: 'task', id: 'run-a', chatId: 'chat-a', agentId: 'main', title: 'Build it', status: 'done', ts: 2 });
+  store.recordEvent(f.a, { type: 'agent', id: 'main', chatId: 'chat-a', taskId: 'run-a', label: 'Main', status: 'done', ts: 3 });
+  store.recordEvent(f.a, { type: 'link', from: 'run-a', to: 'run-b', kind: 'spawn', ts: 4 });
+  store.recordEvent(f.a, { type: 'message', id: 'msg-a', chatId: 'chat-a', taskId: 'run-a', agentId: 'main', role: 'user', text: 'Keep me', ts: 5 });
+
+  const restored = new ProjectStore({ home: f.home });
+  const a = restored.snapshot(f.a);
+  assert.equal(a.project.path, fs.realpathSync(f.a));
+  assert.deepEqual(a.chats.map(x => x.id), ['chat-a']);
+  assert.deepEqual(a.tasks.map(x => x.id), ['run-a']);
+  assert.deepEqual(a.messages.map(x => x.text), ['Keep me']);
+  assert.equal(a.links[0].kind, 'spawn');
+  assert.deepEqual(restored.snapshot(f.b).chats, []);
+  assert.equal(fs.statSync(restored.fileFor(f.a)).mode & 0o777, 0o600);
+});
+
+test('legacy history is imported once as metadata without inventing a profile or transcript', t => {
+  const f = fixture(); t.after(f.clean);
+  const root = path.join(f.home, '.deepseek-agent');
+  fs.mkdirSync(root, { recursive: true });
+  fs.writeFileSync(path.join(root, 'history.json'), JSON.stringify([
+    { url: 'https://chat.deepseek.com/a/chat/s/legacy', title: 'Old chat', dir: f.a, chars: 42, updated: '2026-01-02T03:04:05.000Z' },
+  ]));
+
+  const first = new ProjectStore({ home: f.home }).snapshot(f.a);
+  const second = new ProjectStore({ home: f.home }).snapshot(f.a);
+  assert.equal(first.chats.length, 1);
+  assert.deepEqual(first.chats[0], second.chats[0]);
+  assert.equal(first.chats[0].legacy, true);
+  assert.equal(first.chats[0].profile, null);
+  assert.equal(first.messages.length, 0);
+
+  const store = new ProjectStore({ home: f.home });
+  store.recordEvent(f.a, { type: 'chat', id: 'chat-modern', url: first.chats[0].url, title: 'Modern chat', profile: 'default', ts: 2 });
+  const migrated = new ProjectStore({ home: f.home }).snapshot(f.a);
+  assert.deepEqual(migrated.chats.map(chat => chat.id), ['chat-modern'], 'modern durable chat replaces its imported legacy duplicate');
+});
+
+test('project tasks validate revisions and dependency cycles before becoming runnable', t => {
+  const f = fixture(); t.after(f.clean);
+  const store = new ProjectStore({ home: f.home });
+  const architecture = store.createTask(f.a, { title: 'Architecture', role: 'architect', profile: 'account-a' });
+  const implementation = store.createTask(f.a, { title: 'Implementation', role: 'implementer', profile: 'account-b', dependencies: [architecture.id] });
+
+  assert.throws(() => store.claimTask(f.a, implementation.id), /dependencies/i);
+  assert.throws(() => store.updateTask(f.a, architecture.id, { dependencies: [implementation.id] }), /cycle/i);
+  assert.throws(() => store.updateTask(f.a, architecture.id, { title: 'stale', expectedRevision: 999 }), /revision/i);
+
+  const running = store.claimTask(f.a, architecture.id, { attemptTaskId: 'run-1', chatId: 'chat-1' });
+  assert.equal(running.status, 'running');
+  assert.throws(() => store.updateTask(f.a, architecture.id, { status: 'pending' }), /active task/i);
+  assert.throws(() => store.finishTask(f.a, architecture.id, { status: 'completed' }), /run token is required/i);
+  assert.throws(() => store.finishTask(f.a, architecture.id, { status: 'completed', expectedRunToken: 'stale' }), /stale task attempt/i);
+  const stopping = store.requestStop(f.a, architecture.id, running.runToken);
+  assert.equal(stopping.status, 'stopping');
+  assert.throws(() => store.claimTask(f.a, architecture.id), /already running/i);
+  store.finishTask(f.a, architecture.id, { status: 'stopped', expectedRunToken: running.runToken });
+  const rerun = store.claimTask(f.a, architecture.id);
+  const completed = store.finishTask(f.a, architecture.id, { status: 'completed', result: 'Approved', expectedRunToken: rerun.runToken });
+  assert.equal(completed.status, 'completed');
+  assert.equal(store.claimTask(f.a, implementation.id).status, 'running');
+  assert.deepEqual(store.listTasks(f.b), []);
+});
+
+test('project tasks accept an omitted description and cannot complete before dependencies', t => {
+  const f = fixture(); t.after(f.clean);
+  const store = new ProjectStore({ home: f.home });
+  const prerequisite = store.createTask(f.a, { title: 'Prerequisite' });
+  const dependent = store.createTask(f.a, { title: 'Dependent', brief: '', dependencies: [prerequisite.id] });
+  assert.equal(dependent.brief, '');
+  assert.throws(() => store.finishTask(f.a, dependent.id, { status: 'completed' }), /dependencies/i);
+  assert.throws(() => store.updateTask(f.a, dependent.id, { status: 'completed' }), /lifecycle transitions/i);
+  assert.throws(() => store.updateTask(f.a, dependent.id, { status: 'stopping' }), /lifecycle transitions/i);
+});
+
+test('a corrupt project file is reported and never replaced with an empty store', t => {
+  const f = fixture(); t.after(f.clean);
+  const store = new ProjectStore({ home: f.home });
+  const file = store.fileFor(f.a);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '{broken', { mode: 0o600 });
+  assert.throws(() => store.snapshot(f.a), /corrupt/i);
+  assert.equal(fs.readFileSync(file, 'utf8'), '{broken');
+});

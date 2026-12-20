@@ -19,7 +19,7 @@ module.exports.tools = {
       'order; for a single task or ordered steps, just do them yourself. Disabled unless ' +
       'the user turned it on (/subagents on).',
     parameters: {
-      tasks: { type: 'array', required: true, description: 'Array of task strings or {"task":"self-contained brief","profile":"name"}. Omit profile for automatic rotation.' },
+      tasks: { type: 'array', required: true, description: 'Array of task strings or {"task":"brief","profile":"name","role":"architect|implementer|reviewer|tester|researcher","projectTaskId":"pt-…"}. Omit profile for automatic rotation.' },
     },
     async execute({ tasks }, ctx = {}) {
       if (ctx.isSubagent) throw new Error('Subagents cannot spawn further subagents.');
@@ -34,11 +34,11 @@ module.exports.tools = {
 
       const assigned = pool.assignTasks(arr);
       const results = await Promise.allSettled(
-        assigned.map((spec, i) => pool.spawn(spec.task, i, assigned.length, ctx.signal, spec.profile, ctx.taskId))
+        assigned.map((spec, i) => pool.spawn(spec.task, i, assigned.length, ctx.signal, spec.profile, ctx.taskId, spec.role, spec.projectTaskId))
       );
 
       return results
-        .map((r, i) => `[subagent ${i + 1} · ${assigned[i].profile}] ` + (r.status === 'fulfilled' ? r.value : `ERROR: ${r.reason?.message || r.reason}`))
+        .map((r, i) => `[${assigned[i].role} ${i + 1} · ${assigned[i].profile}] ` + (r.status === 'fulfilled' ? r.value : `ERROR: ${r.reason?.message || r.reason}`))
         .join('\n\n');
     },
   },

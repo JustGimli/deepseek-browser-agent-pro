@@ -113,3 +113,20 @@ test('new chat drops messages queued for the old one', async () => {
   await agent.newChat();
   assert.deepEqual(agent._inbox, []);
 });
+
+test('project runs reserve profiles, count as busy, and block working-directory switches', async () => {
+  const agent = new Agent();
+  let release;
+  agent._subagentPool = {
+    assignTasks: (tasks, options) => [{ ...tasks[0], profile: options.reservedProfiles.includes('worker-a') ? 'worker-b' : 'worker-a' }],
+    spawn: () => new Promise(resolve => { release = () => resolve({ result: 'done' }); }),
+  };
+  const run = agent.runProjectTask({ id: 'pt-busy', title: 'Long task', role: 'tester' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(agent.busy, true);
+  assert.equal(agent.mainBusy, false);
+  await assert.rejects(agent.setWorkingDir(process.cwd()), /busy/i);
+  release();
+  await run;
+  assert.equal(agent.busy, false);
+});

@@ -27,11 +27,13 @@ test('main prompt: web panel, planning, tools, live subagent limits, extra instr
   } finally { config.MAX_SUBAGENTS = save.m; config.SUBAGENT_RATE = save.r; config.EXTRA_INSTRUCTIONS = save.e; }
 });
 
-test('subagent prompt: mode rules, assigned profile, no SUBAGENTS section', () => {
-  const p = new ConversationManager().buildFirstMessage('task', '', { index: 2, total: 3, profile: 'worker-a', sharedAccount: false });
+test('subagent prompt: mode rules, assigned profile and reviewer role, no SUBAGENTS section', () => {
+  const p = new ConversationManager().buildFirstMessage('task', '', { index: 2, total: 3, profile: 'worker-a', role: 'reviewer', sharedAccount: false });
   assert.match(p, /SUBAGENT MODE/);
   assert.match(p, /subagent 2\/3/);
   assert.match(p, /profile worker-a/);
+  assert.match(p, /role is reviewer/i);
+  assert.match(p, /read-only/i);
   assert.match(p, /own persistent login, browser context, proxy/);
   assert.match(p, /PROGRESS SO FAR/);
   assert.match(p, /files changed/);

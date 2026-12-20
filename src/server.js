@@ -12,6 +12,8 @@ const logger   = require('./logger');
 const profiles = require('./profiles');
 const workdir  = require('./workdir');
 const browser  = require('./browser');
+const { ProjectStore } = require('./projectStore');
+const projectTaskTools = require('./tools/projectTasks');
 const { bus, emit, getStatus } = require('./events');
 
 const WEB_DIR   = path.join(__dirname, 'web');
@@ -53,11 +55,22 @@ const asksView = () => [...pendingAsks].map(([id, a]) => ({ id, agentId: a.agent
 
 // ── State replayed to a client that (re)connects ───────────────────────────────
 
-function newState() {
-  return {
+function newState(saved) {
+  const state = {
     agents: new Map([['main', { id: 'main', parentId: null, label: 'Main agent', status: 'idle' }]]),
-    chats: new Map(), tasks: new Map(), links: [], messages: [], logs: [], todos: {},
+    chats: new Map(), tasks: new Map(), links: [], messages: [], logs: [], todos: {}, projectTasks: new Map(), project: null,
   };
+  if (!saved) return state;
+  state.project = saved.project || null;
+  state.chats = new Map((saved.chats || []).map(item => [item.id, item]));
+  state.tasks = new Map((saved.tasks || []).map(item => [item.id, item]));
+  state.agents = new Map((saved.agents || []).map(item => [item.id, item]));
+  if (!state.agents.has('main')) state.agents.set('main', { id: 'main', parentId: null, label: 'Main agent', status: 'idle' });
+  state.links = saved.links || [];
+  for (const item of saved.messages || []) (item.type === 'log' ? state.logs : state.messages).push(item);
+  for (const todo of saved.todos || []) state.todos[todo.agentId] = todo.items || [];
+  state.projectTasks = new Map((saved.projectTasks || []).map(item => [item.id, item]));
+  return state;
 }
 
 function collect(state, ev) {
@@ -93,6 +106,9 @@ function collect(state, ev) {
       if (state.logs.length > MAX_LOGS) state.logs.shift();
       break;
     case 'todo': state.todos[ev.agentId] = ev.items; break;
+    case 'project_task':
+      if (ev.task?.id) state.projectTasks.set(ev.task.id, ev.task);
+      break;
   }
 }
 
@@ -178,9 +194,10 @@ function openAppWindow(getUrl, onExit, { reopen = false } = {}) {
  */
 async function start(agent, opts = {}) {
   const { port = config.PANEL_PORT, open = true, appWindow = false, onWindowClose } = opts;
+  const projectStore = opts.projectStore || new ProjectStore();
   const token = crypto.randomBytes(24).toString('hex');
   const tokenBuf = Buffer.from(token);
-  let state = newState();
+  let state = newState(projectStore.snapshot(config.WORKING_DIR));
   let switching = false; // browser is being relaunched / profile switched
   const clients = new Set();
   let boundPort;
@@ -214,30 +231,39 @@ async function start(agent, opts = {}) {
     // Log lines ride along in `messages` (the panel renders both kinds from one list, as it does live)
     messages: [...state.messages, ...state.logs].sort((a, b) => a.ts - b.ts),
     asks: asksView(), status: getStatus(), settings: settingsView(), profiles: profiles.publicList(),
+    project: state.project, projectTasks: [...state.projectTasks.values()], projects: projectStore.listProjects(),
   });
   const broadcast = obj => { const line = `data: ${JSON.stringify(obj)}\n\n`; for (const c of clients) c.write(line); };
-  const onEvent = ev => { collect(state, ev); broadcast(ev); };
+  const currentProjectId = () => projectStore.projectId(config.WORKING_DIR);
+  const onEvent = ev => {
+    const dir = ev.projectDir || config.WORKING_DIR;
+    try { projectStore.recordEvent(dir, ev); }
+    catch (err) { broadcast({ type: 'storage_error', error: err.message, ts: Date.now() }); return; }
+    if (projectStore.projectId(dir) === currentProjectId()) { collect(state, ev); broadcast(ev); }
+  };
   bus.on('event', onEvent);
   const heartbeat = setInterval(() => { for (const c of clients) c.write(': ping\n\n'); }, 15_000);
   heartbeat.unref();
 
-  /** Forget the old chat's agents/messages and tell every client to rebuild */
+  /** Reload the selected project's durable state and tell every client to rebuild. */
   const resetState = () => {
-    const next = newState();
-    next.chats = new Map(state.chats);
-    next.tasks = new Map(state.tasks);
-    next.links = state.links.filter(link => next.tasks.has(link.from) && next.tasks.has(link.to));
-    state = next;
+    state = newState(projectStore.snapshot(config.WORKING_DIR));
     broadcast(snapshot());
   };
   const profilesChanged = () => broadcast({ type: 'profiles', profiles: profiles.publicList(), settings: settingsView(), status: getStatus() });
   /** Reset up front (events from fn belong to the new chat), but put the old chat back if fn throws */
   const resetThen = async fn => {
     const old = state;
-    resetState();
-    try { return await fn(); }
+    try { const result = await fn(); resetState(); return result; }
     catch (err) { state = old; broadcast(snapshot()); throw err; }
   };
+
+  const projectTaskChanged = (task, dir = config.WORKING_DIR) => {
+    if (projectStore.projectId(dir) !== currentProjectId()) return;
+    state.projectTasks.set(task.id, task);
+    broadcast({ type: 'project_task', task, ts: Date.now() });
+  };
+  projectTaskTools.bind({ store: projectStore, getDir: () => config.WORKING_DIR, profiles, onChange: projectTaskChanged });
 
   const notRestarting = () => {
     if (switching || agent.starting) throw new HttpError(409, 'The browser is restarting.');
@@ -310,7 +336,7 @@ async function start(agent, opts = {}) {
       if (!text) throw new HttpError(400, 'text is required');
       notRestarting();
       if (agent.ready === false) throw new HttpError(409, 'The browser is not running — fix the error in the log, then change a setting or switch the profile to restart it.');
-      if (agent.busy) { agent.queue(text); return sendJson(res, 200, { queued: true }); }
+      if (agent.mainBusy ?? agent.busy) { agent.queue(text); return sendJson(res, 200, { queued: true }); }
       agent.run(text).catch(err => logger.error(`Task failed: ${err.message}`));
       return sendJson(res, 200, { queued: false });
     }
@@ -338,12 +364,108 @@ async function start(agent, opts = {}) {
       if (dir !== config.WORKING_DIR) await resetThen(() => exclusive(() => agent.setWorkingDir(dir))); // may open a fresh chat
       return sendJson(res, 200, { ok: true, dir });
     }
-    if (route('GET', '/api/history')) return sendJson(res, 200, agent.getHistory());
+    if (route('GET', '/api/projects')) return sendJson(res, 200, { projects: projectStore.listProjects(), current: state.project?.id || null });
+    if (route('GET', '/api/project')) return sendJson(res, 200, { project: state.project });
+
+    const cm = pathname.match(/^\/api\/chats\/([\w-]+)(\/resume)?$/);
+    if (cm && m === 'GET' && !cm[2]) {
+      const bundle = projectStore.chatBundle(config.WORKING_DIR, cm[1]);
+      if (!bundle) throw new HttpError(404, 'No such chat.');
+      return sendJson(res, 200, bundle);
+    }
+    if (cm && m === 'POST' && cm[2]) {
+      idleOnly();
+      const chat = projectStore.getChat(config.WORKING_DIR, cm[1]);
+      if (!chat) throw new HttpError(404, 'No such chat.');
+      if (!chat.url) throw new HttpError(409, 'This recorded chat has no resumable DeepSeek URL.');
+      if (chat.profile && !profiles.list().profiles.some(profile => profile.name === chat.profile)) throw new HttpError(409, `The recorded profile ${chat.profile} no longer exists.`);
+      await resetThen(() => exclusive(async () => {
+        if (chat.profile && chat.profile !== profiles.activeName()) {
+          profiles.activate(chat.profile);
+          await agent.restartBrowser();
+          profilesChanged();
+        }
+        await agent.resume(chat);
+      }));
+      return sendJson(res, 200, { ok: true, id: chat.id });
+    }
+
+    if (route('GET', '/api/history')) {
+      const durable = projectStore.listChats(config.WORKING_DIR);
+      const legacy = typeof agent.getHistory === 'function' ? agent.getHistory() : [];
+      const known = new Set(durable.map(chat => chat.id || chat.url));
+      return sendJson(res, 200, [...durable, ...legacy.filter(chat => !known.has(chat.id || chat.url))]);
+    }
     if (route('POST', '/api/resume')) {
       idleOnly();
-      if (!Number.isInteger(body.index) || body.index < 0) throw new HttpError(400, 'index must be a non-negative integer');
-      await resetThen(() => exclusive(() => agent.resume(body.index)));
+      const ref = typeof body.id === 'string' && body.id ? body.id : body.index;
+      if (!(typeof ref === 'string' || (Number.isInteger(ref) && ref >= 0))) throw new HttpError(400, 'id or a non-negative index is required');
+      await resetThen(() => exclusive(() => agent.resume(ref)));
       return sendJson(res, 200, { ok: true });
+    }
+
+    if (route('GET', '/api/project-tasks')) return sendJson(res, 200, { project: state.project, tasks: projectStore.listTasks(config.WORKING_DIR) });
+    if (route('POST', '/api/project-tasks')) {
+      if (body.profile != null && !profiles.list().profiles.some(profile => profile.name === body.profile)) throw new HttpError(400, `No such profile: ${body.profile}`);
+      let task;
+      try { task = projectStore.createTask(config.WORKING_DIR, body); }
+      catch (err) { throw new HttpError(400, err.message); }
+      projectTaskChanged(task, config.WORKING_DIR);
+      return sendJson(res, 201, { task });
+    }
+    const ptm = pathname.match(/^\/api\/project-tasks\/([\w-]+)(\/(?:run|stop))?$/);
+    if (ptm && m === 'PATCH' && !ptm[2]) {
+      if (body.profile != null && !profiles.list().profiles.some(profile => profile.name === body.profile)) throw new HttpError(400, `No such profile: ${body.profile}`);
+      let task;
+      try { task = projectStore.updateTask(config.WORKING_DIR, ptm[1], body); }
+      catch (err) { throw new HttpError(/revision/i.test(err.message) ? 409 : /no such/i.test(err.message) ? 404 : 400, err.message); }
+      projectTaskChanged(task, config.WORKING_DIR);
+      return sendJson(res, 200, { task });
+    }
+    if (ptm && m === 'POST' && ptm[2] === '/run') {
+      if (typeof agent.runProjectTask !== 'function') throw new HttpError(501, 'Project task execution is not available.');
+      notRestarting();
+      const taskDir = config.WORKING_DIR;
+      const stored = projectStore.getTask(taskDir, ptm[1]);
+      if (!stored) throw new HttpError(404, 'No such project task.');
+      if (stored.profile && !profiles.list().profiles.some(profile => profile.name === stored.profile)) throw new HttpError(400, `No such profile: ${stored.profile}`);
+      let task;
+      try { task = projectStore.claimTask(taskDir, stored.id); }
+      catch (err) { throw new HttpError(409, err.message); }
+      projectTaskChanged(task, taskDir);
+      const finishAttempt = result => {
+        try {
+          const current = projectStore.getTask(taskDir, task.id);
+          const finalResult = current?.status === 'stopping' ? { status: 'stopped', error: 'Stopped by user.' } : result;
+          projectTaskChanged(projectStore.finishTask(taskDir, task.id, { ...finalResult, expectedRunToken: task.runToken }), taskDir);
+        }
+        catch (err) {
+          if (!/stale task attempt/i.test(err.message)) broadcast({ type: 'storage_error', error: err.message, ts: Date.now() });
+        }
+      };
+      let execution;
+      try { execution = agent.runProjectTask(task); }
+      catch (err) { finishAttempt({ status: 'failed', error: err.message }); execution = Promise.resolve(null); }
+      Promise.resolve(execution).then(outcome => {
+        if (outcome == null) return;
+        const out = outcome && typeof outcome === 'object' ? outcome : { result: outcome };
+        finishAttempt({
+          status: 'completed', result: out.result == null ? '' : out.result, chatId: out.chatId, attemptTaskId: out.taskId,
+        });
+      }).catch(err => {
+        finishAttempt({ status: 'failed', error: err.message });
+      });
+      return sendJson(res, 202, { task });
+    }
+    if (ptm && m === 'POST' && ptm[2] === '/stop') {
+      const taskDir = config.WORKING_DIR;
+      const task = projectStore.getTask(taskDir, ptm[1]);
+      if (!task) throw new HttpError(404, 'No such project task.');
+      if (task.status !== 'running' || !task.runToken) throw new HttpError(409, 'Project task is not running.');
+      if (typeof agent.stopProjectTask !== 'function' || !agent.stopProjectTask(task.id)) throw new HttpError(409, 'Project task worker is not running.');
+      const stopping = projectStore.requestStop(taskDir, task.id, task.runToken);
+      projectTaskChanged(stopping, taskDir);
+      return sendJson(res, 200, { task: stopping });
     }
 
     if (route('GET', '/api/settings')) return sendJson(res, 200, settingsView());

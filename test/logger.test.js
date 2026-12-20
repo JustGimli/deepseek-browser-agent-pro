@@ -33,3 +33,17 @@ test('logger methods publish log and message events attributed to the agent in c
   ]);
   assert.ok(events.every(e => typeof e.ts === 'number'));
 });
+
+test('logger resolves dynamic chat and task context for durable attribution', t => {
+  const events = capture(t);
+  let taskId = 'task-1';
+  logger.withContext({ agentId: 'main', chatId: () => 'chat-1', taskId: () => taskId, projectDir: () => '/workspace' }, () => {
+    logger.info('first');
+    taskId = 'task-2';
+    logger.finalOutput('second');
+  });
+  assert.deepEqual(events.map(({ agentId, chatId, taskId: task, projectDir }) => ({ agentId, chatId, task, projectDir })), [
+    { agentId: 'main', chatId: 'chat-1', task: 'task-1', projectDir: '/workspace' },
+    { agentId: 'main', chatId: 'chat-1', task: 'task-2', projectDir: '/workspace' },
+  ]);
+});

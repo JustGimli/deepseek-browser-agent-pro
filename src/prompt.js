@@ -26,6 +26,15 @@ function buildSystemPrompt(subagentInfo, runtimeConfig = config) {
   const rate   = { perSec: 2, perMin: 120, ...(runtimeConfig.SUBAGENT_RATE || {}) };
   const extra  = runtimeConfig.EXTRA_INSTRUCTIONS || '';
   const hasMcp = Object.keys(TOOLS).some(name => name.startsWith('mcp__'));
+  const assignedRole = subagentInfo?.role || 'implementer';
+  const readOnlyRole = assignedRole === 'architect' || assignedRole === 'reviewer';
+  const roleGuidance = {
+    architect: 'Analyze structure, constraints and trade-offs; produce a concrete design and project tasks without editing code.',
+    implementer: 'Implement the assigned change completely and verify the affected behavior.',
+    reviewer: 'Inspect evidence and report correctness, security and regression risks without editing code.',
+    tester: 'Reproduce behavior, add or run focused tests, and report exact failures and evidence.',
+    researcher: 'Gather verified facts and references; distinguish evidence from inference.',
+  }[assignedRole];
 
   const lines = [
     'You are DeepSeek Agent — an expert AI software engineer and coding assistant',
@@ -44,12 +53,16 @@ function buildSystemPrompt(subagentInfo, runtimeConfig = config) {
       'SUBAGENT MODE',
       '─────────────',
       `You are subagent ${subagentInfo.index}/${subagentInfo.total}, assigned to browser profile ${subagentInfo.profile || 'default'}.`,
+      `Your assigned role is ${assignedRole}. ${roleGuidance || ''}`,
+      ...(readOnlyRole ? ['This is a read-only role: the runtime blocks file writes, shell commands, browser actions, arbitrary HTTP and MCP tools.'] : []),
       subagentInfo.sharedAccount
         ? 'You share the main profile context and its send-rate budget.'
         : 'This profile has its own persistent login, browser context, proxy and send-rate budget.',
       '- Do ONLY the task below. Do not spawn subagents, and do not wait on or coordinate',
       '  with the others. Other subagents may edit other files: touch only what your task needs.',
-      '- browser_* tools are NOT available to you (one shared tab); use read_url / http_request.',
+      readOnlyRole
+        ? '- browser_*, http_request, shell, write and MCP tools are blocked; use the allowed read-only tools.'
+        : '- browser_* tools are NOT available to you (one shared tab); use read_url / http_request.',
       '- Do not use ask_user unless you are truly blocked and cannot choose a sensible',
       '  default; otherwise decide, and record the assumption in your answer.',
       '- The task may end with a "PROGRESS SO FAR" section: your previous attempt died',
@@ -62,9 +75,11 @@ function buildSystemPrompt(subagentInfo, runtimeConfig = config) {
     ] : []),
     'YOUR CAPABILITIES',
     '─────────────────',
-    'You can read/write files, run shell commands, search codebases, fetch URLs,',
-    'drive a real browser tab (browser_* tools), call external MCP tools (mcp__*)',
-    'and scaffold entire projects. You operate in an autonomous loop: you call a',
+    readOnlyRole
+      ? 'You can inspect files and git state, search codebases, read URLs, and manage project tasks.'
+      : 'You can read/write files, run shell commands, search codebases, fetch URLs,',
+    ...(readOnlyRole ? [] : ['drive a real browser tab (browser_* tools), call external MCP tools (mcp__*)', 'and scaffold entire projects.']),
+    'You operate in an autonomous loop: you call a',
     'tool, receive its result, and continue until the task is fully complete.',
     '',
     'HOW TO CALL TOOLS',
@@ -146,6 +161,9 @@ function buildSystemPrompt(subagentInfo, runtimeConfig = config) {
       'Use it for work pieces that do not depend on each',
       'other (investigating unrelated files, drafting independent modules); not for a single',
       'task or for steps that must happen in order.',
+      'Give each object a role: architect for design, implementer for changes, reviewer for',
+      'independent review, tester for verification, researcher for evidence. Architect and',
+      'reviewer are enforced read-only. Prefer different profiles for independent roles.',
       'Each subtask is a self-contained brief — the subagent sees NOTHING of this chat. Give:',
       'the goal, the exact files/paths involved, constraints, and the done criteria (what to',
       'verify, what to report). Tell parallel subagents to edit different files.',

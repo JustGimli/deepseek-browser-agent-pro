@@ -101,9 +101,18 @@
   }
 
   // ===== state =====
-  const S = { agents: new Map(), chats: new Map(), tasks: new Map(), links: [], messages: [], todos: new Map(), asks: new Map(), status: {}, settings: null, profiles: null, filter: '', todosOpen: null };
+  const S = {
+    agents: new Map(), chats: new Map(), tasks: new Map(), links: [], messages: [], todos: new Map(), asks: new Map(),
+    projectTasks: new Map(), project: null, projects: [], status: {}, settings: null, profiles: null,
+    filter: '', taskFilter: '', selectedChatId: null, todosOpen: null,
+  };
   const MAX_MSGS = 2000, MAX_NODES = 1500;
   const ACTIVE = new Set(['running', 'waiting']);
+  function upsertProjectTask(task) {
+    if (!task?.id) return;
+    const current = S.projectTasks.get(task.id);
+    if (!current || (task.revision || 0) >= (current.revision || 0)) S.projectTasks.set(task.id, task);
+  }
 
   function loadSnapshot(s) {
     const previousProfile = S.profiles?.active || S.status.profile;
@@ -118,6 +127,10 @@
     S.status = s.status || {};
     S.settings = s.settings || S.settings;
     S.profiles = s.profiles || S.profiles;
+    S.project = s.project || S.project;
+    S.projects = s.projects || S.projects;
+    S.projectTasks = new Map((s.projectTasks || []).map((task) => [task.id, task]));
+    if (S.selectedChatId && !S.chats.has(S.selectedChatId)) S.selectedChatId = null;
     if (previousProfile && previousProfile !== (S.profiles?.active || S.status.profile)) form.dirty = false;
     if (S.filter && !S.agents.has(S.filter)) S.filter = '';
     graph.fitted = false;
@@ -133,6 +146,9 @@
         renderAgentChips(); renderGraph(); return;
       case 'chat': S.chats.set(ev.id, Object.assign(S.chats.get(ev.id) || {}, ev)); renderGraph(); return;
       case 'task': S.tasks.set(ev.id, Object.assign(S.tasks.get(ev.id) || {}, ev)); renderGraph(); return;
+      case 'project_task':
+        upsertProjectTask(ev.task);
+        renderProjectTasks(); return;
       case 'profiles': {
         const changed = S.profiles?.active && S.profiles.active !== ev.profiles?.active;
         S.profiles = ev.profiles || S.profiles; S.settings = ev.settings || S.settings; S.status = ev.status || S.status;
@@ -152,7 +168,8 @@
       case 'todo': S.todos.set(ev.agentId, ev.items || []); renderTodos(); return;
       case 'ask': S.asks.set(ev.id, ev); syncAsks(); return;
       case 'ask_done': S.asks.delete(ev.id); syncAsks(); return;
-      case 'status': S.status = ev; renderStatus(); return;
+      case 'status': S.status = ev; renderStatus(); renderChatContext(); return;
+      case 'storage_error': toast('Не удалось сохранить проект: ' + (ev.error || 'неизвестная ошибка'), 'bad'); return;
       default:
     }
   }
@@ -288,7 +305,13 @@
   // ===== chat =====
   const chat = { stick: true, unseen: 0, sys: null, pending: new Map(), askNodes: new Map() };
   const box = () => $('messages');
-  const visible = (ev) => !S.filter || (ev.agentId || 'main') === S.filter;
+  const activeChatId = () => S.selectedChatId || S.status.chatId || null;
+  const belongsToSelectedChat = (ev) => {
+    const id = activeChatId();
+    if (!id) return true;
+    return ev.chatId === id || (!ev.chatId && !S.selectedChatId);
+  };
+  const visible = (ev) => belongsToSelectedChat(ev) && (!S.filter || (ev.agentId || 'main') === S.filter);
 
   function agentTag(id) {
     if (S.filter || !id || id === 'main') return null;
@@ -458,10 +481,11 @@
   function renderMessages() {
     const b = box();
     b.textContent = ''; chat.sys = null; chat.pending = new Map(); chat.askNodes = new Map();
-    for (const ev of S.messages) if (visible(ev)) addEvent(ev, false);
+    const visibleMessages = S.messages.filter(visible);
+    for (const ev of visibleMessages) addEvent(ev, false);
     for (const [id, a] of S.agents) if (!ACTIVE.has(a.status)) settleTools(id, 'lost');
     syncAsks();
-    if (S.filter ? !b.children.length : !S.messages.some((m) => m.role === 'user')) b.prepend(emptyState());
+    if (S.filter ? !b.children.length : !visibleMessages.some((m) => m.role === 'user')) b.prepend(emptyState());
     scrollEnd();
   }
 
@@ -599,8 +623,10 @@
   function renderGraph() {
     if ($('view-graph').hidden) return;
     const svg = $('graph'); svg.textContent = '';
-    const chats = [...S.chats.values()].map((c) => ({ ...c, type: 'chat', parentId: null }));
-    const tasks = [...S.tasks.values()].map((t) => ({ ...t, type: 'task', taskId: t.id, parentId: t.chatId || null }));
+    const selected = S.selectedChatId;
+    const chats = [...S.chats.values()].filter((c) => !selected || c.id === selected).map((c) => ({ ...c, type: 'chat', parentId: null }));
+    const tasks = [...S.tasks.values()].filter((t) => !selected || t.chatId === selected).map((t) => ({ ...t, type: 'task', taskId: t.id, parentId: t.chatId || null }));
+    const selectedTaskIds = new Set(tasks.map((task) => task.id));
     // One logical agent can execute many tasks over time. Give every task a stable
     // execution node so old chat → task → agent relations survive later runs/resets.
     const taskRuns = tasks.map((t) => ({
@@ -609,7 +635,7 @@
       status: t.status, task: t.title, parentId: t.id,
     }));
     const idleAgents = [...S.agents.values()]
-      .filter((a) => !a.taskId || !S.tasks.has(a.taskId))
+      .filter((a) => (!a.taskId || !S.tasks.has(a.taskId)) && (!selected || a.chatId === selected || selectedTaskIds.has(a.taskId)))
       .map((a) => ({ ...a, type: 'agent', parentId: a.parentId }));
     const agents = [...taskRuns, ...idleAgents];
     const nodes = [...chats, ...tasks, ...agents];
@@ -647,8 +673,10 @@
       const currentChatTask = a.type === 'chat' ? [...S.tasks.values()].find((t) => t.chatId === a.id && S.agents.get(t.agentId)?.taskId === t.id) : null;
       const targetAgent = a.type === 'agent' ? logicalAgent : a.agentId || currentChatTask?.agentId;
       const relatedTask = a.type === 'chat' ? currentChatTask?.id : a.taskId;
-      const interactive = targetAgent && S.agents.has(targetAgent) && (!relatedTask || S.agents.get(targetAgent).taskId === relatedTask);
-      const attrs = { class: `gnode type-${a.type} st-${st}` + (interactive && S.filter === targetAgent ? ' sel' : ''), role: interactive ? 'button' : 'group', 'aria-label': `${kindLabel} ${title}, ${STATUS_LABEL[st] || st}. ${task}`, transform: `translate(${p.x},${p.y})` };
+      const liveAgent = targetAgent && S.agents.has(targetAgent) && (!relatedTask || S.agents.get(targetAgent).taskId === relatedTask);
+      const interactive = a.type === 'chat' || liveAgent;
+      const selectedNode = a.type === 'chat' ? S.selectedChatId === a.id : liveAgent && S.filter === targetAgent;
+      const attrs = { class: `gnode type-${a.type} st-${st}` + (selectedNode ? ' sel' : ''), role: interactive ? 'button' : 'group', 'aria-label': `${kindLabel} ${title}, ${STATUS_LABEL[st] || st}. ${task}`, transform: `translate(${p.x},${p.y})` };
       if (interactive) attrs.tabindex = 0;
       const g = svgEl('g', attrs);
       g.append(svgEl('rect', { class: 'halo', width: NODE.w, height: NODE.h, rx: 12 }));
@@ -662,7 +690,10 @@
       g.append(svgEl('text', { class: 'sub', x: 14, y: 58 }, trunc(task.slice(cut).trim(), 34)));
       g.append(svgEl('title', {}, `${kindLabel}: ${title} [${STATUS_LABEL[st] || st}]\n${task}\n${interactive ? 'Клик — показать чат исполнителя' : ''}`));
       if (interactive) {
-        const go = () => { if (S.filter === targetAgent) setFilter(''); else { setFilter(targetAgent); show('chat'); } };
+        const go = () => {
+          if (a.type === 'chat') selectChat(a.id).then(() => show('chat'));
+          else if (S.filter === targetAgent) setFilter(''); else { setFilter(targetAgent); show('chat'); }
+        };
         g.addEventListener('click', go);
         g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
       }
@@ -834,11 +865,31 @@
   const maskProxy = (v) => { try { return new URL(v).host; } catch { return String(v).replace(/\/\/[^@/]*@/, '//'); } };
   async function reloadProfiles() {
     const p = await act('GET', '/api/profiles');
-    if (p) { S.profiles = p; renderProfiles(); }
+    if (p) { S.profiles = p; renderProfiles(); renderProjectTasks(); }
+  }
+  function proxyToggle(input, button) {
+    const show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    button.setAttribute('aria-pressed', String(show));
+    button.querySelector('span').textContent = show ? 'Скрыть' : 'Показать';
+  }
+  function validProxy(value) {
+    if (!value) return true;
+    try { const u = new URL(value); return ['http:', 'https:', 'socks5:'].includes(u.protocol) && !!u.hostname; }
+    catch { return false; }
   }
   function profileCard(p, active) {
     const settings = p.settings || {};
-    const ta = el('textarea', { rows: 6, class: 'mono', spellcheck: 'false', 'aria-label': 'Настройки профиля ' + p.name }); ta.value = JSON.stringify(settings, null, 2);
+    const fieldBase = 'profile-' + p.name;
+    const advanced = Object.fromEntries(Object.entries(settings).filter(([key]) => !['PROXY', 'EXTRA_INSTRUCTIONS'].includes(key)));
+    const ta = el('textarea', { id: fieldBase + '-advanced', name: fieldBase + '-advanced', rows: 5, class: 'mono', spellcheck: 'false', autocomplete: 'off' }); ta.value = JSON.stringify(advanced, null, 2);
+    const proxy = el('input', { id: fieldBase + '-proxy', name: fieldBase + '-proxy', type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: settings.PROXY ? 'Прокси сохранён — оставьте пустым без изменений…' : 'http://user:password@host:port…' });
+    const proxyBtn = el('button', { class: 'ghost', type: 'button', 'aria-pressed': 'false' }, icon('eye'), el('span', { text: 'Показать' }));
+    proxyBtn.addEventListener('click', () => proxyToggle(proxy, proxyBtn));
+    const clearId = 'clear-proxy-' + p.name;
+    const clearProxy = el('input', { type: 'checkbox', id: clearId, name: clearId });
+    const instructions = el('textarea', { id: fieldBase + '-instructions', name: fieldBase + '-instructions', rows: 3, maxlength: '65536', autocomplete: 'off', placeholder: 'Особые инструкции для этого аккаунта…' });
+    instructions.value = settings.EXTRA_INSTRUCTIONS || '';
     const err = el('div', { class: 'e', role: 'alert' });
     const tags = el('div', { class: 'tags' });
     if (settings.PROXY) tags.append(el('span', { class: 'tag', title: 'Прокси профиля', text: 'прокси ' + (settings.PROXY === '__DSA_SECRET__' ? 'настроен' : maskProxy(settings.PROXY)) }));
@@ -847,7 +898,15 @@
     const url = '/api/profiles/' + encodeURIComponent(p.name);
     const save = async () => {
       err.textContent = '';
-      let s; try { s = JSON.parse(ta.value || '{}'); } catch (x) { err.textContent = 'Некорректный JSON: ' + x.message; return; }
+      let s; try { s = JSON.parse(ta.value || '{}'); } catch (x) { err.textContent = 'Некорректный JSON: ' + x.message; ta.focus(); return; }
+      if (!s || typeof s !== 'object' || Array.isArray(s)) { err.textContent = 'Расширенные настройки должны быть JSON-объектом.'; ta.focus(); return; }
+      if ('PROXY' in s || 'EXTRA_INSTRUCTIONS' in s) { err.textContent = 'Прокси и промпт изменяются в обычных полях выше.'; ta.focus(); return; }
+      const newProxy = proxy.value.trim();
+      if (!validProxy(newProxy)) { err.textContent = 'Прокси: укажите http://, https:// или socks5:// и адрес сервера.'; proxy.focus(); return; }
+      if (newProxy) s.PROXY = newProxy;
+      else if (clearProxy.checked) s.PROXY = '';
+      else if (settings.PROXY) s.PROXY = settings.PROXY;
+      if (instructions.value.trim()) s.EXTRA_INSTRUCTIONS = instructions.value.trim();
       if (await act('PUT', url, { settings: s }, 'Профиль сохранён')) reloadProfiles();
     };
     const activate = async () => { if (await act('POST', url + '/activate', undefined, 'Профиль активируется: войдите в открывшемся окне Chromium')) reloadProfiles(); };
@@ -859,7 +918,12 @@
     return el('article', { class: 'card profile' + (active ? ' active' : '') },
       el('h3', null, p.name, active ? el('span', { class: 'badge', text: 'активен' }) : null),
       el('div', { class: 'path', text: p.sessionDir || '', title: 'Папка сессии браузера' }), tags,
-      el('details', null, el('summary', { text: 'Переопределения настроек (JSON)' }), el('div', null, ta, err, el('div', { class: 'row' }, el('button', { type: 'button', text: 'Сохранить настройки', onclick: save })))),
+      el('details', null, el('summary', { text: 'Настроить профиль' }), el('div', null,
+        el('label', { class: 'f', for: fieldBase + '-proxy', text: 'Прокси' }), el('div', { class: 'secret-field' }, proxy, proxyBtn),
+        el('label', { class: 'check-inline', for: clearId }, clearProxy, el('span', { text: 'Очистить сохранённый прокси' })),
+        el('label', { class: 'f', for: fieldBase + '-instructions', text: 'Отдельный промпт' }), instructions,
+        el('label', { class: 'f', for: fieldBase + '-advanced', text: 'Расширенные настройки (JSON)' }), ta, err,
+        el('div', { class: 'row' }, el('button', { type: 'button', text: 'Сохранить настройки', onclick: save })))),
       el('div', { class: 'row' },
         el('button', { class: 'primary', type: 'button', text: 'Активировать', disabled: active, onclick: activate }),
         el('button', { class: 'danger', type: 'button', text: 'Удалить', disabled: locked, title: active ? 'Активный профиль удалить нельзя' : p.name === 'default' ? 'Профиль default удалить нельзя' : null, onclick: remove })));
@@ -872,13 +936,127 @@
   }
   async function createProfile(e) {
     e.preventDefault();
-    const nameErr = $('pc-name-err'), setErr = $('pc-settings-err');
-    nameErr.textContent = ''; setErr.textContent = '';
+    const nameErr = $('pc-name-err'), proxyErr = $('pc-proxy-err'), setErr = $('pc-settings-err');
+    nameErr.textContent = ''; proxyErr.textContent = ''; setErr.textContent = '';
     const name = $('pc-name').value.trim(); let settings = {};
     if (!/^[\w-]{1,40}$/.test(name)) { nameErr.textContent = 'Имя: латиница, цифры, _ и -, до 40 символов'; $('pc-name').focus(); return; }
     const t = $('pc-settings').value.trim();
-    if (t) { try { settings = JSON.parse(t); } catch (x) { setErr.textContent = 'Некорректный JSON: ' + x.message; return; } }
-    if (await act('POST', '/api/profiles', { name, settings }, 'Профиль создан')) { $('pc-name').value = ''; $('pc-settings').value = ''; reloadProfiles(); }
+    if (t) { try { settings = JSON.parse(t); } catch (x) { setErr.textContent = 'Некорректный JSON: ' + x.message; $('pc-settings').focus(); return; } }
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) { setErr.textContent = 'Расширенные настройки должны быть JSON-объектом.'; return; }
+    if ('PROXY' in settings || 'EXTRA_INSTRUCTIONS' in settings) { setErr.textContent = 'Прокси и промпт вводятся в обычных полях выше.'; return; }
+    const proxy = $('pc-proxy').value.trim();
+    if (!validProxy(proxy)) { proxyErr.textContent = 'Укажите http://, https:// или socks5:// и адрес сервера.'; $('pc-proxy').focus(); return; }
+    if (proxy) settings.PROXY = proxy;
+    const instructions = $('pc-instructions').value.trim();
+    if (instructions) settings.EXTRA_INSTRUCTIONS = instructions;
+    try {
+      await api('POST', '/api/profiles', { name, settings });
+      toast('Профиль создан', 'ok');
+      $('profile-create').reset(); reloadProfiles();
+    } catch (x) { nameErr.textContent = x.message; $('pc-name').focus(); }
+  }
+
+  // ===== durable project tasks =====
+  const ROLE_LABEL = { architect: 'Архитектор', implementer: 'Разработчик', reviewer: 'Ревьюер', tester: 'Тестировщик', researcher: 'Исследователь' };
+  const PROJECT_TASK_STATUS = {
+    pending: 'К запуску', blocked: 'Заблокирована', running: 'В работе', stopping: 'Останавливается', completed: 'Готово', failed: 'Ошибка',
+    stopped: 'Остановлена', interrupted: 'Прервана',
+  };
+  const roleOptions = (selected) => Object.entries(ROLE_LABEL).map(([value, label]) => el('option', { value, text: label, selected: value === selected }));
+  const profileOptions = (selected) => [el('option', { value: '', text: 'Автовыбор отдельного профиля', selected: !selected }),
+    ...(S.profiles?.profiles || []).map((p) => el('option', { value: p.name, text: p.name, selected: p.name === selected }))];
+
+  function dependencyReady(task) {
+    return (task.dependencies || []).every((id) => S.projectTasks.get(id)?.status === 'completed');
+  }
+  function renderTaskDependencies() {
+    const wrap = $('pt-dependencies'); if (!wrap) return;
+    wrap.textContent = '';
+    const tasks = [...S.projectTasks.values()];
+    if (!tasks.length) { wrap.append(el('span', { class: 'muted', text: 'Нет других задач' })); return; }
+    for (const task of tasks) {
+      const id = 'dep-' + task.id;
+      wrap.append(el('label', { for: id }, el('input', { id, type: 'checkbox', name: 'dependency', value: task.id }),
+        el('span', { text: `${task.title} · ${PROJECT_TASK_STATUS[task.status] || task.status}` })));
+    }
+  }
+  async function saveProjectTask(task, role, profile, button) {
+    button.disabled = true;
+    const result = await act('PATCH', '/api/project-tasks/' + encodeURIComponent(task.id), {
+      role: role.value, profile: profile.value || null, expectedRevision: task.revision,
+    }, 'Задача обновлена');
+    button.disabled = false;
+    if (result?.task) { upsertProjectTask(result.task); renderProjectTasks(); }
+  }
+  async function runProjectTask(task, button) {
+    button.disabled = true;
+    const result = await act('POST', '/api/project-tasks/' + encodeURIComponent(task.id) + '/run', undefined, 'Задача назначена агенту');
+    if (result?.task) upsertProjectTask(result.task);
+    renderProjectTasks();
+  }
+  async function stopProjectTask(task, button) {
+    button.disabled = true;
+    const result = await act('POST', '/api/project-tasks/' + encodeURIComponent(task.id) + '/stop', undefined, 'Задача остановлена');
+    if (result?.task) upsertProjectTask(result.task);
+    renderProjectTasks();
+  }
+  function projectTaskCard(task) {
+    const role = el('select', { name: task.id + '-role', 'aria-label': 'Роль для задачи ' + task.title }, ...roleOptions(task.role));
+    const profile = el('select', { name: task.id + '-profile', 'aria-label': 'Профиль для задачи ' + task.title }, ...profileOptions(task.profile));
+    const save = el('button', { type: 'button', class: 'ghost', text: 'Сохранить назначение' });
+    const ready = dependencyReady(task), running = task.status === 'running', stopping = task.status === 'stopping', active = running || stopping;
+    role.disabled = active; profile.disabled = active; save.disabled = active;
+    save.addEventListener('click', () => saveProjectTask(task, role, profile, save));
+    const run = el('button', { type: 'button', class: active ? 'danger' : 'primary', text: stopping ? 'Останавливается…' : running ? 'Остановить' : 'Запустить', disabled: stopping || (!running && !ready),
+      title: !ready && !active ? 'Сначала завершите зависимости' : running ? 'Остановить этого проектного агента' : 'Назначить выбранную роль указанному или автоматически выбранному профилю' });
+    run.addEventListener('click', () => running ? stopProjectTask(task, run) : runProjectTask(task, run));
+    const deps = (task.dependencies || []).map((id) => S.projectTasks.get(id)?.title || id);
+    const actions = el('div', { class: 'task-actions' }, save, run);
+    if (task.chatId) actions.prepend(el('button', { type: 'button', class: 'ghost', text: 'Открыть чат', onclick: () => selectChat(task.chatId).then(() => show('chat')) }));
+    const article = el('article', { class: 'task-card st-' + task.status },
+      el('div', { class: 'task-card-head' },
+        el('div', null, el('h3', { text: task.title }), el('span', { class: 'task-id', text: task.id })),
+        el('span', { class: 'task-status', text: PROJECT_TASK_STATUS[task.status] || task.status })),
+      task.brief ? el('p', { class: 'task-brief', text: task.brief }) : null,
+      deps.length ? el('div', { class: 'task-deps' }, el('strong', { text: 'Зависит от: ' }), deps.join(', ')) : null,
+      !ready ? el('div', { class: 'task-warning', text: 'Ожидает завершения зависимостей' }) : null,
+      el('div', { class: 'task-assign' }, el('label', null, el('span', { text: 'Роль' }), role), el('label', null, el('span', { text: 'Профиль' }), profile)),
+      task.error ? el('div', { class: 'task-error', role: 'alert', text: task.error }) : null,
+      task.result ? el('details', { class: 'task-result' }, el('summary', { text: 'Результат агента' }), el('pre', { text: task.result })) : null,
+      actions);
+    return article;
+  }
+  function renderProjectTasks() {
+    if (!$('project-task-list')) return;
+    const tasks = [...S.projectTasks.values()].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    const visibleTasks = tasks.filter((task) => !S.taskFilter || task.status === S.taskFilter || (S.taskFilter === 'failed' && ['failed', 'stopped', 'interrupted', 'blocked'].includes(task.status)));
+    $('project-task-project').textContent = S.project ? `${S.project.name} · ${shortPath(S.project.path, 72)}` : 'Текущий проект';
+    const active = tasks.filter((task) => ['pending', 'blocked', 'running', 'stopping', 'interrupted'].includes(task.status)).length;
+    $('project-task-summary').textContent = tasks.length ? `${active} активных · ${tasks.length} всего` : 'Задач пока нет';
+    $('nav-task-count').textContent = active ? String(active) : '';
+    $('pt-profile').replaceChildren(...profileOptions($('pt-profile').value));
+    renderTaskDependencies();
+    const list = $('project-task-list'); list.textContent = '';
+    if (!visibleTasks.length) {
+      list.append(el('div', { class: 'task-empty', role: 'status' }, el('h3', { text: tasks.length ? 'Нет задач в этом фильтре' : 'План проекта пуст' }),
+        el('p', { text: tasks.length ? 'Выберите другой статус.' : 'Добавьте задачу выше или попросите агента составить план проекта.' })));
+      return;
+    }
+    for (const task of visibleTasks) list.append(projectTaskCard(task));
+  }
+  async function createProjectTask(e) {
+    e.preventDefault();
+    const formNode = e.currentTarget;
+    if (!formNode.reportValidity()) return;
+    const data = new FormData(formNode);
+    const result = await act('POST', '/api/project-tasks', {
+      title: String(data.get('title') || '').trim(), brief: String(data.get('brief') || '').trim(),
+      role: String(data.get('role') || 'implementer'), profile: data.get('profile') || null,
+      dependencies: data.getAll('dependency').map(String),
+    }, 'Задача добавлена в проект');
+    if (!result?.task) return;
+    upsertProjectTask(result.task);
+    formNode.reset(); renderProjectTasks(); $('pt-title').focus();
   }
 
   // ===== dialogs =====
@@ -898,6 +1076,39 @@
     for (const [u, sec] of [['day', 86400], ['hour', 3600], ['minute', 60]]) if (Math.abs(s) >= sec) return rtf.format(Math.round(s / sec), u);
     return 'только что';
   }
+  function renderChatContext() {
+    const selected = S.selectedChatId && S.chats.get(S.selectedChatId);
+    const context = $('chat-context'), live = $('btn-live-chat'), input = $('input');
+    context.hidden = !selected; live.hidden = !selected;
+    if (selected) context.textContent = `Архив: ${selected.title || selected.id}`;
+    input.disabled = !!selected;
+    input.placeholder = selected ? 'Архивный чат: вернитесь к текущему чату или продолжите его из истории' : 'Опишите задачу…';
+    renderStatus();
+    if (selected) {
+      $('btn-continue').disabled = true;
+      $('composer-hint').textContent = 'Просмотр архива: отправка отключена. Вернитесь к текущему чату или продолжите этот чат из истории.';
+    }
+    autoGrow();
+  }
+  async function selectChat(id) {
+    const bundle = await act('GET', '/api/chats/' + encodeURIComponent(id));
+    if (!bundle) return false;
+    if (bundle.chat) S.chats.set(bundle.chat.id, bundle.chat);
+    for (const task of bundle.tasks || []) S.tasks.set(task.id, task);
+    for (const agent of bundle.agents || []) S.agents.set(agent.id, agent);
+    const ids = new Set((bundle.messages || []).map((message) => message.id).filter(Boolean));
+    S.messages = S.messages.filter((message) => message.chatId !== id || (message.id && ids.has(message.id)));
+    for (const message of bundle.messages || []) if (!message.id || !S.messages.some((item) => item.id === message.id)) S.messages.push(message);
+    S.messages.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+    for (const todo of bundle.todos || []) S.todos.set(todo.agentId, todo.items || []);
+    S.selectedChatId = id; S.filter = ''; graph.fitted = false;
+    renderAgentChips(); renderMessages(); renderTodos(); renderChatContext(); renderGraph();
+    return true;
+  }
+  function showLiveChat() {
+    S.selectedChatId = null; S.filter = ''; graph.fitted = false;
+    renderAgentChips(); renderMessages(); renderTodos(); renderChatContext(); renderGraph();
+  }
   async function openHistory() {
     const ul = $('history-list'); ul.textContent = '';
     const list = await act('GET', '/api/history');
@@ -906,12 +1117,17 @@
     if (!items.length) ul.append(el('li', { class: 'none', text: 'История пока пуста' }));
     items.forEach((h, i) => {
       let host = ''; try { host = new URL(h.url).hostname; } catch { /* no url */ }
-      const meta = [host, h.chars ? Math.round(h.chars / 1000) + 'k симв.' : '', relTime(h.updated)].filter(Boolean).join(' · ');
+      const meta = [h.profile ? 'профиль ' + h.profile : '', host, h.chars ? Math.round(h.chars / 1000) + 'k симв.' : '', relTime(h.updated || h.updatedAt)].filter(Boolean).join(' · ');
+      const actions = el('div', { class: 'hist-actions' });
+      if (!h.legacy && h.id) actions.append(el('button', { type: 'button', class: 'ghost', text: 'Просмотреть', onclick: async () => {
+        if (await selectChat(h.id)) { $('history-dialog').close(); show('chat'); }
+      } }));
+      if (h.id && h.url) actions.append(el('button', { type: 'button', text: 'Продолжить', onclick: async () => {
+        if (await act('POST', '/api/chats/' + encodeURIComponent(h.id) + '/resume', undefined, 'Чат восстановлен')) { S.selectedChatId = null; $('history-dialog').close(); }
+      } }));
       ul.append(el('li', null,
-        el('div', { class: 'info' }, el('div', { class: 'ttl', text: h.title || 'Чат ' + (i + 1), title: h.title || '' }), el('div', { class: 'meta', text: meta }), h.dir ? el('div', { class: 'dir', text: shortPath(h.dir), title: h.dir }) : null),
-        el('button', { type: 'button', text: 'Открыть', onclick: async () => {
-          if (await act('POST', '/api/resume', { index: i }, 'Чат восстановлен')) $('history-dialog').close();
-        } })));
+        el('div', { class: 'info' }, el('div', { class: 'ttl', text: h.title || 'Чат ' + (i + 1), title: h.title || '' }), el('div', { class: 'meta', text: meta }), h.legacy ? el('div', { class: 'legacy', text: 'Старый формат: переписка недоступна, но чат можно продолжить' }) : null, h.dir ? el('div', { class: 'dir', text: shortPath(h.dir), title: h.dir }) : null),
+        actions));
     });
     $('history-dialog').showModal();
   }
@@ -985,12 +1201,13 @@
     document.querySelectorAll('#nav > button').forEach((b) => { if (b.dataset.view === view) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
     document.querySelectorAll('.view').forEach((v) => { v.hidden = v.id !== 'view-' + view; });
     if (view === 'graph') renderGraph();
+    if (view === 'tasks') renderProjectTasks();
     if (view === 'settings' && !form.dirty) act('GET', '/api/settings').then((s) => { if (s && !form.dirty) { S.settings = s; renderSettings(); } });
     if (view === 'profiles') reloadProfiles();
-    if (view === 'chat') { renderTodos(); $('input').focus(); }
+    if (view === 'chat') { renderTodos(); if (!S.selectedChatId) $('input').focus(); }
   }
   function renderAll() {
-    renderStatus(); renderAgentChips(); renderMessages(); renderTodos(); renderGraph(); renderProfiles();
+    renderStatus(); renderAgentChips(); renderMessages(); renderTodos(); renderGraph(); renderProfiles(); renderProjectTasks(); renderChatContext();
     if (!form.dirty) renderSettings();
   }
 
@@ -998,7 +1215,7 @@
   function autoGrow() {
     const t = $('input');
     t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 200) + 'px';
-    $('btn-send').disabled = sending || !t.value.trim();
+    $('btn-send').disabled = sending || t.disabled || !t.value.trim();
   }
   async function send() {
     const t = $('input'), text = t.value.trim();
@@ -1028,8 +1245,9 @@
     });
     $('btn-stop').addEventListener('click', () => act('POST', '/api/stop'));
     $('btn-continue').addEventListener('click', () => act('POST', '/api/continue'));
-    $('btn-new').addEventListener('click', () => act('POST', '/api/new-chat'));
+    $('btn-new').addEventListener('click', async () => { if (await act('POST', '/api/new-chat')) showLiveChat(); });
     $('btn-history').addEventListener('click', openHistory);
+    $('btn-live-chat').addEventListener('click', showLiveChat);
     $('btn-dir').addEventListener('click', openDirPicker);
     $('dir-close').addEventListener('click', () => $('dir-dialog').close());
     $('dir-cancel').addEventListener('click', () => $('dir-dialog').close());
@@ -1041,7 +1259,7 @@
     $('confirm-ok').addEventListener('click', () => $('confirm-dialog').close('ok'));
     $('confirm-cancel').addEventListener('click', () => $('confirm-dialog').close('cancel'));
     $('btn-login').addEventListener('click', () => act('POST', '/api/login-done', { profile: S.status.loginProfile }));
-    $('btn-graph-all').addEventListener('click', () => setFilter(''));
+    $('btn-graph-all').addEventListener('click', () => { showLiveChat(); show('graph'); });
     $('btn-todos').addEventListener('click', () => { S.todosOpen = $('todos').hidden; renderTodos(); });
     $('jump').addEventListener('click', scrollEnd);
     $('conn-retry').addEventListener('click', () => { conn.attempt = 0; connect(); });
@@ -1056,6 +1274,13 @@
     });
     $('settings-form').addEventListener('submit', saveSettings);
     $('profile-create').addEventListener('submit', createProfile);
+    $('pc-proxy-toggle').addEventListener('click', () => proxyToggle($('pc-proxy'), $('pc-proxy-toggle')));
+    $('project-task-create').addEventListener('submit', createProjectTask);
+    document.querySelectorAll('[data-task-filter]').forEach((button) => button.addEventListener('click', () => {
+      S.taskFilter = button.dataset.taskFilter;
+      document.querySelectorAll('[data-task-filter]').forEach((item) => item.setAttribute('aria-pressed', String(item === button)));
+      renderProjectTasks();
+    }));
     window.addEventListener('beforeunload', (e) => { if (form.dirty) e.preventDefault(); });
     document.querySelectorAll('#nav > button').forEach((b) => b.addEventListener('click', () => show(b.dataset.view)));
     initGraphInput();

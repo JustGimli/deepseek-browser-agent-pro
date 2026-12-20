@@ -176,19 +176,55 @@ test('main agent surfaces the rate limit once retries are used up', async t => {
   assert.equal(agent.busy, false);
 });
 
-test('profile assignments rotate across inactive accounts and respect explicit choices', () => {
+test('a new run clears the previous agent plan and iteration exhaustion is stopped, not done', async t => {
+  const events = setup(t, 0);
+  registerTool('safe_step', { parameters: {}, retrySafe: true, execute: async () => 'ok' });
+  t.after(() => delete TOOLS.safe_step);
+  const runtime = { ...config, MAX_ITERATIONS: 1 };
+  const agent = new Agent({ runtimeConfig: runtime });
+  agent.browser = {
+    sendMessage: async () => {},
+    waitForResponse: async () => 'tool_call\n{"name":"safe_step","args":{}}',
+    newChat: async () => {}, page: { url: () => '' },
+  };
+  assert.match(await agent.run('bounded task'), /maximum iterations/i);
+  const taskId = events.find(event => event.type === 'task' && event.status === 'running').id;
+  assert.ok(events.some(event => event.type === 'todo' && event.taskId === taskId && event.items.length === 0));
+  assert.equal(events.filter(event => event.type === 'task' && event.id === taskId).at(-1).status, 'stopped');
+});
+
+test('profile assignments rotate across inactive accounts and preserve roles and project task IDs', () => {
   const profileStore = {
     activeName: () => 'main-profile',
     list: () => ({ profiles: ['main-profile', 'worker-a', 'worker-b'].map(name => ({ name })) }),
   };
   const pool = new SubagentPool({ rateLimiter: null }, { profileStore });
-  assert.deepEqual(pool.assignTasks(['one', { task: 'two', profile: 'worker-b' }, 'three']), [
-    { task: 'one', profile: 'worker-a' },
-    { task: 'two', profile: 'worker-b' },
-    { task: 'three', profile: 'main-profile' },
+  assert.deepEqual(pool.assignTasks(['one', { task: 'two', profile: 'worker-b', role: 'reviewer', projectTaskId: 'pt-2' }, 'three']), [
+    { task: 'one', profile: 'worker-a', role: 'implementer', projectTaskId: null },
+    { task: 'two', profile: 'worker-b', role: 'reviewer', projectTaskId: 'pt-2' },
+    { task: 'three', profile: 'main-profile', role: 'implementer', projectTaskId: null },
   ]);
+  assert.throws(() => pool.assignTasks([{ task: 'x', role: 'manager' }]), /unknown role/);
   assert.throws(() => pool.assignTasks([{ task: 'x', profile: 'missing' }]), /unknown profile/);
   assert.throws(() => pool.assignTasks([{ task: 'x', profile: 'worker-a' }, { task: 'y', profile: 'worker-a' }]), /already assigned/);
+  assert.deepEqual(pool.assignTasks([{ task: 'reserved rotation' }], { reservedProfiles: ['worker-a'] })[0].profile, 'worker-b');
+  assert.throws(() => pool.assignTasks([{ task: 'x', profile: 'worker-a' }], { reservedProfiles: ['worker-a'] }), /another running task/);
+});
+
+test('ordinary and project subagent runs share inactive profile reservations', async () => {
+  const profileStore = {
+    activeName: () => 'main-profile',
+    list: () => ({ profiles: ['main-profile', 'worker-a', 'worker-b'].map(name => ({ name })) }),
+  };
+  const pool = new SubagentPool({ rateLimiter: null }, { profileStore });
+  let release;
+  pool._spawn = () => new Promise(resolve => { release = () => resolve('done'); });
+  const first = pool.spawn('first', 0, 1, null, 'worker-a');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(pool.assignTasks(['second'])[0].profile, 'worker-b');
+  release();
+  assert.equal(await first, 'done');
+  assert.equal(pool.assignTasks([{ task: 'third', profile: 'worker-a' }])[0].profile, 'worker-a');
 });
 
 test('an inactive profile runs in its own browser context and closes it afterwards', async t => {

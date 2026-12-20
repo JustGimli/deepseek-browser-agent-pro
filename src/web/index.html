@@ -30,6 +30,8 @@
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
     <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></symbol>
     <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></symbol>
+    <symbol id="i-board" viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="16" rx="2"/><rect x="14" y="4" width="7" height="9" rx="2"/><path d="M6 8h1M17 8h1M6 12h1"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.5"/></symbol>
   </defs>
 </svg>
 
@@ -38,6 +40,7 @@
     <div class="brand" aria-hidden="true"><span class="brand-mark">DS</span><span class="brand-name">Agent</span></div>
     <button data-view="chat" aria-current="page"><svg class="ico" aria-hidden="true"><use href="#i-chat"/></svg><span>Чат</span></button>
     <button data-view="graph"><svg class="ico" aria-hidden="true"><use href="#i-graph"/></svg><span>Граф</span></button>
+    <button data-view="tasks"><svg class="ico" aria-hidden="true"><use href="#i-board"/></svg><span>Задачи</span><b class="nav-count" id="nav-task-count"></b></button>
     <button data-view="settings"><svg class="ico" aria-hidden="true"><use href="#i-settings"/></svg><span>Настройки</span><i class="nav-dot" id="nav-settings-dot" hidden title="Есть несохранённые изменения"></i></button>
     <button data-view="profiles"><svg class="ico" aria-hidden="true"><use href="#i-profiles"/></svg><span>Профили</span></button>
     <div class="nav-foot" id="conn-chip" role="status"><i class="dot"></i><span id="conn-text">подключение…</span></div>
@@ -59,9 +62,13 @@
     </div>
 
     <main id="main-content" tabindex="-1">
+      <h1 class="visually-hidden">DeepSeek Agent — панель проекта</h1>
       <section id="view-chat" class="view" aria-label="Чат">
+        <h2 class="visually-hidden">Чат агентов</h2>
         <div class="toolbar">
           <div id="agent-chips" class="chips" role="group" aria-label="Фильтр по агенту"></div>
+          <span id="chat-context" class="chat-context" hidden></span>
+          <button id="btn-live-chat" class="ghost" type="button" hidden>Текущий чат</button>
           <span class="spacer"></span>
           <button id="btn-todos" class="ghost" aria-pressed="false" aria-label="Список задач агента" title="Список задач агента"><svg class="ico" aria-hidden="true"><use href="#i-list"/></svg><span>Задачи</span><b id="todo-count"></b></button>
           <button id="btn-continue" class="ghost" aria-label="Продолжить прерванную работу" title="Продолжить прерванную работу"><svg class="ico" aria-hidden="true"><use href="#i-play"/></svg><span>Продолжить</span></button>
@@ -71,7 +78,7 @@
         <div class="chat-body">
           <div class="chat-main">
             <div id="messages" role="log" aria-live="polite" aria-label="Сообщения" tabindex="0"></div>
-            <button id="jump" class="pill" hidden><svg class="ico down"><use href="#i-chevron"/></svg><span>К последним</span><b id="jump-n"></b></button>
+            <button id="jump" class="pill" hidden><svg class="ico down" aria-hidden="true"><use href="#i-chevron"/></svg><span>К последним</span><b id="jump-n"></b></button>
           </div>
           <aside id="todos" aria-label="Задачи агента" hidden><h3>Задачи</h3><div id="todo-list"></div></aside>
         </div>
@@ -87,6 +94,7 @@
       </section>
 
       <section id="view-graph" class="view" aria-label="Граф агентов" hidden>
+        <h2 class="visually-hidden">Граф чата и агентов</h2>
         <div class="toolbar">
           <div class="legend" id="legend" aria-label="Легенда"></div>
           <span class="spacer"></span>
@@ -104,6 +112,46 @@
         </div>
       </section>
 
+      <section id="view-tasks" class="view scroll" aria-labelledby="project-tasks-title" hidden>
+        <div class="page tasks-page">
+          <div class="page-head">
+            <div>
+              <h2 id="project-tasks-title">Задачи проекта</h2>
+              <p class="lead" id="project-task-project">Загрузка проекта…</p>
+            </div>
+            <div id="project-task-summary" class="task-summary" role="status" aria-live="polite"></div>
+          </div>
+          <form id="project-task-create" class="card" aria-labelledby="task-create-title">
+            <h3 id="task-create-title">Новая задача</h3>
+            <label class="f" for="pt-title">Название <span aria-hidden="true">*</span></label>
+            <input id="pt-title" name="title" maxlength="200" required autocomplete="off">
+            <label class="f" for="pt-brief">Описание и критерии готовности</label>
+            <textarea id="pt-brief" name="brief" rows="4" maxlength="65536" placeholder="Что сделать, что проверить и какой результат ожидается…"></textarea>
+            <fieldset class="role-picker">
+              <legend>Роль агента</legend>
+              <label><input type="radio" name="role" value="architect"> Архитектор</label>
+              <label><input type="radio" name="role" value="implementer" checked> Разработчик</label>
+              <label><input type="radio" name="role" value="reviewer"> Ревьюер</label>
+              <label><input type="radio" name="role" value="tester"> Тестировщик</label>
+              <label><input type="radio" name="role" value="researcher"> Исследователь</label>
+            </fieldset>
+            <div class="form-grid">
+              <label class="f" for="pt-profile">Профиль<select id="pt-profile" name="profile"><option value="">Автовыбор отдельного профиля</option></select></label>
+              <fieldset class="dependency-picker"><legend>Зависимости</legend><div id="pt-dependencies" class="check-list"><span class="muted">Нет других задач</span></div></fieldset>
+            </div>
+            <div class="row"><button class="primary" type="submit">Добавить задачу</button><span class="muted">Агенты также могут создавать и обновлять задачи инструментами проекта.</span></div>
+          </form>
+          <div class="task-filters" role="group" aria-label="Фильтр задач">
+            <button type="button" class="ghost" data-task-filter="" aria-pressed="true">Все</button>
+            <button type="button" class="ghost" data-task-filter="pending" aria-pressed="false">К запуску</button>
+            <button type="button" class="ghost" data-task-filter="running" aria-pressed="false">В работе</button>
+            <button type="button" class="ghost" data-task-filter="completed" aria-pressed="false">Готово</button>
+            <button type="button" class="ghost" data-task-filter="failed" aria-pressed="false">Проблемы</button>
+          </div>
+          <div id="project-task-list" class="task-board"></div>
+        </div>
+      </section>
+
       <section id="view-settings" class="view scroll" aria-label="Настройки" hidden>
         <form id="settings-form" novalidate></form>
       </section>
@@ -114,10 +162,18 @@
           <p class="lead">Профиль — это отдельная сессия браузера (свой логин DeepSeek) плюс свои переопределения настроек, например прокси. Активен всегда один профиль.</p>
           <div class="note">После активации профиля откроется окно Chromium: войдите в DeepSeek внутри него, затем нажмите «Я залогинился» в жёлтой плашке сверху. Повторно входить не придётся: сессия хранится в папке профиля.</div>
           <div id="profiles-list" class="grid"></div>
-          <form id="profile-create" class="card dashed" novalidate>
-            <h3>Новый профиль</h3>
-            <label class="f">Имя<input id="pc-name" name="profile-name" maxlength="40" required placeholder="work-2" autocomplete="off" spellcheck="false"><span class="e" id="pc-name-err" role="alert"></span></label>
-            <label class="f">Переопределения настроек (JSON, необязательно)<textarea id="pc-settings" name="profile-settings" rows="3" placeholder='{"PROXY": "http://host:port"}' autocomplete="off" spellcheck="false"></textarea><span class="e" id="pc-settings-err" role="alert"></span></label>
+          <form id="profile-create" class="card dashed" aria-labelledby="profile-create-title">
+            <h3 id="profile-create-title">Новый профиль</h3>
+            <label class="f" for="pc-name">Имя <span aria-hidden="true">*</span></label>
+            <input id="pc-name" name="profile-name" maxlength="40" pattern="[A-Za-z0-9_\-]{1,40}" required placeholder="work-2" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="pc-name-help pc-name-err">
+            <span id="pc-name-help" class="muted">Латиница, цифры, дефис или подчёркивание.</span><span class="e" id="pc-name-err"></span>
+            <label class="f" for="pc-proxy">Прокси профиля</label>
+            <span id="pc-proxy-help" class="muted">Например, http://user:password@host:port. Значение хранится локально и не возвращается в панель.</span>
+            <div class="secret-field"><input id="pc-proxy" name="proxy" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="http://user:password@host:port…" aria-describedby="pc-proxy-help pc-proxy-err"><button id="pc-proxy-toggle" class="ghost" type="button" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-eye"/></svg><span>Показать</span></button></div>
+            <span class="e" id="pc-proxy-err"></span>
+            <label class="f" for="pc-instructions">Отдельный промпт профиля</label>
+            <textarea id="pc-instructions" name="instructions" rows="3" maxlength="65536" placeholder="Особые инструкции для этого аккаунта…"></textarea>
+            <details><summary>Расширенные настройки (JSON)</summary><div class="details-body"><label class="f" for="pc-settings">Дополнительные переопределения</label><textarea id="pc-settings" name="profile-settings" rows="4" class="mono" placeholder='{"MAX_ITERATIONS": 40}' autocomplete="off" spellcheck="false" aria-describedby="pc-settings-err"></textarea><span class="e" id="pc-settings-err"></span></div></details>
             <div class="row"><button class="primary" type="submit">Создать профиль</button></div>
           </form>
         </div>
