@@ -79,3 +79,37 @@ for (const phase of ['tool', 'rate limiter']) {
     assert.equal(closed, true);
   });
 }
+
+test('a second run() while one is active is refused; messages typed during the last step are answered, not lost', async () => {
+  const agent = new Agent();
+  const sent = [];
+  let replies = 0;
+  agent.browser = {
+    sendMessage: async msg => { sent.push(msg); },
+    waitForResponse: async () => {
+      if (replies++ === 0) agent.queue('also do B');
+      return `answer ${replies}`;
+    },
+    page: { url: () => '' },
+  };
+  const first = agent.run('do A');
+  await assert.rejects(agent.run('do A again'), /already running/);
+  assert.equal(await first, 'answer 2');
+  assert.equal(sent.length, 2);
+  assert.match(sent[1], /also do B/);
+});
+
+test('run() refuses to start while the browser is not ready', async () => {
+  const agent = new Agent();
+  agent.ready = false;
+  await assert.rejects(agent.run('x'), /not ready/);
+  assert.equal(agent.busy, false);
+});
+
+test('new chat drops messages queued for the old one', async () => {
+  const agent = new Agent();
+  agent.browser = { newChat: async () => {} };
+  agent._inbox.push('stale');
+  await agent.newChat();
+  assert.deepEqual(agent._inbox, []);
+});

@@ -5,7 +5,9 @@
 const TOOLS = {
   ...require('./fs').tools,
   ...require('./shell').tools,
+  ...require('./git').tools,
   ...require('./net').tools,
+  ...require('./interact').tools,
   ...require('./browser').tools,
   ...require('./subagents').tools,
 };
@@ -33,6 +35,7 @@ function getToolDescriptions() {
 // ─────────────────────────────────────────────
 /** ctx = { signal } — an AbortSignal that fires when the user stops the task */
 async function executeTool(name, args, ctx = {}) {
+  if (args != null && (typeof args !== 'object' || Array.isArray(args))) throw new Error(`"args" for ${name} must be a JSON object, got ${Array.isArray(args) ? 'array' : typeof args}`);
   args = args || {};
   const tool = TOOLS[name];
   if (!tool) {

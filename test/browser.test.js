@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const Browser = require('../src/browser');
 const config = require('../src/config');
 
-function fakeBrowser(t, { count = 1, text = 'Old response with tool instructions', generating = false } = {}) {
+function fakeBrowser(t, { count = 0, text = 'Old response with tool instructions', generating = false } = {}) {
   let now = 1;
   const originalNow = Date.now;
   const oldConfig = { RESPONSE_TIMEOUT: config.RESPONSE_TIMEOUT, STABLE_DELAY: config.STABLE_DELAY };
@@ -12,7 +12,7 @@ function fakeBrowser(t, { count = 1, text = 'Old response with tool instructions
   Object.assign(config, { RESPONSE_TIMEOUT: 2000, STABLE_DELAY: 100 });
   t.after(() => { Date.now = originalNow; Object.assign(config, oldConfig); });
   const browser = new Browser();
-  browser._responseBaseline = 1;
+  browser._sent = true;
   browser.page = { waitForTimeout: async ms => { now += ms; } };
   browser._getMessageCount = async () => count;
   browser._extractLastMessage = async () => text;
@@ -46,13 +46,15 @@ test('incomplete tool JSON is never returned on timeout', async t => {
 
 test('send captures the reply baseline before submit, not after a fast reply', async t => {
   const b = fakeBrowser(t);
-  let count = 3;
+  let count = 0;
+  const calls = [];
+  b._markSeen = async () => { calls.push(count); };
   b._getMessageCount = async () => count;
   b._findInput = async () => ({ el: { click: async () => {}, fill: async () => {} }, isTextarea: true });
   b.page.keyboard = { press: async () => {} };
   b._clickSendButton = async () => { count++; return true; };
   await b.sendMessage('hello');
-  assert.equal(b._responseBaseline, 3);
+  assert.deepEqual(calls, [0], 'replies are marked before submit');
   assert.equal(await b.waitForResponse(), 'Old response with tool instructions');
 });
 
@@ -73,4 +75,62 @@ test('cancel while waiting stops generation without returning any response', asy
   b.page.waitForTimeout = async () => controller.abort();
   await assert.rejects(b.waitForResponse(true, { signal: controller.signal }), { name: 'AbortError' });
   assert.equal(stopped, true);
+});
+
+test('login wait ends (with an error) when the browser is closed, and resolves via resolveLogin()', async () => {
+  const { EventEmitter } = require('node:events');
+  const Browser = require('../src/browser');
+  const config = require('../src/config');
+  const oldHeadless = config.HEADLESS;
+  config.HEADLESS = false;
+  try {
+    const make = () => {
+      const b = new Browser();
+      b.context = new EventEmitter();
+      b.page = { waitForTimeout: async () => {}, evaluate: async () => true };
+      return b;
+    };
+    const closing = make();
+    const p = closing._ensureLoggedIn();
+    await new Promise(r => setImmediate(r));
+    closing.context.emit('close');
+    await assert.rejects(p, /closed before login/);
+    assert.equal(Browser.resolveLogin(), false, 'no stale waiter is left behind');
+
+    const ok = make();
+    const q = ok._ensureLoggedIn();
+    await new Promise(r => setImmediate(r));
+    assert.equal(Browser.resolveLogin(), true);
+    await q;
+  } finally { config.HEADLESS = oldHeadless; }
+});
+
+test('a limit banner next to an already finished reply does not fail the turn', async t => {
+  const b = fakeBrowser(t, { count: 1, text: 'done answer' });
+  b._hitLimit = async () => true;
+  assert.equal(await b.waitForResponse(), 'done answer');
+});
+
+test('a limit banner with no finished reply still raises RATE_LIMIT', async t => {
+  for (const opts of [{ count: 0 }, { count: 1, generating: true }]) {
+    const b = fakeBrowser(t, opts);
+    b._hitLimit = async () => true;
+    await assert.rejects(b.waitForResponse(), { code: 'RATE_LIMIT' });
+  }
+});
+
+test('installChromium is async, logs progress per 10 %, and reports failures', async () => {
+  const events = require('../src/events');
+  const lines = [];
+  const on = ev => { if (ev.type === 'log') lines.push(ev.text); };
+  events.bus.on('event', on);
+  try {
+    const script = "let p=0;const t=setInterval(()=>{p+=3;process.stderr.write(`|■■| ${Math.min(p,100)}% of 170 MiB\\r`);if(p>=100){clearInterval(t)}},1)";
+    let ticks = 0; const iv = setInterval(() => ticks++, 1); // event loop must keep spinning meanwhile
+    await Browser.installChromium([process.execPath, '-e', script]);
+    clearInterval(iv);
+    assert.ok(ticks > 0, 'event loop not blocked');
+    assert.deepEqual(lines.filter(l => /Downloading/.test(l)).map(l => l.match(/\d+%/)[0]), ['0%', '10%', '20%', '30%', '40%', '50%', '60%', '70%', '80%', '90%', '100%']);
+    await assert.rejects(Browser.installChromium([process.execPath, '-e', "console.error('no network');process.exit(3)"]), /exit 3.*no network/s);
+  } finally { events.bus.off('event', on); }
 });

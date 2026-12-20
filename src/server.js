@@ -1,0 +1,407 @@
+// src/server.js — local web panel: REST + SSE over node:http, bound to 127.0.0.1 and protected by a per-start token handed over via a one-time bootstrap code
+'use strict';
+
+const http     = require('http');
+const fs       = require('fs');
+const path     = require('path');
+const os       = require('os');
+const crypto   = require('crypto');
+const { spawn } = require('child_process');
+const config   = require('./config');
+const logger   = require('./logger');
+const profiles = require('./profiles');
+const browser  = require('./browser');
+const { bus, emit, getStatus } = require('./events');
+
+const WEB_DIR   = path.join(__dirname, 'web');
+const MAX_BODY  = 1024 * 1024;
+const MAX_MSGS  = 500;
+const MAX_LOGS  = 300;
+const MAX_AGENTS = 200;
+const FINISHED = new Set(['done', 'stopped', 'error']);
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
+
+class HttpError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+
+// ── ask_user: pending questions live here, answered via POST /api/ask/:id ─────
+
+const pendingAsks = new Map(); // id -> { agentId, question, options, resolve }
+let askCounter = 0;
+
+/** Ask the user a question in the panel. Rejects when `signal` aborts (task stopped). */
+function askUser(agentId, question, options, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new Error('Stopped.'));
+    const id = `ask-${++askCounter}`;
+    const done = () => { pendingAsks.delete(id); emit('ask_done', { id }); };
+    const onAbort = () => { done(); reject(new Error('Stopped.')); };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    pendingAsks.set(id, {
+      agentId, question, options,
+      resolve: answer => { signal?.removeEventListener('abort', onAbort); done(); resolve(answer); },
+    });
+    emit('ask', { id, agentId, question, ...(options && { options }) });
+  });
+}
+
+const asksView = () => [...pendingAsks].map(([id, a]) => ({ id, agentId: a.agentId, question: a.question, ...(a.options && { options: a.options }) }));
+
+// ── State replayed to a client that (re)connects ───────────────────────────────
+
+function newState() {
+  return {
+    agents: new Map([['main', { id: 'main', parentId: null, label: 'Main agent', status: 'idle' }]]),
+    links: [], messages: [], logs: [], todos: {},
+  };
+}
+
+function collect(state, ev) {
+  switch (ev.type) {
+    case 'agent':
+      state.agents.set(ev.id, { ...state.agents.get(ev.id), ...ev });
+      if (state.agents.size > MAX_AGENTS) { // long sessions: forget the oldest FINISHED agents (Map keeps insertion order); live ones and 'main' stay
+        for (const [id, a] of state.agents) {
+          if (id === 'main' || !FINISHED.has(a.status)) continue;
+          state.agents.delete(id);
+          state.links = state.links.filter(l => l.from !== id && l.to !== id);
+          break;
+        }
+      }
+      break;
+    case 'link':
+      if (!state.links.some(l => l.from === ev.from && l.to === ev.to && l.kind === ev.kind)) state.links.push(ev);
+      break;
+    case 'message':
+      state.messages.push(ev);
+      if (state.messages.length > MAX_MSGS) state.messages.shift();
+      break;
+    case 'log':
+      state.logs.push(ev);
+      if (state.logs.length > MAX_LOGS) state.logs.shift();
+      break;
+    case 'todo': state.todos[ev.agentId] = ev.items; break;
+  }
+}
+
+const settingsView = () => ({ values: profiles.values(), schema: profiles.SCHEMA });
+
+// ── Opening the panel ───────────────────────────────────────────────────────────
+
+function openUrl(url) {
+  const [cmd, args, opts] =
+    process.platform === 'win32'  ? ['cmd', ['/c', 'start', '""', `"${url}"`], { windowsVerbatimArguments: true }] :
+    process.platform === 'darwin' ? ['open', [url], {}] :
+                                    ['xdg-open', [url], {}];
+  try {
+    spawn(cmd, args, { stdio: 'ignore', detached: true, ...opts }).on('error', () => {}).unref();
+  } catch {}
+}
+
+/** Open the panel in a Chromium app window (the one Playwright manages). Returns true if it started. */
+function openAppWindow(getUrl, onExit) {
+  try {
+    const url = getUrl();
+    const exe = require('playwright').chromium.executablePath();
+    if (!exe || !fs.existsSync(exe)) return false;
+    const child = spawn(exe, [
+      `--app=${url}`, `--user-data-dir=${path.join(os.homedir(), '.deepseek-agent', 'panel-window')}`,
+      '--no-first-run', '--no-default-browser-check', '--window-size=1280,860',
+    ], { stdio: 'ignore', detached: false });
+    let failed = false;
+    const started = Date.now();
+    child.on('error', () => { failed = true; openUrl(getUrl()); }); // fallbacks get a fresh single-use code
+    // Exiting within seconds means Chromium handed the URL to an already-running window
+    // on this profile (e.g. one left over from a crash): keep the app running and open
+    // the panel the plain way instead of quitting at once.
+    child.on('exit', () => {
+      if (failed) return;
+      if (Date.now() - started < 5_000) openUrl(getUrl());
+      else onExit?.();
+    });
+    // Close the window together with the app (normal exit, SIGINT, SIGTERM).
+    process.once('exit', () => { try { child.kill(); } catch {} });
+    return true;
+  } catch { return false; }
+}
+
+// ── Server ──────────────────────────────────────────────────────────────────────
+
+/**
+ * Start the panel. `agent` needs: busy, run, stop, continue, queue, newChat, resume, getHistory,
+ * restartBrowser, publishStatus. Resolves { port, token, url, newUrl(), close() }; `url` carries a single-use bootstrap code (`#code=`), never the token.
+ * opts: { port, open = true, appWindow = false, onWindowClose } — open=false skips opening and the console line (tests);
+ * appWindow opens an app-mode Chromium window (falls back to the OS opener) and calls onWindowClose when it exits.
+ */
+async function start(agent, { port = config.PANEL_PORT, open = true, appWindow = false, onWindowClose } = {}) {
+  const token = crypto.randomBytes(24).toString('hex');
+  const tokenBuf = Buffer.from(token);
+  let state = newState();
+  let switching = false; // browser is being relaunched / profile switched
+  const clients = new Set();
+  let boundPort;
+  // One-time codes that the panel page swaps for the token via POST /api/bootstrap (keeps the token out of argv / `ps`)
+  const CODE_TTL = 120_000;
+  const codes = new Map(); // code -> expiry (ms)
+  const newCode = () => {
+    const now = Date.now();
+    for (const [c, exp] of codes) if (exp <= now) codes.delete(c);
+    const code = crypto.randomBytes(24).toString('hex');
+    codes.set(code, now + CODE_TTL);
+    return code;
+  };
+  const redeem = code => {
+    const exp = typeof code === 'string' ? codes.get(code) : undefined;
+    if (exp === undefined) return false;
+    codes.delete(code);
+    return exp > Date.now();
+  };
+  const newUrl = () => `http://127.0.0.1:${boundPort}/#code=${newCode()}`;
+
+  const sendJson = (res, status, body) => {
+    const data = JSON.stringify(body ?? {});
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    res.end(data);
+  };
+
+  const snapshot = () => ({
+    type: 'snapshot', ts: Date.now(),
+    agents: [...state.agents.values()], links: state.links, todos: state.todos,
+    // Log lines ride along in `messages` (the panel renders both kinds from one list, as it does live)
+    messages: [...state.messages, ...state.logs].sort((a, b) => a.ts - b.ts),
+    asks: asksView(), status: getStatus(), settings: settingsView(), profiles: profiles.list(),
+  });
+  const broadcast = obj => { const line = `data: ${JSON.stringify(obj)}\n\n`; for (const c of clients) c.write(line); };
+  const onEvent = ev => { collect(state, ev); broadcast(ev); };
+  bus.on('event', onEvent);
+  const heartbeat = setInterval(() => { for (const c of clients) c.write(': ping\n\n'); }, 15_000);
+  heartbeat.unref();
+
+  /** Forget the old chat's agents/messages and tell every client to rebuild */
+  const resetState = () => { state = newState(); broadcast(snapshot()); };
+  /** Reset up front (events from fn belong to the new chat), but put the old chat back if fn throws */
+  const resetThen = async fn => {
+    const old = state;
+    resetState();
+    try { return await fn(); }
+    catch (err) { state = old; broadcast(snapshot()); throw err; }
+  };
+
+  const notRestarting = () => {
+    if (switching || agent.starting) throw new HttpError(409, 'The browser is restarting.');
+  };
+  const idleOnly = () => {
+    if (agent.busy) throw new HttpError(409, 'The agent is busy — stop it first.');
+    notRestarting();
+  };
+
+  /** Run fn with every other state-changing call refused (409) until it settles */
+  const exclusive = async fn => {
+    switching = true;
+    try { return await fn(); }
+    finally { switching = false; agent.publishStatus(); }
+  };
+  /** Same, but in the background (login may take minutes); problems go to the log */
+  const background = (what, fn) =>
+    exclusive(fn).catch(err => logger.error(`${what} failed: ${err.message}. Fix it in Settings/Profiles — that restarts the browser.`));
+
+  const authorized = (req, url) => {
+    let given = req.headers['x-panel-token'];
+    if (!given && req.method === 'GET' && url.pathname === '/api/events') given = url.searchParams.get('token');
+    if (typeof given !== 'string') return false;
+    const buf = Buffer.from(given);
+    return buf.length === tokenBuf.length && crypto.timingSafeEqual(buf, tokenBuf);
+  };
+
+  const readJson = req => new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', c => {
+      size += c.length;
+      if (size <= MAX_BODY) chunks.push(c);
+      if (size > MAX_BODY) chunks.length = 0; // keep draining, store nothing more
+    });
+    req.on('end', () => {
+      if (size > MAX_BODY) return reject(new HttpError(413, 'Body too large'));
+      if (!size) return resolve({});
+      if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) return reject(new HttpError(415, 'JSON bodies only'));
+      try {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error();
+        resolve(body);
+      } catch { reject(new HttpError(400, 'Invalid JSON')); }
+    });
+    req.on('error', reject);
+  });
+
+  // ── API routes ──
+  async function api(req, res, url) {
+    const { pathname } = url;
+    const m = req.method;
+    const route = (method, p) => m === method && pathname === p;
+
+    if (route('GET', '/api/events')) {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+      res.write(`data: ${JSON.stringify(snapshot())}\n\n`);
+      clients.add(res);
+      req.on('close', () => clients.delete(res));
+      return;
+    }
+
+    const body = m === 'GET' || m === 'DELETE' ? {} : await readJson(req);
+
+    if (route('POST', '/api/task')) {
+      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      if (!text) throw new HttpError(400, 'text is required');
+      notRestarting();
+      if (agent.ready === false) throw new HttpError(409, 'The browser is not running — fix the error in the log, then change a setting or switch the profile to restart it.');
+      if (agent.busy) { agent.queue(text); return sendJson(res, 200, { queued: true }); }
+      agent.run(text).catch(err => logger.error(`Task failed: ${err.message}`));
+      return sendJson(res, 200, { queued: false });
+    }
+    if (route('POST', '/api/stop')) { agent.stop(); return sendJson(res, 200, { ok: true }); }
+    if (route('POST', '/api/continue')) {
+      idleOnly();
+      if (agent.ready === false) throw new HttpError(409, 'The browser is not running.');
+      agent.continue().catch(err => logger.error(`Task failed: ${err.message}`));
+      return sendJson(res, 200, { ok: true });
+    }
+    if (route('POST', '/api/new-chat')) {
+      idleOnly();
+      await resetThen(() => exclusive(() => agent.newChat()));
+      return sendJson(res, 200, { ok: true });
+    }
+    if (route('GET', '/api/history')) return sendJson(res, 200, agent.getHistory());
+    if (route('POST', '/api/resume')) {
+      idleOnly();
+      if (!Number.isInteger(body.index) || body.index < 0) throw new HttpError(400, 'index must be a non-negative integer');
+      await resetThen(() => exclusive(() => agent.resume(body.index)));
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (route('GET', '/api/settings')) return sendJson(res, 200, settingsView());
+    if (route('PUT', '/api/settings')) {
+      const clean = profiles.validate(body.values);
+      const relaunch = ['HEADLESS', 'PROXY'].some(k => k in clean && clean[k] !== config[k]);
+      if (relaunch) idleOnly();
+      profiles.saveActive(clean);
+      agent.publishStatus();
+      if (relaunch) background('Browser restart', () => agent.restartBrowser());
+      return sendJson(res, 200, { ...settingsView(), relaunching: relaunch });
+    }
+
+    if (route('GET', '/api/profiles')) return sendJson(res, 200, profiles.list());
+    if (route('POST', '/api/profiles')) {
+      const list = profiles.create(body.name, body.settings);
+      return sendJson(res, 201, list);
+    }
+    const pm = pathname.match(/^\/api\/profiles\/([\w-]{1,40})(\/activate)?$/);
+    if (pm) {
+      const name = pm[1];
+      const known = profiles.list().profiles.some(p => p.name === name);
+      if (!known) throw new HttpError(404, `no such profile: ${name}`);
+      if (pm[2] && m === 'POST') {
+        idleOnly();
+        await resetThen(() => profiles.activate(name));
+        background('Profile switch', () => agent.restartBrowser());
+        return sendJson(res, 200, { ok: true, active: name });
+      }
+      if (!pm[2] && m === 'PUT') {
+        if (name !== profiles.activeName()) return sendJson(res, 200, profiles.update(name, body.settings));
+        // Editing the active profile changes the live config: HEADLESS / PROXY need a relaunch.
+        idleOnly();
+        const before = { HEADLESS: config.HEADLESS, PROXY: config.PROXY };
+        const list = profiles.update(name, body.settings);
+        agent.publishStatus();
+        if (before.HEADLESS !== config.HEADLESS || before.PROXY !== config.PROXY) background('Browser restart', () => agent.restartBrowser());
+        return sendJson(res, 200, list);
+      }
+      if (!pm[2] && m === 'DELETE') return sendJson(res, 200, profiles.remove(name));
+    }
+
+    const am = pathname.match(/^\/api\/ask\/([\w-]+)$/);
+    if (am && m === 'POST') {
+      const ask = pendingAsks.get(am[1]);
+      if (!ask) throw new HttpError(404, 'no such pending question');
+      if (typeof body.answer !== 'string') throw new HttpError(400, 'answer must be a string');
+      ask.resolve(body.answer);
+      return sendJson(res, 200, { ok: true });
+    }
+    if (route('POST', '/api/login-done')) return sendJson(res, 200, { ok: browser.resolveLogin() });
+
+    throw new HttpError(404, 'Not found');
+  }
+
+  // ── Static files from src/web ──
+  function serveStatic(req, res, url) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'Method not allowed');
+    let rel;
+    try { rel = decodeURIComponent(url.pathname); } catch { throw new HttpError(400, 'Bad path'); }
+    if (rel === '/') rel = '/index.html';
+    if (rel.includes('\0') || rel.includes('\\')) throw new HttpError(404, 'Not found');
+    const file = path.resolve(WEB_DIR, '.' + rel);
+    if (!file.startsWith(WEB_DIR + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) throw new HttpError(404, 'Not found');
+    const type = TYPES[path.extname(file).toLowerCase()];
+    if (!type) throw new HttpError(404, 'Not found');
+    res.writeHead(200, {
+      'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'",
+    });
+    res.end(req.method === 'HEAD' ? undefined : fs.readFileSync(file));
+  }
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      // DNS-rebinding guard: only our own origin names are accepted
+      const host = req.headers.host;
+      if (host !== `127.0.0.1:${boundPort}` && host !== `localhost:${boundPort}`) throw new HttpError(403, 'Bad host');
+      const origin = req.headers.origin; // sent by browsers on cross-origin and POST requests
+      if (origin !== undefined && origin !== `http://${host}`) throw new HttpError(403, 'Bad origin');
+      const url = new URL(req.url, `http://${host}`);
+      if (!url.pathname.startsWith('/api/')) return serveStatic(req, res, url);
+      if (req.method === 'POST' && url.pathname === '/api/bootstrap') {
+        const body = await readJson(req);
+        if (!redeem(body.code)) throw new HttpError(401, 'Invalid or expired code');
+        return sendJson(res, 200, { token });
+      }
+      if (!authorized(req, url)) throw new HttpError(401, 'Missing or wrong token');
+      await api(req, res, url);
+    } catch (err) {
+      if (res.headersSent) return res.end();
+      sendJson(res, err.status || 400, { error: err.message });
+    }
+  });
+
+  // Try the configured port, then the next 10
+  for (let i = 0; ; i++) {
+    try {
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(port + i, '127.0.0.1', () => { server.removeListener('error', reject); resolve(); });
+      });
+      boundPort = port + i;
+      break;
+    } catch (err) {
+      if (err.code !== 'EADDRINUSE' || i >= 10) throw err;
+    }
+  }
+
+  const url = newUrl();
+  if (open) {
+    console.log(`DeepSeek Agent panel: ${url}`);
+    if (!(appWindow && openAppWindow(newUrl, onWindowClose))) openUrl(newUrl()); // every open gets its own single-use code
+  }
+
+  return {
+    port: boundPort, token, url, newUrl,
+    close() {
+      clearInterval(heartbeat);
+      bus.off('event', onEvent);
+      for (const c of clients) c.end();
+      return new Promise(resolve => { server.close(resolve); server.closeAllConnections?.(); });
+    },
+  };
+}
+
+module.exports = { start, askUser, collect, newState };

@@ -19,7 +19,7 @@ module.exports.tools = {
       'order; for a single task or ordered steps, just do them yourself. Disabled unless ' +
       'the user turned it on (/subagents on).',
     parameters: {
-      tasks: { type: 'array', required: true, description: 'Self-contained task descriptions, one per subagent.' },
+      tasks: { type: 'array', required: true, description: 'Array of strings: one self-contained brief per subagent (goal, files, done criteria). A subagent sees nothing else.' },
     },
     async execute({ tasks }, ctx = {}) {
       if (ctx.isSubagent) throw new Error('Subagents cannot spawn further subagents.');
@@ -27,7 +27,7 @@ module.exports.tools = {
       if (!pool) throw new Error('Subagent pool not ready.');
 
       const arr = Array.isArray(tasks) ? tasks : [tasks];
-      if (!arr.length) throw new Error('tasks must be a non-empty array.');
+      if (!arr.length || arr.some(t => typeof t !== 'string' || !t.trim())) throw new Error('tasks must be a non-empty array of non-empty task description strings.');
       if (arr.length > config.MAX_SUBAGENTS) {
         throw new Error(`Max ${config.MAX_SUBAGENTS} subagents at once (MAX_SUBAGENTS).`);
       }

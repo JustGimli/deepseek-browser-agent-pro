@@ -9,7 +9,7 @@ git clone https://github.com/JustGimli/deepseek-browser-agent-pro
 cd deepseek-browser-agent-pro
 npm install
 npx playwright install chromium
-node src/index.js --interactive
+node src/index.js
 ```
 
 ## Project Structure
@@ -19,12 +19,15 @@ node src/index.js --interactive
 | `src/agent.js` | Core agent loop — edit this to change how tasks run |
 | `src/browser.js` | Playwright / DOM interaction with chat.deepseek.com |
 | `src/parser.js` | Parses AI text responses into tool calls |
-| `src/tools/` | Tools by area (`fs`, `shell`, `net`, `browser`, `subagents`); `index.js` is the registry |
+| `src/tools/` | Tools by area (`fs`, `shell`, `net`, `git`, `interact`, `browser`, `subagents`); `index.js` is the registry |
 | `src/subagents.js` | `SubagentPool` — runs one task to completion in its own DeepSeek tab |
 | `src/rateLimiter.js` | Send-rate throttle shared by every tab of the one account |
 | `src/mcp.js` | MCP client — registers tools of configured MCP servers |
 | `src/prompt.js` | System prompt sent to DeepSeek |
 | `src/config.js` | Configuration loading |
+| `src/server.js`, `src/web/` | Local web panel: HTTP/SSE server and vanilla-JS frontend |
+| `src/events.js` | Event bus between the agent and the panel |
+| `src/profiles.js` | Profiles and the settings schema |
 
 ## Adding a New Tool
 
@@ -66,7 +69,7 @@ Open a GitHub issue and include:
 
 - Your OS and Node.js version (`node --version`)
 - The task you were running
-- Full terminal output with `deepseek-agent --debug "your task"`
+- The panel log with `DEBUG` enabled (Settings tab)
 - Whether the DeepSeek web UI itself works normally in a regular browser
 
 ## Good First Issues

@@ -40,6 +40,6 @@ desktop.ini
 /tmp/
 
 # ── Build / dist (if added later) ─────────────
-dist/
-build/
+/dist/
+/build/
 out/

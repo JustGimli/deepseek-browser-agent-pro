@@ -1,0 +1,938 @@
+'use strict';
+(() => {
+  // ===== helpers =====
+  const SVGNS = 'http://www.w3.org/2000/svg';
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, props, ...kids) => {
+    const n = document.createElement(tag);
+    if (props) for (const [k, v] of Object.entries(props)) {
+      if (v == null || v === false) continue;
+      if (k === 'class') n.className = v;
+      else if (k === 'text') n.textContent = v;
+      else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
+      else n.setAttribute(k, v === true ? '' : v);
+    }
+    for (const k of kids) if (k != null) n.append(k);
+    return n;
+  };
+  const svgEl = (tag, attrs, text) => {
+    const n = document.createElementNS(SVGNS, tag);
+    for (const k in attrs) n.setAttribute(k, attrs[k]);
+    if (text != null) n.textContent = text;
+    return n;
+  };
+  const icon = (name, cls) => {
+    const s = svgEl('svg', { class: 'ico' + (cls ? ' ' + cls : ''), 'aria-hidden': 'true' });
+    const u = svgEl('use', {}); u.setAttribute('href', '#i-' + name); s.append(u);
+    return s;
+  };
+  const trunc = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
+  const oneLine = (s) => String(s).replace(/\s+/g, ' ').trim();
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const plural = (n, one, few, many) => {
+    const m = n % 100, d = n % 10;
+    return m > 10 && m < 15 ? many : d === 1 ? one : d >= 2 && d <= 4 ? few : many;
+  };
+  function fmtDur(ms) {
+    if (!(ms >= 0)) return '';
+    if (ms < 1000) return Math.round(ms) + ' мс';
+    if (ms < 60000) return (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + ' с';
+    return Math.floor(ms / 60000) + ' мин ' + Math.round((ms % 60000) / 1000) + ' с';
+  }
+  const AGENT_COLORS = ['#7c9cff', '#4ade80', '#fbbf24', '#f472b6', '#22d3ee', '#fb923c', '#c084fc', '#a3e635'];
+  function agentColor(id) {
+    if (!id || id === 'main') return AGENT_COLORS[0];
+    const n = parseInt(String(id).replace(/\D/g, ''), 10) || 0;
+    return AGENT_COLORS[1 + (n % (AGENT_COLORS.length - 1))];
+  }
+  function copyButton(getText, label) {
+    const text = el('span', { text: label || '' });
+    const b = el('button', { class: 'ghost', type: 'button', title: 'Копировать' }, icon('copy'), label ? text : null);
+    b.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      try {
+        await navigator.clipboard.writeText(getText());
+        if (label) { text.textContent = 'Скопировано'; setTimeout(() => { text.textContent = label; }, 1500); }
+        else toast('Скопировано в буфер', 'ok');
+      } catch { toast('Не удалось скопировать', 'bad'); }
+    });
+    return b;
+  }
+
+  // ===== token / api / toasts =====
+  // The URL fragment carries a single-use bootstrap code (never the token): swap it for the token once, then forget it
+  const hashCode = /[#&]code=([\w-]+)/.exec(location.hash);
+  if (hashCode) history.replaceState(null, '', location.pathname + location.search);
+  const bootstrap = hashCode
+    ? fetch('/api/bootstrap', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: hashCode[1] }) })
+        .then(r => r.ok ? r.json() : null).then(j => { if (j?.token) sessionStorage.setItem('panelToken', j.token); }).catch(() => {})
+    : Promise.resolve();
+  let TOKEN = sessionStorage.getItem('panelToken') || '';
+
+  async function api(method, path, body) {
+    let res;
+    try {
+      res = await fetch(path, {
+        method,
+        headers: Object.assign({ 'X-Panel-Token': TOKEN }, body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+    } catch { throw new Error('Нет связи с панелью'); }
+    let data = null;
+    try { data = await res.json(); } catch { /* empty body */ }
+    if (!res.ok) throw new Error((data && (data.error || data.message)) || 'HTTP ' + res.status);
+    return data || {};
+  }
+  /** api() that reports failures as a toast; resolves null on failure so callers can `if (await act(...))` */
+  async function act(method, path, body, okMsg) {
+    try {
+      const r = await api(method, path, body);
+      if (okMsg) toast(okMsg, 'ok');
+      return r;
+    } catch (e) { toast(e.message, 'bad'); return null; }
+  }
+  function toast(text, kind) {
+    const box = $('toasts');
+    const n = el('div', { class: 'toast ' + (kind || '') }, el('span', { text }));
+    n.append(el('button', { type: 'button', 'aria-label': 'Закрыть', onclick: () => n.remove() }, icon('x')));
+    box.append(n);
+    while (box.children.length > 4) box.firstChild.remove();
+    setTimeout(() => n.remove(), kind === 'bad' ? 8000 : 3500);
+  }
+
+  // ===== state =====
+  const S = { agents: new Map(), links: [], messages: [], todos: new Map(), asks: new Map(), status: {}, settings: null, profiles: null, filter: '', todosOpen: null };
+  const MAX_MSGS = 2000, MAX_NODES = 1500;
+  const ACTIVE = new Set(['running', 'waiting']);
+
+  function loadSnapshot(s) {
+    S.agents = new Map((s.agents || []).map((a) => [a.id, a]));
+    S.links = s.links || [];
+    S.messages = s.messages || [];
+    const t = s.todos || {};
+    S.todos = new Map(Array.isArray(t) ? t.map((x) => [x.agentId, x.items]) : Object.entries(t));
+    S.asks = new Map((s.asks || []).map((a) => [a.id, a]));
+    S.status = s.status || {};
+    S.settings = s.settings || S.settings;
+    S.profiles = s.profiles || S.profiles;
+    if (S.filter && !S.agents.has(S.filter)) S.filter = '';
+    graph.fitted = false;
+    renderAll();
+  }
+
+  function onEvent(ev) {
+    switch (ev.type) {
+      case 'snapshot': return loadSnapshot(ev);
+      case 'agent':
+        S.agents.set(ev.id, Object.assign(S.agents.get(ev.id) || {}, ev));
+        if (!ACTIVE.has(ev.status)) settleTools(ev.id, 'lost');
+        renderAgentChips(); renderGraph(); return;
+      case 'link':
+        if (!S.links.some((l) => l.from === ev.from && l.to === ev.to && l.kind === ev.kind)) S.links.push(ev);
+        renderGraph(); return;
+      case 'message': case 'log':
+        S.messages.push(ev);
+        if (S.messages.length > MAX_MSGS) S.messages.splice(0, S.messages.length - MAX_MSGS);
+        if (visible(ev)) addEvent(ev, true);
+        return;
+      case 'todo': S.todos.set(ev.agentId, ev.items || []); renderTodos(); return;
+      case 'ask': S.asks.set(ev.id, ev); syncAsks(); return;
+      case 'ask_done': S.asks.delete(ev.id); syncAsks(); return;
+      case 'status': S.status = ev; renderStatus(); return;
+      default:
+    }
+  }
+
+  // ===== connection (SSE with backoff + overlay) =====
+  const conn = { es: null, attempt: 0, timer: 0, overlayTimer: 0, fatal: false };
+  function setOnline(ok, text) {
+    $('conn-chip').className = 'nav-foot ' + (ok ? 'ok' : 'bad');
+    $('conn-text').textContent = text || (ok ? 'онлайн' : 'нет связи');
+    clearTimeout(conn.overlayTimer);
+    if (ok) { $('conn-overlay').hidden = true; return; }
+    conn.overlayTimer = setTimeout(() => { $('conn-overlay').hidden = false; }, conn.fatal ? 0 : 700);
+  }
+  function showFatal(msg) {
+    conn.fatal = true;
+    setOnline(false, 'нет доступа');
+    $('conn-title').textContent = 'Нет доступа к панели';
+    $('conn-detail').textContent = msg;
+    $('conn-retry').hidden = true;
+    document.querySelector('.conn-card').classList.add('fatal');
+  }
+  function connect() {
+    clearTimeout(conn.timer);
+    if (conn.es) conn.es.close();
+    if (!TOKEN) { showFatal('Нет токена. Откройте панель по ссылке, которую агент напечатал при запуске.'); return; }
+    const es = conn.es = new EventSource('/api/events?token=' + encodeURIComponent(TOKEN));
+    es.onopen = () => { conn.attempt = 0; setOnline(true); };
+    es.onmessage = (e) => {
+      let d; try { d = JSON.parse(e.data); } catch { return; }
+      if (d && d.type) onEvent(d);
+    };
+    es.onerror = () => {
+      es.close();
+      setOnline(false, 'переподключение…');
+      $('conn-detail').textContent = 'Переподключаюсь к панели… попытка ' + (conn.attempt + 1);
+      // EventSource hides the status code, so probe: a 401 means the token is stale and retrying is pointless
+      fetch('/api/profiles', { headers: { 'X-Panel-Token': TOKEN } })
+        .then((r) => { if (r.status === 401) showFatal('Токен недействителен (панель была перезапущена). Откройте актуальную ссылку заново.'); else scheduleReconnect(); })
+        .catch(scheduleReconnect);
+    };
+  }
+  function scheduleReconnect() {
+    if (conn.fatal) return;
+    clearTimeout(conn.timer);
+    conn.timer = setTimeout(connect, Math.min(1000 * 2 ** conn.attempt++, 8000));
+  }
+
+  // ===== markdown (DOM-built, never innerHTML) =====
+  const INLINE_RE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\*([^*\s][^*\n]*?)\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g;
+  function inline(text, parent) {
+    let last = 0, m;
+    INLINE_RE.lastIndex = 0;
+    while ((m = INLINE_RE.exec(text))) {
+      if (m.index > last) parent.append(text.slice(last, m.index));
+      if (m[1] != null) parent.append(el('code', { text: m[1] }));
+      else if (m[2] != null) parent.append(el('strong', { text: m[2] }));
+      else if (m[3] != null) parent.append(el('em', { text: m[3] }));
+      else parent.append(el('a', { href: m[5], target: '_blank', rel: 'noopener noreferrer', text: m[4] }));
+      last = INLINE_RE.lastIndex;
+    }
+    if (last < text.length) parent.append(text.slice(last));
+  }
+  function codeBlock(code, lang) {
+    return el('div', { class: 'codeblock' },
+      el('header', null, el('span', { text: lang || 'code' }), copyButton(() => code, 'Копировать')),
+      el('pre', null, el('code', { text: code })));
+  }
+  const LIST_RE = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+  const TABLE_SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+  const HR_RE = /^\s*([-*_])(\s*\1){2,}\s*$/;
+  const isBlockStart = (line, next) => /^\s*```|^#{1,4}\s|^\s*>/.test(line) || HR_RE.test(line) || LIST_RE.test(line) || (line.includes('|') && next != null && TABLE_SEP.test(next));
+  const splitRow = (l) => l.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+
+  function buildList(items, root) {
+    const stack = [];
+    for (const it of items) {
+      while (stack.length && stack[stack.length - 1].indent > it.indent) stack.pop();
+      let top = stack[stack.length - 1];
+      if (!top || top.indent < it.indent) {
+        const list = el(it.ordered ? 'ol' : 'ul');
+        (top ? top.list.lastElementChild || top.list : root).append(list);
+        top = { indent: it.indent, list }; stack.push(top);
+      }
+      const li = el('li'); inline(it.text, li); top.list.append(li);
+    }
+  }
+  function markdown(src) {
+    const root = el('div', { class: 'md' });
+    const lines = String(src).replace(/\r\n?/g, '\n').split('\n');
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      let m;
+      if ((m = /^\s*```\s*([\w+#.-]*)/.exec(line))) {
+        const buf = []; i++;
+        while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) buf.push(lines[i++]);
+        i++; root.append(codeBlock(buf.join('\n'), m[1])); continue;
+      }
+      if (!line.trim()) { i++; continue; }
+      if ((m = /^(#{1,4})\s+(.*)$/.exec(line))) { const h = el('h' + m[1].length); inline(m[2], h); root.append(h); i++; continue; }
+      if (HR_RE.test(line)) { root.append(el('hr')); i++; continue; }
+      if (/^\s*>/.test(line)) {
+        const buf = [];
+        while (i < lines.length && /^\s*>/.test(lines[i])) buf.push(lines[i++].replace(/^\s*>\s?/, ''));
+        root.append(el('blockquote', null, ...markdown(buf.join('\n')).childNodes)); continue;
+      }
+      if (line.includes('|') && i + 1 < lines.length && TABLE_SEP.test(lines[i + 1])) {
+        const head = splitRow(line); i += 2;
+        const tbody = el('tbody');
+        while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
+          const tr = el('tr');
+          for (const c of splitRow(lines[i++])) { const td = el('td'); inline(c, td); tr.append(td); }
+          tbody.append(tr);
+        }
+        const tr = el('tr'); for (const c of head) { const th = el('th'); inline(c, th); tr.append(th); }
+        root.append(el('div', { class: 'tablewrap' }, el('table', null, el('thead', null, tr), tbody))); continue;
+      }
+      if (LIST_RE.test(line)) {
+        const items = [];
+        while (i < lines.length && (m = LIST_RE.exec(lines[i]))) { items.push({ indent: m[1].replace(/\t/g, '    ').length, ordered: /\d/.test(m[2]), text: m[3] }); i++; }
+        buildList(items, root); continue;
+      }
+      const p = el('p'); let first = true;
+      while (i < lines.length && lines[i].trim() && (first || !isBlockStart(lines[i], lines[i + 1]))) {
+        if (!first) p.append(el('br'));
+        inline(lines[i++], p); first = false;
+      }
+      root.append(p);
+    }
+    return root;
+  }
+
+  // ===== chat =====
+  const chat = { stick: true, unseen: 0, sys: null, pending: new Map(), askNodes: new Map() };
+  const box = () => $('messages');
+  const visible = (ev) => !S.filter || (ev.agentId || 'main') === S.filter;
+
+  function agentTag(id) {
+    if (S.filter || !id || id === 'main') return null;
+    const t = el('span', { class: 'agent-tag', text: id });
+    t.style.setProperty('--ag', agentColor(id));
+    return t;
+  }
+  function appendNode(n, isSys) {
+    const b = box();
+    if (n.classList.contains('user') || S.filter) b.querySelector('.empty')?.remove(); // hint stays until the first user message
+    if (!isSys) chat.sys = null;
+    const firstAsk = b.querySelector('.ask');
+    firstAsk ? b.insertBefore(n, firstAsk) : b.append(n);
+  }
+  function afterAppend(live) {
+    const b = box();
+    while (b.children.length > MAX_NODES) b.firstChild.remove();
+    if (chat.stick) scrollEnd();
+    else if (live) { chat.unseen++; updateJump(); }
+  }
+  function scrollEnd() {
+    const b = box();
+    b.scrollTop = b.scrollHeight;
+    chat.stick = true; chat.unseen = 0; updateJump();
+  }
+  function updateJump() {
+    $('jump').hidden = chat.stick;
+    $('jump-n').textContent = chat.unseen ? String(chat.unseen) : '';
+  }
+
+  // --- tool cards (call + result paired into one card) ---
+  const KEY_ARGS = ['path', 'file_path', 'filepath', 'file', 'command', 'cmd', 'url', 'pattern', 'query', 'q', 'from', 'source', 'name', 'dir', 'directory', 'question', 'selector', 'text', 'content', 'code'];
+  function keyArg(args) {
+    if (!args || typeof args !== 'object') return '';
+    let v = KEY_ARGS.map((k) => args[k]).find((x) => typeof x === 'string' && x);
+    if (v == null) v = Object.values(args).find((x) => typeof x === 'string' && x) || '';
+    if (args.url === v && typeof args.method === 'string') v = args.method.toUpperCase() + ' ' + v;
+    return oneLine(v);
+  }
+  function parseArgs(text) { try { const o = JSON.parse(text); return o && typeof o === 'object' ? o : null; } catch { return null; } }
+  const CAP = 20000;
+  const capText = (t) => (t.length > CAP ? t.slice(0, CAP) + '\n… (обрезано в панели, всего ' + t.length + ' симв.)' : t);
+  const TOOL_STATE_TITLE = { run: 'выполняется', ok: 'готово', err: 'ошибка', lost: 'результат не получен' };
+
+  function setToolState(card, st) {
+    card.node.classList.remove('run', 'ok', 'err', 'lost');
+    card.node.classList.add(st);
+    card.stateNode.textContent = '';
+    if (st === 'ok') card.stateNode.append(icon('check'));
+    else if (st === 'err') card.stateNode.append(icon('x'));
+    else if (st === 'lost') card.stateNode.textContent = '–';
+    card.stateNode.title = TOOL_STATE_TITLE[st];
+  }
+  function toolSection(title, text) {
+    return el('div', { class: 'tool-sec' }, el('h4', null, el('span', { text: title }), copyButton(() => text, 'Копировать')), el('pre', { class: 'mono', text: capText(text) }));
+  }
+  function toggleTool(card, open) {
+    card.node.classList.toggle('open', open);
+    card.head.setAttribute('aria-expanded', String(open));
+    if (open && !card.body) {
+      card.body = el('div', { class: 'tool-body' }, toolSection('Аргументы', card.argsText));
+      if (card.resultText != null) card.body.append(toolSection('Результат', card.resultText || '(пусто)'));
+      card.node.append(card.body);
+    }
+    if (card.body) card.body.hidden = !open;
+  }
+  function createToolCard(ev) {
+    const args = parseArgs(ev.text || '');
+    const arg = keyArg(args);
+    const card = { argsText: ev.text || '{}', ts: ev.ts, resultText: null };
+    card.stateNode = el('span', { class: 'tool-state' });
+    card.durNode = el('span', { class: 'tool-dur' });
+    card.head = el('button', { class: 'tool-head', type: 'button', 'aria-expanded': 'false' },
+      el('span', { class: 'tool-name', text: ev.name || 'tool' }),
+      el('span', { class: 'tool-arg', text: trunc(arg, 200), title: arg }),
+      card.durNode, card.stateNode, icon('chevron', 'tool-chev'));
+    card.head.addEventListener('click', () => toggleTool(card, !card.node.classList.contains('open')));
+    card.node = el('div', { class: 'tool' }, card.head);
+    const tag = agentTag(ev.agentId);
+    if (tag) card.head.prepend(tag);
+    setToolState(card, 'run');
+    return card;
+  }
+  function settleTools(agentId, st) {
+    const list = chat.pending.get(agentId);
+    if (!list) return;
+    for (const c of list) setToolState(c, st);
+    chat.pending.delete(agentId);
+  }
+  function startTool(ev) {
+    const id = ev.agentId || 'main';
+    settleTools(id, 'lost'); // one call per response: an older call without a result never got one
+    const card = createToolCard(ev);
+    chat.pending.set(id, [card]);
+    appendNode(card.node);
+  }
+  function finishTool(ev) {
+    const id = ev.agentId || 'main';
+    const list = chat.pending.get(id);
+    const text = ev.text == null ? '' : String(ev.text);
+    let card = list && list.shift();
+    if (list && !list.length) chat.pending.delete(id);
+    if (!card) { card = createToolCard({ name: ev.name || 'result', text: '{}', agentId: id, ts: ev.ts }); appendNode(card.node); }
+    card.resultText = text;
+    card.durNode.textContent = fmtDur(ev.ts - card.ts);
+    setToolState(card, ev.isError ? 'err' : 'ok');
+    if (ev.isError) card.node.insertBefore(el('div', { class: 'tool-note', text: trunc(oneLine(text), 240) }), card.body || null);
+    if (card.body) card.body.append(toolSection('Результат', text || '(пусто)'));
+  }
+
+  // --- the rest of the timeline ---
+  function addSys(ev) {
+    const text = oneLine(ev.text == null ? '' : ev.text);
+    if (!text) return;
+    if (!chat.sys) {
+      const sum = el('button', { class: 'sys-sum', type: 'button', 'aria-expanded': 'false' }, el('i', { class: 'dot' }), el('span', { class: 't' }), el('span', { class: 'n' }));
+      const ul = el('ul', { class: 'sys-lines', hidden: true });
+      const node = el('div', { class: 'sys' }, sum, ul);
+      sum.addEventListener('click', () => { ul.hidden = !ul.hidden; sum.setAttribute('aria-expanded', String(!ul.hidden)); });
+      chat.sys = { node, sum, ul, count: 0 };
+      appendNode(node, true);
+    }
+    const g = chat.sys;
+    g.count++;
+    g.ul.append(el('li', { class: ev.level === 'dim' ? 'dim' : '', text }));
+    g.node.classList.toggle('success', ev.level === 'success');
+    g.sum.querySelector('.t').textContent = text;
+    g.sum.querySelector('.n').textContent = g.count > 1 ? '+' + (g.count - 1) : '';
+    g.sum.title = g.count > 1 ? 'Показать все ' + g.count + ' строк' : text;
+  }
+  function addAlert(ev) {
+    const bad = ev.level === 'error';
+    const body = el('div');
+    const tag = agentTag(ev.agentId); if (tag) body.append(tag);
+    body.append(ev.text == null ? '' : String(ev.text));
+    appendNode(el('div', { class: 'alert ' + (bad ? 'error' : 'warn'), role: bad ? 'alert' : null }, icon('alert'), body));
+  }
+  function addFinal(ev) {
+    const text = ev.text == null ? '' : String(ev.text);
+    const head = el('div', { class: 'final-head' }, el('span', { text: 'Итог' }));
+    const tag = agentTag(ev.agentId); if (tag) head.append(tag);
+    head.append(copyButton(() => text, 'Копировать'));
+    appendNode(el('article', { class: 'final' }, head, markdown(text)));
+  }
+  function addEvent(ev, live) {
+    const text = ev.text == null ? '' : String(ev.text);
+    if (ev.type === 'log') {
+      if (/^\s*Task:/i.test(text)) return; // already shown as the user message
+      if (ev.level === 'warn' || ev.level === 'error') addAlert(ev); else addSys(ev);
+    } else if (ev.role === 'user' || ev.role === 'assistant') {
+      const n = el('div', { class: 'msg ' + ev.role }); const tag = agentTag(ev.agentId);
+      if (tag) n.append(tag);
+      n.append(ev.role === 'user' ? text : markdown(text)); appendNode(n);
+    } else if (ev.role === 'tool') {
+      if (ev.phase === 'result' || (ev.phase == null && !ev.name)) finishTool(ev); else startTool(ev);
+    } else if (ev.role === 'final') addFinal(ev);
+    else addSys({ level: 'info', text });
+    afterAppend(live);
+  }
+
+  const EXAMPLES = [
+    'Изучи структуру проекта и кратко опиши архитектуру',
+    'Найди ошибки в коде в src/, исправь их и запусти тесты',
+    'Составь план рефакторинга через todo и выполни первый шаг',
+  ];
+  function emptyState() {
+    if (S.filter) return el('div', { class: 'empty' }, el('p', { text: 'У агента ' + S.filter + ' пока нет сообщений.' }));
+    return el('div', { class: 'empty' },
+      el('div', { class: 'logo', text: 'DS' }),
+      el('h2', { text: 'Что нужно сделать?' }),
+      el('p', { text: 'Опишите задачу. Агент работает в вашем DeepSeek-аккаунте и сам вызывает инструменты. Ход работы виден здесь.' }),
+      el('div', { class: 'examples' }, ...EXAMPLES.map((t) => el('button', { type: 'button', text: t, onclick: () => { const i = $('input'); i.value = t; autoGrow(); i.focus(); } }))));
+  }
+  function renderMessages() {
+    const b = box();
+    b.textContent = ''; chat.sys = null; chat.pending = new Map(); chat.askNodes = new Map();
+    for (const ev of S.messages) if (visible(ev)) addEvent(ev, false);
+    for (const [id, a] of S.agents) if (!ACTIVE.has(a.status)) settleTools(id, 'lost');
+    syncAsks();
+    if (S.filter ? !b.children.length : !S.messages.some((m) => m.role === 'user')) b.prepend(emptyState());
+    scrollEnd();
+  }
+
+  // --- ask_user cards ---
+  function askNode(a) {
+    const answer = (v) => act('POST', '/api/ask/' + encodeURIComponent(a.id), { answer: v });
+    const inp = el('input', { type: 'text', 'aria-label': 'Свой ответ', placeholder: 'Свой ответ…', autocomplete: 'off' });
+    const card = el('div', { class: 'ask', role: 'group', 'aria-label': 'Вопрос агента' },
+      el('div', null, el('span', { class: 'agent-tag', text: a.agentId || 'main' }), 'спрашивает:'),
+      el('div', { class: 'q', text: a.question }));
+    if (a.options && a.options.length) card.append(el('div', { class: 'opts' }, ...a.options.map((o) => el('button', { type: 'button', text: o, onclick: () => answer(o) }))));
+    card.append(el('form', { onsubmit: (e) => { e.preventDefault(); if (inp.value.trim()) answer(inp.value.trim()); } }, inp, el('button', { class: 'primary', type: 'submit', text: 'Ответить' })));
+    return card;
+  }
+  function syncAsks() {
+    const b = box();
+    for (const [id, n] of chat.askNodes) if (!S.asks.has(id)) { n.remove(); chat.askNodes.delete(id); }
+    for (const [id, a] of S.asks) {
+      if (chat.askNodes.has(id) || (S.filter && (a.agentId || 'main') !== S.filter)) continue;
+      const n = askNode(a); chat.askNodes.set(id, n);
+      b.querySelector('.empty')?.remove();
+      b.append(n);
+      if (chat.stick) scrollEnd();
+    }
+    document.title = (S.asks.size ? '(' + S.asks.size + ') ' : '') + 'DeepSeek Agent';
+  }
+
+  // --- todos ---
+  function renderTodos() {
+    const list = $('todo-list'); list.textContent = '';
+    const groups = (S.filter ? [[S.filter, S.todos.get(S.filter) || []]] : [...S.todos]).filter(([, v]) => v && v.length);
+    let done = 0, total = 0;
+    for (const [id, items] of groups) {
+      if (groups.length > 1) list.append(el('div', { class: 'todo-agent', text: id }));
+      for (const it of items) {
+        total++; if (it.status === 'completed') done++;
+        list.append(el('div', { class: 'todo ' + it.status }, el('span', { class: 'box', 'aria-hidden': 'true' }, icon('check')), el('span', { text: it.content })));
+      }
+    }
+    if (!total) list.append(el('div', { class: 'todos-empty', text: 'Агент ещё не составил список задач.' }));
+    $('todo-count').textContent = total ? done + '/' + total : '';
+    const show = S.todosOpen == null ? total > 0 && window.innerWidth > 860 : S.todosOpen;
+    $('todos').hidden = !show;
+    $('btn-todos').setAttribute('aria-pressed', String(show));
+  }
+
+  // --- agent chips ---
+  function renderAgentChips() {
+    const wrap = $('agent-chips'); wrap.textContent = '';
+    const mk = (id, label, st) => el('button', { type: 'button', 'aria-pressed': String(S.filter === id), onclick: () => setFilter(S.filter === id ? '' : id), title: st ? id + ' · ' + st : 'Все агенты' },
+      st ? el('i', { class: 'dot st st-' + st }) : null, el('span', { text: label }));
+    wrap.append(mk('', 'Все'));
+    for (const a of S.agents.values()) wrap.append(mk(a.id, a.id + (a.label && a.label !== a.id ? ' · ' + trunc(a.label, 18) : ''), a.status || 'idle'));
+  }
+  function setFilter(id) {
+    S.filter = id || '';
+    renderAgentChips(); renderMessages(); renderTodos(); renderGraph();
+  }
+
+  // ===== status bar =====
+  const parseCtx = (c) => {
+    if (c == null) return null;
+    const n = typeof c === 'number' ? (c <= 1 ? c * 100 : c) : parseFloat(String(c));
+    return Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : null;
+  };
+  function renderStatus() {
+    const s = S.status;
+    $('st-profile').querySelector('b').textContent = s.profile || '—';
+    const busy = !!s.busy;
+    const b = $('st-busy'); b.classList.toggle('busy', busy);
+    b.lastChild.textContent = busy ? 'работает' + (s.step != null ? ' · шаг ' + s.step : '') : 'ожидает';
+    const ctx = parseCtx(s.ctx), c = $('st-ctx');
+    c.querySelector('.bar i').style.width = (ctx || 0) + '%';
+    c.querySelector('b').textContent = ctx == null ? '—' : ctx + '%';
+    c.classList.toggle('mid', ctx >= 70 && ctx < 90); c.classList.toggle('high', ctx >= 90);
+    c.title = 'Заполнение контекста чата' + (ctx != null ? ': ' + ctx + '%' : '') + '. При переполнении чат переносится в новый с кратким итогом.';
+    $('st-headless').textContent = s.headless == null ? '—' : s.headless ? 'headless' : 'окно браузера';
+    $('st-subagents').checked = !!s.subagents;
+    $('st-subcount').textContent = typeof s.subagents === 'number' && s.subagents > 0 ? String(s.subagents) : '';
+    const wd = $('st-wd'); wd.textContent = s.workingDir || '—'; wd.title = 'Рабочая папка: ' + (s.workingDir || '—');
+    $('login-banner').hidden = !s.loginRequired;
+    $('btn-stop').hidden = !busy;
+    $('composer').classList.toggle('busy', busy);
+    $('send-label').textContent = busy ? 'В очередь' : 'Отправить';
+    $('composer-hint').textContent = busy ? 'Агент занят: сообщение попадёт в очередь и придёт на следующем шаге · Esc — стоп' : 'Enter — отправить · Shift+Enter — новая строка · Esc — стоп';
+    $('btn-continue').disabled = busy; $('btn-new').disabled = busy;
+  }
+
+  // ===== graph =====
+  const graph = { x: 0, y: 0, k: 1, fitted: false, w: 0, h: 0 };
+  const NODE = { w: 204, h: 68, gx: 40, gy: 76, pad: 36 };
+  const STATUS_LABEL = { idle: 'ожидает', running: 'работает', waiting: 'ждёт', done: 'готов', error: 'ошибка', failover: 'перенос', stopped: 'остановлен' };
+
+  function layout(agents, links) {
+    const byId = new Map(agents.map((a) => [a.id, a]));
+    const depth = new Map();
+    const dep = (id, seen = new Set()) => {
+      if (depth.has(id)) return depth.get(id);
+      if (seen.has(id)) return 0;
+      seen.add(id);
+      const fo = links.find((l) => l.kind === 'failover' && l.to === id); // replacement sits on the dead one's row
+      const a = byId.get(id);
+      const d = fo ? dep(fo.from, seen) : a && a.parentId ? dep(a.parentId, seen) + 1 : 0;
+      depth.set(id, d); return d;
+    };
+    agents.forEach((a) => dep(a.id));
+    const layers = [];
+    agents.forEach((a) => { const d = depth.get(a.id); (layers[d] = layers[d] || []).push(a); });
+    const rows = layers.filter(Boolean);
+    const maxN = Math.max(1, ...rows.map((r) => r.length));
+    const width = NODE.pad * 2 + maxN * (NODE.w + NODE.gx) - NODE.gx;
+    const height = NODE.pad * 2 + Math.max(1, rows.length) * (NODE.h + NODE.gy) - NODE.gy;
+    const pos = new Map();
+    rows.forEach((r, d) => r.forEach((a, i) => {
+      const rowW = r.length * (NODE.w + NODE.gx) - NODE.gx;
+      pos.set(a.id, { x: (width - rowW) / 2 + i * (NODE.w + NODE.gx), y: NODE.pad + d * (NODE.h + NODE.gy), row: d, col: i });
+    }));
+    return { pos, width, height };
+  }
+  function edgePath(a, b) {
+    const { w, h } = NODE;
+    if (a.row === b.row) {
+      if (Math.abs(a.col - b.col) === 1) { const y = a.y + h / 2, left = a.x < b.x; return `M${left ? a.x + w : a.x} ${y}L${left ? b.x : b.x + w} ${y}`; }
+      const x1 = a.x + w / 2, x2 = b.x + w / 2; // skip over neighbours: arc above the row
+      return `M${x1} ${a.y}C${x1} ${a.y - 50} ${x2} ${a.y - 50} ${x2} ${a.y}`;
+    }
+    const down = a.y < b.y, x1 = a.x + w / 2, y1 = a.y + (down ? h : 0), x2 = b.x + w / 2, y2 = b.y + (down ? 0 : h), my = (y1 + y2) / 2;
+    return `M${x1} ${y1}C${x1} ${my} ${x2} ${my} ${x2} ${y2}`;
+  }
+  function renderGraph() {
+    if ($('view-graph').hidden) return;
+    const svg = $('graph'); svg.textContent = '';
+    const agents = [...S.agents.values()];
+    $('graph-empty').hidden = agents.length > 0;
+    $('graph-count').textContent = agents.length ? agents.length + ' ' + plural(agents.length, 'агент', 'агента', 'агентов') : '';
+    const links = S.links.slice();
+    for (const a of agents) if (a.parentId && !links.some((l) => l.kind === 'spawn' && l.to === a.id)) links.push({ from: a.parentId, to: a.id, kind: 'spawn' });
+    const { pos, width, height } = layout(agents, links);
+    graph.w = width; graph.h = height;
+    const root = svgEl('g', { id: 'graph-root' });
+    const defs = svgEl('defs', {});
+    for (const [k, c] of [['spawn', '#55607d'], ['result', '#4ade80'], ['failover', '#fb923c'], ['live', '#60a5fa']]) {
+      const mk = svgEl('marker', { id: 'ar-' + k, viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto' });
+      mk.append(svgEl('path', { d: 'M0 0L10 5L0 10z', fill: c })); defs.append(mk);
+    }
+    root.append(defs);
+    for (const l of links) {
+      const a = pos.get(l.from), b = pos.get(l.to); if (!a || !b) continue;
+      const live = l.kind === 'spawn' && S.agents.get(l.to)?.status === 'running';
+      const kind = live ? 'live' : (['result', 'failover'].includes(l.kind) ? l.kind : 'spawn');
+      const p = svgEl('path', { d: edgePath(a, b), class: 'edge ' + kind, 'marker-end': `url(#ar-${kind})` });
+      p.append(svgEl('title', {}, `${l.from} → ${l.to} (${l.kind})`));
+      root.append(p);
+    }
+    for (const a of agents) {
+      const p = pos.get(a.id); if (!p) continue;
+      const st = a.status || 'idle', task = oneLine(a.task || '');
+      const g = svgEl('g', { class: `gnode st-${st}` + (S.filter === a.id ? ' sel' : ''), tabindex: 0, role: 'button', 'aria-label': `${a.id}, ${STATUS_LABEL[st] || st}. ${task}`, transform: `translate(${p.x},${p.y})` });
+      g.append(svgEl('rect', { class: 'halo', width: NODE.w, height: NODE.h, rx: 12 }));
+      g.append(svgEl('rect', { class: 'card', width: NODE.w, height: NODE.h, rx: 12 }));
+      g.append(svgEl('circle', { class: 'led', cx: 16, cy: 19, r: 4.5 }));
+      g.append(svgEl('text', { class: 'title', x: 30, y: 23 }, trunc(a.id + (a.label && a.label !== a.id ? ' · ' + a.label : ''), 20)));
+      g.append(svgEl('text', { class: 'state', x: NODE.w - 12, y: 23, 'text-anchor': 'end' }, STATUS_LABEL[st] || st));
+      const cut = task.length > 32 ? Math.max(task.lastIndexOf(' ', 32), 20) : task.length;
+      g.append(svgEl('text', { class: 'sub', x: 14, y: 43 }, task.slice(0, cut)));
+      g.append(svgEl('text', { class: 'sub', x: 14, y: 58 }, trunc(task.slice(cut).trim(), 34)));
+      g.append(svgEl('title', {}, `${a.id} [${STATUS_LABEL[st] || st}]\n${a.task || ''}\nКлик — показать чат этого агента`));
+      const go = () => { if (S.filter === a.id) setFilter(''); else { setFilter(a.id); show('chat'); } };
+      g.addEventListener('click', go);
+      g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+      root.append(g);
+    }
+    svg.append(root);
+    if (!graph.fitted && agents.length) fitGraph();
+    applyView();
+  }
+  function applyView() {
+    const r = document.getElementById('graph-root');
+    if (r) r.setAttribute('transform', `translate(${graph.x} ${graph.y}) scale(${graph.k})`);
+  }
+  function fitGraph() {
+    const r = $('graph').getBoundingClientRect();
+    if (!r.width || !graph.w) return;
+    graph.k = Math.max(0.35, Math.min(1, (r.width - 24) / graph.w, (r.height - 24) / graph.h));
+    graph.x = (r.width - graph.w * graph.k) / 2;
+    graph.y = 16;
+    graph.fitted = true; applyView();
+  }
+  function zoomAt(f, cx, cy) {
+    const k = Math.max(0.25, Math.min(2.5, graph.k * f)), r = k / graph.k;
+    graph.x = cx - (cx - graph.x) * r; graph.y = cy - (cy - graph.y) * r; graph.k = k;
+    graph.fitted = true; applyView();
+  }
+  function initGraphInput() {
+    const svg = $('graph');
+    let drag = null;
+    svg.addEventListener('pointerdown', (e) => { if (e.button === 0) drag = { x: e.clientX, y: e.clientY, gx: graph.x, gy: graph.y, moved: false, id: e.pointerId }; });
+    svg.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      if (!drag.moved && Math.hypot(dx, dy) < 5) return;
+      if (!drag.moved) { drag.moved = true; svg.setPointerCapture(drag.id); svg.classList.add('panning'); }
+      graph.x = drag.gx + dx; graph.y = drag.gy + dy; graph.fitted = true; applyView();
+    });
+    const end = () => { drag = null; svg.classList.remove('panning'); };
+    svg.addEventListener('pointerup', end); svg.addEventListener('pointercancel', end);
+    svg.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const r = svg.getBoundingClientRect();
+      zoomAt(e.deltaY < 0 ? 1.12 : 1 / 1.12, e.clientX - r.left, e.clientY - r.top);
+    }, { passive: false });
+    const center = (f) => { const r = svg.getBoundingClientRect(); zoomAt(f, r.width / 2, r.height / 2); };
+    $('btn-zoom-in').addEventListener('click', () => center(1.25));
+    $('btn-zoom-out').addEventListener('click', () => center(1 / 1.25));
+    $('btn-fit').addEventListener('click', fitGraph);
+    new ResizeObserver(() => { if (!graph.fitted && !$('view-graph').hidden) fitGraph(); }).observe($('graph-wrap'));
+  }
+  function renderLegend() {
+    const lg = $('legend');
+    for (const k of ['running', 'waiting', 'done', 'error', 'failover', 'stopped']) lg.append(el('span', null, el('i', { class: 'dot st st-' + k }), STATUS_LABEL[k]));
+    lg.append(el('i', { class: 'sep' }));
+    for (const [k, t] of [['spawn', 'запуск'], ['result', 'результат'], ['failover', 'перенос при сбое']]) {
+      const s = svgEl('svg', { viewBox: '0 0 26 8', 'aria-hidden': 'true' }); s.append(svgEl('line', { x1: 0, y1: 4, x2: 26, y2: 4, class: 'edge ' + k }));
+      lg.append(el('span', null, s, t));
+    }
+  }
+
+  // ===== settings =====
+  const GROUPS = [
+    { title: 'Браузер', hint: 'Окно DeepSeek, прокси и ожидание ответа.', keys: ['HEADLESS', 'PROXY', 'RESPONSE_TIMEOUT', 'STABLE_DELAY', 'SEND_DELAY', 'BUSY_MAX_RETRIES', 'BUSY_RETRY_DELAY'] },
+    { title: 'Агент', hint: 'Рабочая папка, лимиты шагов и контекста, свои инструкции.', keys: ['WORKING_DIR', 'MAX_ITERATIONS', 'CONTEXT_LIMIT', 'CONTEXT_ROLLOVER', 'MAX_OUTPUT_LENGTH', 'EXTRA_INSTRUCTIONS'] },
+    { title: 'Субагенты и отказоустойчивость', hint: 'Субагенты работают во вкладках того же аккаунта. При лимите или сбое задача переносится в новый чат вместе с кратким итогом сделанного.', keys: ['SUBAGENTS_ENABLED', 'MAX_SUBAGENTS', 'SUBAGENT_RATE', 'SUBAGENT_RETRIES', 'SUBAGENT_RETRY_DELAY'] },
+    { title: 'MCP', hint: 'Внешние MCP-серверы с дополнительными инструментами.', keys: ['mcpServers', 'MCP_START_TIMEOUT', 'MCP_CALL_TIMEOUT'] },
+  ];
+  const RELAUNCH = new Set(['HEADLESS', 'PROXY']);
+  const form = { fields: [], dirty: false };
+
+  const normalize = (type, v) => (type === 'boolean' ? !!v : type === 'number' || type === 'json' ? (v === undefined ? null : v) : v == null ? '' : String(v));
+
+  function buildField(s, v) {
+    const id = 'set-' + s.key;
+    const f = { key: s.key, type: s.type, orig: normalize(s.type, v), err: '', value: null };
+    let input;
+    if (s.type === 'boolean') { input = el('input', { type: 'checkbox', id }); input.checked = f.orig; }
+    else if (s.type === 'number') input = el('input', { type: 'number', id, step: 'any', value: f.orig == null ? '' : f.orig });
+    else if (s.type === 'json') { input = el('textarea', { id, rows: 5, spellcheck: 'false', class: 'mono' }); input.value = f.orig == null ? '' : JSON.stringify(f.orig, null, 2); }
+    else if (s.key === 'EXTRA_INSTRUCTIONS') { input = el('textarea', { id, rows: 4 }); input.value = f.orig; }
+    else input = el('input', { type: 'text', id, value: f.orig, autocomplete: 'off', spellcheck: 'false' });
+    f.input = input;
+    f.errNode = el('div', { class: 'e', role: 'alert' });
+    const desc = [(s.description || '').trim().replace(/([^.!?])$/, '$1.'), RELAUNCH.has(s.key) ? 'Применение перезапускает браузер (только когда агент свободен).' : ''].filter((x) => x && x !== '.').join(' ');
+    const head = el('div', { class: 'field-head' }, el('label', { class: 'title', for: id, text: s.label || s.key }), el('span', { class: 'key', text: s.key }));
+    const descNode = desc.trim() ? el('div', { class: 'desc', text: desc.trim() }) : null;
+    f.node = s.type === 'boolean'
+      ? el('div', { class: 'field bool' }, head, descNode, el('label', { class: 'tog' }, input, el('span', { class: 'switch', 'aria-hidden': 'true' })))
+      : el('div', { class: 'field' }, head, descNode, input, f.errNode);
+    const update = () => { readField(f); markField(f); refreshBar(); };
+    input.addEventListener('input', update); input.addEventListener('change', update);
+    return f;
+  }
+  function markField(f) {
+    f.node.classList.toggle('invalid', !!f.err);
+    f.node.classList.toggle('dirty', !f.err && !same(f.value, f.orig));
+    f.errNode.textContent = f.err;
+  }
+  function readField(f) {
+    const i = f.input; f.err = '';
+    if (f.type === 'boolean') f.value = i.checked;
+    else if (f.type === 'number') {
+      if (i.value.trim() === '') { if (f.orig == null) f.value = null; else f.err = 'Нужно число'; }
+      else if (!Number.isFinite(Number(i.value))) f.err = 'Нужно число';
+      else f.value = Number(i.value);
+    } else if (f.type === 'json') {
+      try { f.value = i.value.trim() === '' ? null : JSON.parse(i.value); } catch (x) { f.err = 'Некорректный JSON: ' + x.message; }
+    } else f.value = i.value;
+    return f;
+  }
+  function renderSettings() {
+    const root = $('settings-form'); root.textContent = '';
+    form.fields = [];
+    const page = el('div', { class: 'page' }, el('h2', { text: 'Настройки' }), el('p', { class: 'lead', text: 'Сохраняются в активный профиль: ' + (S.status.profile || '—') + '.' }));
+    root.append(page);
+    if (!S.settings || !S.settings.schema) { page.append(el('p', { class: 'muted', text: 'Загрузка…' })); return; }
+    const { values, schema } = S.settings;
+    const byKey = new Map(schema.map((s) => [s.key, s]));
+    const placed = new Set(GROUPS.flatMap((g) => g.keys));
+    const groups = GROUPS.concat({ title: 'Дополнительно', hint: '', keys: schema.map((s) => s.key).filter((k) => !placed.has(k)) });
+    for (const g of groups) {
+      const specs = g.keys.map((k) => byKey.get(k)).filter(Boolean);
+      if (!specs.length) continue;
+      const card = el('section', { class: 'card' }, el('h3', { text: g.title }), g.hint ? el('p', { class: 'group-hint', text: g.hint }) : null);
+      for (const s of specs) { const f = buildField(s, values[s.key]); form.fields.push(f); card.append(f.node); }
+      page.append(card);
+    }
+    root.append(el('div', { class: 'savebar', id: 'savebar' }, el('div', null,
+      el('span', { class: 'state', id: 'save-state', role: 'status' }),
+      el('button', { type: 'button', id: 'btn-reset', class: 'ghost', text: 'Сбросить', onclick: renderSettings }),
+      el('button', { type: 'submit', id: 'btn-save', class: 'primary', text: 'Сохранить' }))));
+    form.fields.forEach(readField);
+    refreshBar();
+  }
+  function refreshBar() {
+    const changed = form.fields.filter((f) => !f.err && !same(f.value, f.orig)).length;
+    const bad = form.fields.filter((f) => f.err).length;
+    form.dirty = changed > 0 || bad > 0;
+    $('nav-settings-dot').hidden = !form.dirty;
+    const st = $('save-state'); if (!st) return;
+    $('savebar').classList.toggle('dirty', form.dirty);
+    st.classList.toggle('bad', bad > 0);
+    st.textContent = bad ? 'Исправьте ошибки в полях: ' + bad : changed ? 'Несохранённых изменений: ' + changed : 'Все изменения сохранены';
+    $('btn-save').disabled = !changed || bad > 0; $('btn-reset').disabled = !form.dirty;
+  }
+  async function saveSettings(e) {
+    e.preventDefault();
+    form.fields.forEach((f) => { readField(f); markField(f); });
+    const bad = form.fields.find((f) => f.err);
+    if (bad) { bad.input.focus(); refreshBar(); return; }
+    const values = {};
+    for (const f of form.fields) if (!same(f.value, f.orig)) values[f.key] = f.value;
+    if (!Object.keys(values).length) return;
+    $('btn-save').disabled = true;
+    if (await act('PUT', '/api/settings', { values }, 'Настройки сохранены')) {
+      const fresh = await act('GET', '/api/settings');
+      if (fresh) S.settings = fresh;
+      renderSettings();
+    } else refreshBar();
+  }
+
+  // ===== profiles =====
+  const maskProxy = (v) => { try { return new URL(v).host; } catch { return String(v).replace(/\/\/[^@/]*@/, '//'); } };
+  async function reloadProfiles() {
+    const p = await act('GET', '/api/profiles');
+    if (p) { S.profiles = p; renderProfiles(); }
+  }
+  function profileCard(p, active) {
+    const settings = p.settings || {};
+    const ta = el('textarea', { rows: 6, class: 'mono', spellcheck: 'false', 'aria-label': 'Настройки профиля ' + p.name }); ta.value = JSON.stringify(settings, null, 2);
+    const err = el('div', { class: 'e', role: 'alert' });
+    const tags = el('div', { class: 'tags' });
+    if (settings.PROXY) tags.append(el('span', { class: 'tag', title: 'Прокси профиля', text: 'прокси ' + maskProxy(settings.PROXY) }));
+    const n = Object.keys(settings).length;
+    tags.append(el('span', { class: 'tag', text: n ? n + ' ' + plural(n, 'переопределение', 'переопределения', 'переопределений') : 'настройки по умолчанию' }));
+    const url = '/api/profiles/' + encodeURIComponent(p.name);
+    const save = async () => {
+      err.textContent = '';
+      let s; try { s = JSON.parse(ta.value || '{}'); } catch (x) { err.textContent = 'Некорректный JSON: ' + x.message; return; }
+      if (await act('PUT', url, { settings: s }, 'Профиль сохранён')) reloadProfiles();
+    };
+    const activate = async () => { if (await act('POST', url + '/activate', undefined, 'Профиль активируется: войдите в открывшемся окне Chromium')) reloadProfiles(); };
+    const remove = async () => {
+      if (!(await confirmDialog('Удалить профиль «' + p.name + '»?', 'Профиль исчезнет из списка. Папка сессии останется на диске.', 'Удалить'))) return;
+      if (await act('DELETE', url, undefined, 'Профиль удалён')) reloadProfiles();
+    };
+    const locked = active || p.name === 'default';
+    return el('article', { class: 'card profile' + (active ? ' active' : '') },
+      el('h3', null, p.name, active ? el('span', { class: 'badge', text: 'активен' }) : null),
+      el('div', { class: 'path', text: p.sessionDir || '', title: 'Папка сессии браузера' }), tags,
+      el('details', null, el('summary', { text: 'Переопределения настроек (JSON)' }), el('div', null, ta, err, el('div', { class: 'row' }, el('button', { type: 'button', text: 'Сохранить настройки', onclick: save })))),
+      el('div', { class: 'row' },
+        el('button', { class: 'primary', type: 'button', text: 'Активировать', disabled: active, onclick: activate }),
+        el('button', { class: 'danger', type: 'button', text: 'Удалить', disabled: locked, title: active ? 'Активный профиль удалить нельзя' : p.name === 'default' ? 'Профиль default удалить нельзя' : null, onclick: remove })));
+  }
+  function renderProfiles() {
+    const list = $('profiles-list'); list.textContent = '';
+    const P = S.profiles;
+    if (!P) { list.append(el('p', { class: 'muted', text: 'Загрузка…' })); return; }
+    for (const p of P.profiles || []) list.append(profileCard(p, p.name === P.active));
+  }
+  async function createProfile(e) {
+    e.preventDefault();
+    const nameErr = $('pc-name-err'), setErr = $('pc-settings-err');
+    nameErr.textContent = ''; setErr.textContent = '';
+    const name = $('pc-name').value.trim(); let settings = {};
+    if (!/^[\w-]{1,40}$/.test(name)) { nameErr.textContent = 'Имя: латиница, цифры, _ и -, до 40 символов'; $('pc-name').focus(); return; }
+    const t = $('pc-settings').value.trim();
+    if (t) { try { settings = JSON.parse(t); } catch (x) { setErr.textContent = 'Некорректный JSON: ' + x.message; return; } }
+    if (await act('POST', '/api/profiles', { name, settings }, 'Профиль создан')) { $('pc-name').value = ''; $('pc-settings').value = ''; reloadProfiles(); }
+  }
+
+  // ===== dialogs =====
+  function confirmDialog(title, text, okLabel) {
+    const d = $('confirm-dialog');
+    $('confirm-title').textContent = title; $('confirm-text').textContent = text; $('confirm-ok').textContent = okLabel;
+    d.returnValue = '';
+    return new Promise((resolve) => {
+      d.addEventListener('close', () => resolve(d.returnValue === 'ok'), { once: true });
+      d.showModal();
+      $('confirm-cancel').focus();
+    });
+  }
+  function relTime(t) {
+    const d = new Date(t).getTime(); if (!Number.isFinite(d)) return '';
+    const s = Math.round((d - Date.now()) / 1000), rtf = new Intl.RelativeTimeFormat('ru', { numeric: 'auto' });
+    for (const [u, sec] of [['day', 86400], ['hour', 3600], ['minute', 60]]) if (Math.abs(s) >= sec) return rtf.format(Math.round(s / sec), u);
+    return 'только что';
+  }
+  async function openHistory() {
+    const ul = $('history-list'); ul.textContent = '';
+    const list = await act('GET', '/api/history');
+    if (!list) return;
+    const items = Array.isArray(list) ? list : list.history || [];
+    if (!items.length) ul.append(el('li', { class: 'none', text: 'История пока пуста' }));
+    items.forEach((h, i) => {
+      let host = ''; try { host = new URL(h.url).hostname; } catch { /* no url */ }
+      const meta = [host, h.chars ? Math.round(h.chars / 1000) + 'k симв.' : '', relTime(h.updated)].filter(Boolean).join(' · ');
+      ul.append(el('li', null,
+        el('div', { class: 'info' }, el('div', { class: 'ttl', text: h.title || 'Чат ' + (i + 1), title: h.title || '' }), el('div', { class: 'meta', text: meta })),
+        el('button', { type: 'button', text: 'Открыть', onclick: async () => {
+          if (await act('POST', '/api/resume', { index: i }, 'Чат восстановлен')) $('history-dialog').close();
+        } })));
+    });
+    $('history-dialog').showModal();
+  }
+
+  // ===== navigation / composer / wiring =====
+  function show(view) {
+    document.querySelectorAll('#nav > button').forEach((b) => { if (b.dataset.view === view) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+    document.querySelectorAll('.view').forEach((v) => { v.hidden = v.id !== 'view-' + view; });
+    if (view === 'graph') renderGraph();
+    if (view === 'settings' && !form.dirty) act('GET', '/api/settings').then((s) => { if (s && !form.dirty) { S.settings = s; renderSettings(); } });
+    if (view === 'profiles') reloadProfiles();
+    if (view === 'chat') { renderTodos(); $('input').focus(); }
+  }
+  function renderAll() {
+    renderStatus(); renderAgentChips(); renderMessages(); renderTodos(); renderGraph(); renderProfiles();
+    if (!form.dirty) renderSettings();
+  }
+
+  function autoGrow() {
+    const t = $('input');
+    t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 200) + 'px';
+    $('btn-send').disabled = !t.value.trim();
+  }
+  async function send() {
+    const t = $('input'), text = t.value.trim();
+    if (!text) return;
+    $('btn-send').disabled = true;
+    const r = await act('POST', '/api/task', { text });
+    if (!r) { autoGrow(); return; }
+    t.value = ''; autoGrow(); scrollEnd();
+    if (r.queued) toast('Агент занят: сообщение в очереди', 'ok');
+  }
+  function wire() {
+    $('composer').addEventListener('submit', (e) => { e.preventDefault(); send(); });
+    $('input').addEventListener('input', autoGrow);
+    $('input').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } // Ctrl/Cmd+Enter lands here too
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && S.status.busy && !document.querySelector('dialog[open]')) { e.preventDefault(); act('POST', '/api/stop'); }
+    });
+    $('btn-stop').addEventListener('click', () => act('POST', '/api/stop'));
+    $('btn-continue').addEventListener('click', () => act('POST', '/api/continue'));
+    $('btn-new').addEventListener('click', () => act('POST', '/api/new-chat'));
+    $('btn-history').addEventListener('click', openHistory);
+    $('history-close').addEventListener('click', () => $('history-dialog').close());
+    $('confirm-ok').addEventListener('click', () => $('confirm-dialog').close('ok'));
+    $('confirm-cancel').addEventListener('click', () => $('confirm-dialog').close('cancel'));
+    $('btn-login').addEventListener('click', () => act('POST', '/api/login-done'));
+    $('btn-graph-all').addEventListener('click', () => setFilter(''));
+    $('btn-todos').addEventListener('click', () => { S.todosOpen = $('todos').hidden; renderTodos(); });
+    $('jump').addEventListener('click', scrollEnd);
+    $('conn-retry').addEventListener('click', () => { conn.attempt = 0; connect(); });
+    box().addEventListener('scroll', () => {
+      const b = box(); chat.stick = b.scrollHeight - b.scrollTop - b.clientHeight < 60;
+      if (chat.stick) chat.unseen = 0;
+      updateJump();
+    }, { passive: true });
+    $('st-subagents').addEventListener('change', async (e) => {
+      const want = e.target.checked;
+      if (!(await act('PUT', '/api/settings', { values: { SUBAGENTS_ENABLED: want } }))) e.target.checked = !want;
+    });
+    $('settings-form').addEventListener('submit', saveSettings);
+    $('profile-create').addEventListener('submit', createProfile);
+    document.querySelectorAll('#nav > button').forEach((b) => b.addEventListener('click', () => show(b.dataset.view)));
+    initGraphInput();
+  }
+
+  wire(); renderLegend(); renderStatus(); renderAgentChips(); renderTodos(); renderMessages(); renderSettings(); autoGrow();
+  bootstrap.then(() => { TOKEN = sessionStorage.getItem('panelToken') || ''; connect(); });
+})();

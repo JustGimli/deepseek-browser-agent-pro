@@ -2,6 +2,7 @@
 'use strict';
 
 const fs     = require('fs');
+const os     = require('os');
 const path   = require('path');
 const config = require('../config');
 
@@ -21,10 +22,27 @@ function truncate(str, max = config.MAX_OUTPUT_LENGTH) {
   );
 }
 
-/** Resolve a path relative to the working directory */
+/**
+ * Resolve a tool path: relative → WORKING_DIR, "~" → home directory.
+ * Policy: paths are NOT confined to WORKING_DIR and symlinks are followed. run_command is unrestricted
+ * anyway, so a sandbox on the file tools alone would only be false security; the prompt tells the model
+ * to stay inside the project unless the task says otherwise.
+ */
 function resolve(filePath) {
-  if (path.isAbsolute(filePath)) return filePath;
+  if (typeof filePath !== 'string' || !filePath.trim()) throw new Error('A non-empty path is required');
+  if (/^~([\\/]|$)/.test(filePath)) filePath = path.join(os.homedir(), filePath.slice(1));
   return path.resolve(config.WORKING_DIR, filePath);
+}
+
+/** Reject when `signal` fires, so a tool stuck in a slow third-party call can be stopped (the call itself is left to finish) */
+function abortable(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(new Error('Stopped by user'));
+  return new Promise((done, fail) => {
+    const onAbort = () => fail(new Error('Stopped by user'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(done, fail).finally(() => signal.removeEventListener('abort', onAbort));
+  });
 }
 
 function formatBytes(bytes) {
@@ -71,4 +89,4 @@ function globToRegExp(glob) {
   return new RegExp(`^${body}$`, 'i');
 }
 
-module.exports = { truncate, resolve, formatBytes, rel, walk, globToRegExp };
+module.exports = { truncate, resolve, abortable, formatBytes, rel, walk, globToRegExp };

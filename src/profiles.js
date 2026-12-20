@@ -1,0 +1,191 @@
+// src/profiles.js — named profiles: each has its own browser session (login) and settings overrides.
+// Effective config = defaults <- global config.json <- project config <- active profile settings.
+// Exactly one profile is active at a time.
+'use strict';
+
+const fs     = require('fs');
+const os     = require('os');
+const path   = require('path');
+const config = require('./config');
+
+const SCHEMA = [
+  ['HEADLESS',            'boolean', 'Headless browser',       'Run Chromium without a window (needs a prior login). Relaunches the browser.'],
+  ['MAX_ITERATIONS',      'number',  'Max steps per task',     'Tool-call steps before the agent stops and waits for "continue".'],
+  ['RESPONSE_TIMEOUT',    'number',  'Response timeout (ms)',  'How long to wait for one DeepSeek reply.'],
+  ['STABLE_DELAY',        'number',  'Stable delay (ms)',      'Reply text must stay unchanged this long before it counts as finished.'],
+  ['SEND_DELAY',          'number',  'Send delay (ms)',        'Pause between typing a message and sending it.'],
+  ['BUSY_MAX_RETRIES',    'number',  'Busy retries',           'Clicks on "Continue" when DeepSeek reports the server is busy.'],
+  ['BUSY_RETRY_DELAY',    'number',  'Busy retry delay (ms)',  'Pause between busy retries.'],
+  ['CONTEXT_LIMIT',       'number',  'Context limit (tokens)', 'Estimated context window of the chat.'],
+  ['CONTEXT_ROLLOVER',    'number',  'Context rollover',       'Fraction (0-1] of the limit at which the chat is summarized and moved to a new one.'],
+  ['WORKING_DIR',         'string',  'Working directory',      'Directory the file, shell and git tools operate in.'],
+  ['SUBAGENTS_ENABLED',   'boolean', 'Subagents enabled',      'Let the agent spawn parallel subagents (tabs of this one account).'],
+  ['MAX_SUBAGENTS',       'number',  'Max subagents',          'Most subagents running at once.'],
+  ['SUBAGENT_RATE',       'json',    'Send rate',              '{"perSec": 2, "perMin": 120} — shared by all tabs of the account.'],
+  ['SUBAGENT_RETRIES',    'number',  'Failover retries',       'How many times a failed subagent (or the main agent after a rate limit) is restarted in a fresh chat.'],
+  ['SUBAGENT_RETRY_DELAY','number',  'Failover delay (ms)',    'Wait before the first failover attempt; doubles each attempt.'],
+  ['MAX_OUTPUT_LENGTH',   'number',  'Max tool output',        'Characters of a tool result shown to the model.'],
+  ['WEB_TIMEOUT',         'number',  'Web tool timeout (ms)',  'Timeout of browser_* tools.'],
+  ['MCP_START_TIMEOUT',   'number',  'MCP start timeout (ms)', 'Time allowed for an MCP server to start.'],
+  ['MCP_CALL_TIMEOUT',    'number',  'MCP call timeout (ms)',  'Time allowed for one MCP tool call.'],
+  ['mcpServers',          'json',    'MCP servers',            '{"name": {"command": "npx", "args": [], "env": {}}} — applied on next start.'],
+  ['PROXY',               'string',  'Proxy',                  'http://user:pass@host:port (also socks5://). Empty = direct. Relaunches the browser.'],
+  ['EXTRA_INSTRUCTIONS',  'string',  'Extra instructions',     'Appended to the system prompt of every new chat.'],
+  ['DEBUG',               'boolean', 'Debug',                  'Verbose log lines.'],
+].map(([key, type, label, description]) => ({ key, type, label, description }));
+
+const KEYS = SCHEMA.map(s => s.key);
+
+// Defaults of every settings key as loaded from files, before any profile touched config.
+const base = JSON.parse(JSON.stringify(Object.fromEntries(KEYS.map(k => [k, config[k]]))));
+const baseSessionDir = config.SESSION_DIR;
+
+const MIN = { MAX_ITERATIONS: 1, MAX_SUBAGENTS: 1, RESPONSE_TIMEOUT: 1, CONTEXT_LIMIT: 1, MAX_OUTPUT_LENGTH: 1 };
+const NAME_RE = /^[\w-]{1,40}$/;
+const isObj = v => v && typeof v === 'object' && !Array.isArray(v);
+
+function parseJson(key, value) {
+  if (typeof value !== 'string') return value;
+  try { return JSON.parse(value); } catch { throw new Error(`${key}: invalid JSON`); }
+}
+
+/** Validate a partial { KEY: value } map against SCHEMA. Returns cleaned values or throws Error (message names the key). */
+function validate(values) {
+  if (!isObj(values)) throw new Error('values must be an object');
+  const out = {};
+  for (const [key, raw] of Object.entries(values)) {
+    const spec = SCHEMA.find(s => s.key === key);
+    if (!spec) throw new Error(`${key}: unknown setting`);
+    let v = spec.type === 'json' ? parseJson(key, raw) : raw;
+    if (spec.type === 'boolean' && typeof v !== 'boolean') throw new Error(`${key}: must be true or false`);
+    if (spec.type === 'number') {
+      if (typeof v !== 'number' || !Number.isFinite(v) || v < (MIN[key] ?? 0)) throw new Error(`${key}: must be a number >= ${MIN[key] ?? 0}`);
+      if (key === 'CONTEXT_ROLLOVER' && v > 1) throw new Error(`${key}: must be in (0, 1]`);
+      if (key === 'CONTEXT_ROLLOVER' && v === 0) throw new Error(`${key}: must be in (0, 1]`);
+    }
+    if (spec.type === 'string') {
+      if (typeof v !== 'string') throw new Error(`${key}: must be a string`);
+      v = v.trim();
+      if (key === 'PROXY' && v) {
+        let u;
+        try { u = new URL(v); } catch { throw new Error('PROXY: not a valid URL'); }
+        if (!/^(https?|socks5):$/.test(u.protocol) || !u.hostname) throw new Error('PROXY: use http://, https:// or socks5:// with a host');
+      }
+      if (key === 'WORKING_DIR') {
+        v = path.resolve(v);
+        if (!fs.existsSync(v) || !fs.statSync(v).isDirectory()) throw new Error('WORKING_DIR: not a directory');
+      }
+    }
+    if (key === 'SUBAGENT_RATE') {
+      if (!isObj(v) || !['perSec', 'perMin'].every(k => Number.isSafeInteger(v[k]) && v[k] > 0)) {
+        throw new Error('SUBAGENT_RATE: need positive integers perSec and perMin');
+      }
+      v = { perSec: v.perSec, perMin: v.perMin };
+    }
+    if (key === 'mcpServers' && (!isObj(v) || !Object.values(v).every(isObj))) throw new Error('mcpServers: must be an object of server objects');
+    out[key] = v;
+  }
+  return out;
+}
+
+// ── Storage ──────────────────────────────────────────────────────────────────
+
+const file = () => path.join(os.homedir(), '.deepseek-agent', 'profiles.json');
+const sessionDirFor = name => path.join(os.homedir(), '.deepseek-agent', 'profiles', name, 'session');
+
+function load() {
+  try {
+    const data = JSON.parse(fs.readFileSync(file(), 'utf8'));
+    if (isObj(data) && isObj(data.profiles) && data.profiles[data.active]) return data;
+  } catch (err) {
+    // Unreadable (not just missing): keep it for manual recovery instead of overwriting it with defaults.
+    if (err.code !== 'ENOENT') try { fs.renameSync(file(), file() + '.bad'); } catch {}
+  }
+  const data = { active: 'default', profiles: { default: { sessionDir: baseSessionDir, settings: {} } } };
+  save(data);
+  return data;
+}
+
+function save(data) {
+  fs.mkdirSync(path.dirname(file()), { recursive: true });
+  const tmp = file() + '.tmp'; // write + rename: never a half-written file; 0600: may hold proxy credentials
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, file());
+}
+
+function view(data) {
+  return {
+    active: data.active,
+    profiles: Object.entries(data.profiles).map(([name, p]) => ({ name, sessionDir: p.sessionDir, settings: p.settings })),
+  };
+}
+
+const list = () => view(load());
+const activeName = () => load().active;
+
+function create(name, settings = {}) {
+  if (typeof name !== 'string' || !NAME_RE.test(name)) throw new Error('name must match ^[\\w-]{1,40}$');
+  const data = load();
+  if (data.profiles[name]) throw new Error(`profile "${name}" already exists`);
+  data.profiles[name] = { sessionDir: sessionDirFor(name), settings: validate(settings) };
+  save(data);
+  return view(data);
+}
+
+function update(name, settings) {
+  const data = load();
+  if (!data.profiles[name]) throw new Error(`no such profile: ${name}`);
+  data.profiles[name].settings = validate(settings);
+  save(data);
+  if (name === data.active) apply(name); // keep the live config in step with the stored overrides
+  return view(data);
+}
+
+function remove(name) {
+  const data = load();
+  if (!data.profiles[name]) throw new Error(`no such profile: ${name}`);
+  if (name === 'default') throw new Error('the default profile cannot be deleted');
+  if (name === data.active) throw new Error('the active profile cannot be deleted');
+  delete data.profiles[name]; // the session folder stays on disk
+  save(data);
+  return view(data);
+}
+
+/** Layer a profile's settings over the base config (resets keys it does not override). Does not touch the stored active name. */
+function apply(name) {
+  const p = load().profiles[name];
+  if (!p) throw new Error(`no such profile: ${name}`);
+  for (const key of KEYS) {
+    const v = key in p.settings ? p.settings[key] : base[key];
+    config[key] = JSON.parse(JSON.stringify(v));
+  }
+  config.SESSION_DIR = p.sessionDir;
+  fs.mkdirSync(config.SESSION_DIR, { recursive: true });
+}
+
+/** Mark a profile active and apply it */
+function activate(name) {
+  const data = load();
+  if (!data.profiles[name]) throw new Error(`no such profile: ${name}`);
+  apply(name);
+  data.active = name;
+  save(data);
+  return view(data);
+}
+
+const values = () => Object.fromEntries(KEYS.map(k => [k, config[k]]));
+
+/** Apply validated values to the live config and store the ones that differ from the base into the active profile */
+function saveActive(vals) {
+  const clean = validate(vals);
+  Object.assign(config, clean);
+  const data = load();
+  const settings = data.profiles[data.active].settings;
+  for (const [k, v] of Object.entries(clean)) {
+    if (JSON.stringify(v) === JSON.stringify(base[k])) delete settings[k]; else settings[k] = v;
+  }
+  save(data);
+  return values();
+}
+
+module.exports = { SCHEMA, KEYS, validate, list, activeName, create, update, remove, apply, activate, values, saveActive };

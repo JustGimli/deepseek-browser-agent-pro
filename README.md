@@ -11,13 +11,13 @@
 
 It drives a real browser to talk to [DeepSeek](https://chat.deepseek.com), giving you a Claude Code / Cursor-style coding agent powered by DeepSeek's models at zero cost. The agent edits files, runs commands, browses the web in its own browser tab and can use any [MCP](https://modelcontextprotocol.io) server.
 
-[Installation](#-installation) · [Quick Start](#-quick-start) · [Usage](#-usage) · [Interactive commands](#-interactive-commands) · [Configuration](#-configuration) · [Tools](#-available-tools) · [Subagents](#-subagents) · [MCP servers](#-mcp-servers) · [Contributing](#-contributing)
+[Installation](#-installation) · [Quick Start](#-quick-start) · [Usage](#-usage) · [Web panel](#-web-panel) · [Profiles](#-profiles) · [Fault tolerance](#-fault-tolerance) · [Configuration](#-configuration) · [Tools](#-available-tools) · [Subagents](#-subagents) · [MCP servers](#-mcp-servers) · [Contributing](#-contributing)
 
 ---
 
-> ⚠️ **Early release.** The agent drives the DeepSeek web UI, which can change without notice. If it breaks, run `deepseek-agent --calibrate` and open an issue.
+> ⚠️ **Early release.** The agent drives the DeepSeek web UI, which can change without notice. If it breaks, run `npm run calibrate` and open an issue.
 >
-> Based on [Omar-Azam/deepseek-browser-agent](https://github.com/Omar-Azam/deepseek-browser-agent) (MIT) — adds an interactive input box, chat history/resume, automatic context rollover, auto-retry on "server busy", browser tools, MCP servers and more. See the [changelog](./CHANGELOG.md).
+> Based on [Omar-Azam/deepseek-browser-agent](https://github.com/Omar-Azam/deepseek-browser-agent) (MIT) — adds a local web panel (chat, agent graph, settings, profiles), chat history/resume, automatic context rollover, auto-retry on "server busy", browser tools, MCP servers and more. See the [changelog](./CHANGELOG.md).
 
 </div>
 
@@ -27,10 +27,10 @@ It drives a real browser to talk to [DeepSeek](https://chat.deepseek.com), givin
 
 Most AI coding agents talk to a paid API. This one doesn't.
 
-Instead, it uses **Playwright** to control a real Chromium browser, navigates to `chat.deepseek.com`, sends your task, waits for the response, and parses it to extract tool calls — all automatically. Your local files, terminal, a browser tab and any MCP servers you configure are wired up as tools the AI can use, so it can read code, write files, run commands, browse JS-heavy sites and build complete projects step by step.
+Instead, it uses **Playwright** to control a real Chromium browser, navigates to `chat.deepseek.com`, sends your task, waits for the response, and parses it to extract tool calls — all automatically. Your local files, shell, a browser tab and any MCP servers you configure are wired up as tools the AI can use, so it can read code, write files, run commands, browse JS-heavy sites and build complete projects step by step.
 
 ```
-Your Terminal
+Web panel (127.0.0.1)
      │
      ▼
  Agent Core          ← orchestrates the loop
@@ -55,95 +55,79 @@ npm install -g deepseek-browser-agent-pro
 > Chromium downloads automatically after install (~150 MB, one time only).
 > If it was skipped (CI, offline): `npx playwright install chromium`.
 
-**Requirements:** Node.js ≥ 18, a free [DeepSeek](https://chat.deepseek.com) account.
+**Requirements:** Node.js ≥ 18, a free [DeepSeek](https://chat.deepseek.com) account. Works on Linux, Windows and macOS (the panel opens with `xdg-open`, `start` or `open`).
 
 ---
 
 ## 🚀 Quick Start
 
-**1. First run — log in to DeepSeek:**
-```bash
-deepseek-agent --interactive
-```
-A browser window opens. Log in to your DeepSeek account, then come back to the terminal and press **Enter**. Your session is saved — you only do this once.
-
-**2. Give it a task:**
-```bash
-deepseek-agent "build a REST API in Express with user authentication"
-```
-
-**3. Use the short alias `dsa` from any project folder:**
+**1. Start the agent in your project folder:**
 ```bash
 cd ~/my-project
-dsa "add input validation to all my API routes"
+dsa
 ```
+This starts the web panel on `127.0.0.1` and opens it in your default browser. The terminal only prints the panel URL — everything else happens in the panel.
+
+**2. Log in (first run, once per profile):** a Chromium window opens on chat.deepseek.com. Log in to your DeepSeek account there, then click **"Я залогинился / I'm logged in"** in the panel. The session is saved.
+
+**3. Give it a task** in the panel's Chat tab.
 
 ---
 
 ## 💻 Usage
 
 ```
-deepseek-agent [OPTIONS] [TASK]
+dsa [--dir <path>] [--port <n>]      (same as deepseek-agent)
 
-  -t, --task <task>    Task to run (or just type it as the last argument)
-  -i, --interactive    Keep browser open, run multiple tasks in a session
-  -d, --dir <path>     Set working directory (default: current directory)
-  --debug              Print raw AI responses to the terminal
-  --headless           Run browser invisibly (requires prior login)
-  -s, --subagents      Let DeepSeek spawn parallel subagents when it decides it needs to
-  --save-log           Save full session log to ~/.deepseek-agent/logs/
-  --calibrate          Print DOM info to help fix selectors (run if the agent breaks)
-  -v, --version        Print version
-  -h, --help           Show help
-
-Aliases:
-  dsa                  Short form of deepseek-agent
+  -d, --dir <path>     Project directory (default: current directory)
+  --port <n>           Panel port (default: PANEL_PORT, 7788; the next 10 are tried if busy)
 ```
 
-### Examples
+That is all the command line there is: tasks, debug, headless mode and subagents are controlled from the panel. DOM calibration remains `npm run calibrate`.
 
 ```bash
-# Single task — runs and exits
-deepseek-agent "create a Python script that scrapes Hacker News"
-
-# Interactive mode — keeps browser open between tasks
-deepseek-agent --interactive
-
-# Run on a specific project
-dsa --dir ~/projects/my-app "refactor all callbacks to async/await"
-
-# Debug mode (shows what DeepSeek is actually outputting)
-dsa --debug "build a calculator"
-
-# Headless mode (faster — browser runs in background)
-dsa --headless "write unit tests for utils.js"
-
-# Browse a JS-heavy docs site in the agent's own tab
-dsa "open https://localapi-doc-en.adspower.com/ and list the parameters of Open Browser V2"
-
+dsa                                  # current directory
+dsa --dir ~/projects/my-app --port 8080
 ```
 
 ---
 
-## ⌨️ Interactive commands
+## 🖥️ Web panel
 
-In `--interactive` mode the input box stays at the bottom of the terminal. Type `/` to open the command menu (↑↓ select, Tab fills, Enter runs). **Alt+Enter** or a trailing `\` adds a new line. While the agent works, **Esc** stops it, and anything you type is delivered with the next step.
+Everything the terminal UI used to do lives in the panel (vanilla JS, no CDN, no build step). Tabs:
 
-| Command | What it does |
-|---|---|
-| `/new_chat` | Start a fresh DeepSeek chat |
-| `/stop` | Stop the running task (or press Esc) |
-| `/continue` | Keep going after the step limit |
-| `/history` | List saved chats |
-| `/resume <n>` | Reopen chat number *n* from `/history` |
-| `/context` | Show estimated context usage |
-| `/headless on` / `/headless off` | Restart the browser invisibly / with a window |
-| `/subagents on` / `/subagents off` | Let DeepSeek spawn parallel subagents on its own, or not (off by default) |
-| `/subagents-max <n>` | Cap how many subagents can run at once (`MAX_SUBAGENTS`) |
-| `/help` | Show the list |
-| `/exit` | Quit |
+- **Chat** — pick All / `main` / `sub-n`, watch thoughts, tool calls (collapsible, with results) and final answers. Send a task with Enter (Shift+Enter = new line); text sent while the agent works is delivered with its next step. Buttons: **Stop**, **Continue** (after the step limit), **New chat**, **History** (reopen a saved chat — resume).
+- **Graph** — agents as nodes (main and subagents), edges for spawn / result / failover, node color by status; click a node to filter the chat to it.
+- **Settings** — a form for the settings below (HEADLESS, MAX_ITERATIONS, WORKING_DIR, subagents, PROXY, EXTRA_INSTRUCTIONS, mcpServers, ...). Saved into the active profile. Changing HEADLESS or PROXY relaunches the browser and is refused while the agent is busy.
+- **Profiles** — create, edit, activate and delete profiles, see [Profiles](#-profiles).
+- **ask_user** — when the agent calls `ask_user`, a card with the question (and option buttons or a free-text field) appears inline in the chat.
+- **Todo** — the todo list the agent maintains with `todo_write` is shown beside the chat, per agent.
 
-When the chat reaches 90% of the context limit, the agent asks DeepSeek for a summary and continues in a new chat automatically.
+The status bar shows the profile, step, context usage, headless and subagent state and the working directory. When the chat reaches 90% of the context limit (`CONTEXT_ROLLOVER`), the agent summarizes it and continues in a new chat automatically.
+
+**Desktop window / AppImage.** By default the panel opens in its own Chromium app window (the one Playwright manages); closing the window quits the agent. Use `--browser` to open the system browser instead (the agent keeps running). On the very first launch, before Chromium is downloaded, the system browser is used. Build a Linux AppImage with `npm run build:appimage` (needs `curl`, `npm`, `tar`, `xz`; downloads Node and appimagetool into `build/cache/`); the result is `dist/DeepSeek_Agent-<version>-x86_64.AppImage`. Chromium is not bundled and is installed into `~/.cache/ms-playwright` on first launch.
+
+**Security.** The server listens on `127.0.0.1` only. Each start generates a random token; every API call must carry it. The token never appears on the command line or in the printed URL: the panel is opened with `#code=<one-time code>`, which the page swaps for the token via `POST /api/bootstrap` (single use, valid 120 s; a fresh code is generated each time the window is reopened) and then removes from the address bar. Requests with an unexpected `Host` header are rejected (DNS-rebinding protection). Do not forward the port or share the URL.
+
+---
+
+## 👤 Profiles
+
+A profile is its own browser session (a separate DeepSeek login) plus its own settings overrides. Profiles live in `~/.deepseek-agent/profiles.json`; a `default` profile is created on first run, other sessions are stored in `~/.deepseek-agent/profiles/<name>/session`.
+
+Effective settings = built-in defaults, then global `config.json`, then project config, then the **active profile's** settings. Exactly one profile is active at a time and you switch it manually in the Profiles tab (only while the agent is idle): the browser is closed, relaunched with that profile's session and a new chat starts. Log in once per profile. Deleting a profile keeps its session folder on disk; the active and `default` profiles cannot be deleted.
+
+`PROXY` (for example `http://user:pass@host:port` or `socks5://host:port`) is a global browser setting (it can also be set in a profile's settings overrides like any other setting). It applies only to the DeepSeek browser; `read_url`, `http_request` and `run_command` connect directly and ignore it.
+
+---
+
+## 🛡️ Fault tolerance
+
+- **Rate-limit detection** — banners such as "too many requests", "rate limit", "reached the daily/usage limit", "try again later" are detected while waiting for a reply and raise a rate-limit error instead of a vague timeout.
+- **Failover on the same account** — when a subagent fails (rate limit, busy retries exhausted, timeout, page crash — not a user stop), it waits `SUBAGENT_RETRY_DELAY` (doubled each attempt), then restarts in a fresh tab and chat with a local summary of what the failed attempt already did (original task, tool calls with truncated results, last assistant text) plus the full system prompt, and continues from there. Up to `SUBAGENT_RETRIES` attempts. The graph shows the failover link.
+- **Main agent** — on a rate limit it waits with the same backoff and continues in a new chat with a local progress summary and the system prompt, up to `SUBAGENT_RETRIES` times.
+
+Failover stays on the **same account**; it does not switch accounts or work around DeepSeek's limits.
 
 ---
 
@@ -174,14 +158,14 @@ Drop `deepseek-agent.config.json` in your project root:
 ```
 
 `--dir <path>` selects that project's configuration before the agent starts. Without
-`--dir`, the configuration is read from the current directory. CLI flags override
-project settings, which override global settings and then built-in defaults.
+`--dir`, the configuration is read from the current directory. The active profile's
+settings override project settings, which override global settings and then built-in defaults.
 Relative session paths are resolved from the selected project directory.
 
 `SUBAGENT_RATE` merges `perSec` and `perMin` separately across defaults, global and
 project settings. For example, `"SUBAGENT_RATE": { "perSec": 1 }` keeps the default
 120-per-minute cap unless the global config sets another value. Both limits must
-be positive integers. Waiting for a send slot can be cancelled with Esc / `/stop`.
+be positive integers. Waiting for a send slot can be cancelled with Stop in the panel.
 
 ### All settings
 
@@ -198,16 +182,21 @@ be positive integers. Waiting for a send slot can be cancelled with Esc / `/stop
 | `CONTEXT_LIMIT` | `128000` | Model context size (tokens, estimated) |
 | `CONTEXT_ROLLOVER` | `0.9` | Fraction of the limit at which the chat is summarized and restarted |
 | `WORKING_DIR` | current dir | Project the tools operate on (same as `--dir`) |
+| `PANEL_PORT` | `7788` | Port of the web panel (`--port` overrides) |
+| `PROXY` | `""` | DeepSeek browser proxy (not used by `read_url` / `http_request` / `run_command`), `http://user:pass@host:port` or `socks5://…`; empty = direct |
+| `EXTRA_INSTRUCTIONS` | `""` | Text appended to the system prompt of every new chat |
 | `MAX_OUTPUT_LENGTH` | `8000` | Truncate long command outputs sent to AI |
-| `DEBUG` | `false` | Print raw AI responses to terminal |
+| `DEBUG` | `false` | Verbose log lines in the panel |
 | `SESSION_DIR` | `~/.deepseek-agent/session` | Where browser cookies are saved |
 | `WEB_TIMEOUT` | `30000` | Default timeout (ms) for `browser_*` actions |
 | `mcpServers` | `{}` | MCP servers to start, see [MCP servers](#-mcp-servers) |
 | `MCP_START_TIMEOUT` | `60000` | Max ms for an MCP server to start and list its tools |
 | `MCP_CALL_TIMEOUT` | `120000` | Max ms for one MCP tool call |
-| `SUBAGENTS_ENABLED` | `false` | Whether DeepSeek may call `spawn_subagents` (same as `/subagents on\|off`) |
-| `MAX_SUBAGENTS` | `4` | Max subagents at once (same as `/subagents-max`) |
+| `SUBAGENTS_ENABLED` | `false` | Whether DeepSeek may call `spawn_subagents` (toggle in the panel) |
+| `MAX_SUBAGENTS` | `4` | Max subagents at once |
 | `SUBAGENT_RATE` | `{ perSec: 2, perMin: 120 }` | Shared send-rate budget across every tab of the one account |
+| `SUBAGENT_RETRIES` | `2` | Failover attempts per subagent (and for the main agent) after a limit / timeout |
+| `SUBAGENT_RETRY_DELAY` | `30000` | Ms before the first failover attempt; doubles each attempt |
 
 ---
 
@@ -221,15 +210,22 @@ The agent can use these tools autonomously to complete your task:
 | `write_file` | Create, overwrite or `append` to a file (auto-creates directories) |
 | `write_files` | Write multiple files at once (batch scaffold) |
 | `replace_in_file` | Edit a file: `find` must match exactly once (or `all_occurrences`), regex optional |
+| `multi_edit` | Several `old_text` → `new_text` edits to one file, atomic (all must match exactly once, one write) |
+| `move_file` / `copy_file` | Move or copy a file or directory (`overwrite?`) |
+| `make_directory` | Create a directory (with parents) |
 | `delete_file` | Permanently delete a file |
 | `list_directory` | List directory contents, optionally recursive |
-| `run_command` | Run a shell command (stdout+stderr); `background: true` for servers / watchers; Esc kills it |
+| `run_command` | Run a shell command (stdout+stderr); `background: true` for servers / watchers; Stop kills it |
 | `find_files` | Find files by name glob (e.g. `*.ts`, `src/*.js`) |
 | `search_in_files` | Search text inside files (like `grep -rn`, regex or plain text) |
 | `read_url` | Fast plain-HTTP fetch of a URL (no JavaScript) |
+| `http_request` | HTTP request with method, headers and body (JSON for objects); returns status, headers and truncated body |
+| `git_status` / `git_diff` / `git_log` | Read-only git inspection in the working directory (`git_diff`: `path?`, `staged?`; `git_log`: `limit?`, `path?`) |
+| `ask_user` | Ask the user a question (optional answer options) in the panel and wait for the answer |
+| `todo_write` | Maintain the task todo list shown in the panel |
 | `spawn_subagents` | Run 2+ independent subtasks in parallel, each in its own tab under this same account (off by default — see [Subagents](#-subagents)) |
 
-Moving, copying, `mkdir` and `stat` go through `run_command`. File search is pure Node — no `find` / `grep` needed.
+`stat` and anything else goes through `run_command`. File search is pure Node — no `find` / `grep` needed.
 
 ### 🌐 Browser tools
 
@@ -255,11 +251,11 @@ The agent gets its own tab in the same Chromium that talks to DeepSeek (cookies 
 
 DeepSeek can decide, on its own, to split a task into independent pieces and run them in parallel — each subagent gets its own browser tab, its own chat and its own full tool-calling system prompt, under the **same logged-in DeepSeek account** as the main chat. There's no human-driven "run these tasks" command: the main agent studies what you asked, and reaches for `spawn_subagents` only when it finds genuinely independent work (e.g. "check the exports of three unrelated files") — never for a single task or steps that depend on each other.
 
-Off by default. Turn it on with `/subagents on` (or start with `-s` / `--subagents`); current state shows in the status footer and the startup banner. `/subagents-max <n>` caps how many run at once.
+Off by default. Turn it on with the subagents toggle in the panel (or `SUBAGENTS_ENABLED`); `MAX_SUBAGENTS` caps how many run at once. Failed subagents are restarted automatically, see [Fault tolerance](#-fault-tolerance).
 
 **One account, not several.** Every tab — the main chat and every subagent — shares a single send-rate budget (`SUBAGENT_RATE`, default 2 req/sec · 120 req/min); they queue for it, never exceed it. This is a deliberate design decision: spreading requests across *multiple* DeepSeek accounts to multiply that limit would be rate-limit evasion, not a feature, so it isn't supported and won't be added.
 
-Because subagents run concurrently, their terminal output is tagged `[sub i/n]` so you can tell which tab is doing what while they interleave.
+Because subagents run concurrently, the panel shows each as its own agent (`sub-n`) in the chat selector and in the Graph tab.
 
 ---
 
@@ -292,8 +288,10 @@ Everything lives in `~/.deepseek-agent/` in your home directory:
 ```
 ~/.deepseek-agent/
 ├── session/        ← Browser cookies (login once, runs forever)
-├── logs/           ← Session logs (--save-log) and output of background commands (bg-*.log)
-├── history.json    ← Chats for /history and /resume
+├── profiles/       ← Sessions of other profiles (<name>/session)
+├── profiles.json   ← Profiles and the active one
+├── logs/           ← Output of background commands (bg-*.log)
+├── history.json    ← Chats for History / resume in the panel
 └── config.json     ← Your global settings (optional)
 ```
 
@@ -302,25 +300,19 @@ Everything lives in `~/.deepseek-agent/` in your home directory:
 ## 🔧 Troubleshooting
 
 ### Agent responds but creates no files
-The browser DOM rendered the AI's response in a way the parser didn't catch. Run with `--debug` to see exactly what's being received:
-```bash
-deepseek-agent --debug "build a calculator"
-```
+The browser DOM rendered the AI's response in a way the parser didn't catch. Turn on `DEBUG` in the Settings tab to see exactly what's being received.
 
 ### Agent stops responding / loops
 DeepSeek's UI may have changed. Run the calibration tool — it inspects the live DOM and prints updated selectors:
 ```bash
-deepseek-agent --calibrate
+npm run calibrate
 ```
 
 ### Login session expired
-Just run without `--headless` — the browser opens and you log in again:
-```bash
-deepseek-agent --interactive
-```
+The panel shows the login banner: log in in the Chromium window and click "I'm logged in".
 
-### `--headless` says login is required
-Headless needs a saved login. Run `deepseek-agent --interactive` (without `--headless`) once first.
+### Headless says login is required
+Headless needs a saved login. Turn `HEADLESS` off in Settings, log in once, then switch it back on.
 
 ### Chromium didn't download automatically
 ```bash
@@ -337,7 +329,7 @@ Increase the timeout in your config:
 The site renders with JavaScript. The agent is told to switch to `browser_open`; you can also ask it to use the browser directly.
 
 ### An MCP server does not start
-The warning at start-up shows the server's last stderr lines. Check that the `command` runs in your terminal (e.g. `npx -y local-api-mcp-typescript`) and that the app it talks to (e.g. AdsPower) is running. The first `npx -y` run downloads the package — raise `MCP_START_TIMEOUT` on a slow connection.
+The warning in the panel log shows the server's last stderr lines. Check that the `command` runs in a shell (e.g. `npx -y local-api-mcp-typescript`) and that the app it talks to (e.g. AdsPower) is running. The first `npx -y` run downloads the package — raise `MCP_START_TIMEOUT` on a slow connection.
 
 ---
 
@@ -346,18 +338,21 @@ The warning at start-up shows the server's last stderr lines. Check that the `co
 ```
 deepseek-browser-agent-pro/
 ├── src/
-│   ├── index.js          ← CLI entry point and argument parsing
+│   ├── index.js          ← Entry point (`--dir`, `--port`): starts the panel and the agent
 │   ├── agent.js          ← Core agent loop (send → wait → parse → execute)
 │   ├── browser.js        ← Playwright controller for chat.deepseek.com
-│   ├── tools/            ← Tool registry (index.js) + fs, shell, net, browser, subagents tools, util
+│   ├── tools/            ← Tool registry (index.js) + fs, shell, net, git, interact, browser, subagents tools, util
 │   ├── subagents.js      ← SubagentPool: runs a task to completion in its own tab
 │   ├── rateLimiter.js    ← Shared send-rate throttle across the main tab + subagent tabs
 │   ├── mcp.js            ← MCP client: starts servers, registers their tools
 │   ├── parser.js         ← Extracts tool calls from AI responses (several fallback formats)
 │   ├── prompt.js         ← System prompt and conversation history manager
 │   ├── config.js         ← Configuration loader (global + per-project)
-│   ├── logger.js         ← ANSI-colored terminal output + markdown rendering
-│   ├── ui.js             ← Persistent bottom input box and command menu
+│   ├── logger.js         ← Logging; every line becomes a panel event
+│   ├── events.js         ← Event bus between agent and panel
+│   ├── server.js         ← Local HTTP + SSE server for the panel
+│   ├── profiles.js       ← Profiles and the settings schema
+│   ├── web/              ← Panel frontend (index.html, app.js, style.css)
 │   ├── calibrate.js      ← DOM selector inspector
 │   └── postinstall.js    ← Auto-downloads Chromium after npm install
 ├── test/                 ← node:test unit tests (npm test)
@@ -380,7 +375,7 @@ git clone https://github.com/JustGimli/deepseek-browser-agent-pro
 cd deepseek-browser-agent-pro
 npm install          # also downloads Chromium
 npm test
-node src/index.js --interactive
+node src/index.js
 ```
 
 ### Areas that need work
@@ -389,7 +384,7 @@ node src/index.js --interactive
 - 🎨 **UI selector resilience** — DeepSeek updates their UI occasionally; better selector strategies are welcome
 - 🔌 **More tools** — image generation, database tools, MCP over HTTP, etc.
 - 🌐 **Other AI frontends** — adapting the browser layer to work with other free AI chats
-- 📦 **Windows support** — file search no longer needs `find` / `grep`, but it is still only tested on Linux
+- 📦 **Windows / macOS testing** — the code avoids POSIX-only APIs, but it is mostly tested on Linux
 - 📝 **Better error messages** — making failures easier to diagnose
 
 ### How to contribute
@@ -407,7 +402,7 @@ Open an issue on GitHub with:
 - What you ran
 - What you expected
 - What actually happened
-- Output of `deepseek-agent --debug "your task"` if relevant
+- The panel log with `DEBUG` enabled, if relevant
 
 ---
 

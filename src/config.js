@@ -31,7 +31,7 @@ const defaults = {
   WEB_TIMEOUT      : 30_000,
 
   // Subagents — parallel tabs under the SAME DeepSeek account (no multi-account pooling)
-  SUBAGENTS_ENABLED : false,       // DeepSeek may call spawn_subagents only when true — toggle: /subagents on|off, or --subagents at startup
+  SUBAGENTS_ENABLED : false,       // DeepSeek may call spawn_subagents only when true — toggle in the web panel
   MAX_SUBAGENTS     : 4,
   SUBAGENT_RATE     : { perSec: 2, perMin: 120 }, // shared by every tab of the one account
 
@@ -43,6 +43,13 @@ const defaults = {
   // Output
   MAX_OUTPUT_LENGTH : 8_000,
   DEBUG             : false,
+
+  // Web panel / reliability
+  PANEL_PORT          : 7788,
+  PROXY               : '',      // http://user:pass@host:port — empty = direct connection
+  SUBAGENT_RETRIES    : 2,       // failover attempts per subagent (and for the main agent) after a limit/timeout
+  SUBAGENT_RETRY_DELAY: 30_000,  // first wait before a failover attempt; doubles each time
+  EXTRA_INSTRUCTIONS  : '',      // appended to the system prompt
 };
 
 // ─────────────────────────────────────────────

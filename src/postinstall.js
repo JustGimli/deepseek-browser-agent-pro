@@ -29,8 +29,7 @@ try {
   console.log('  ✓ Browser installed successfully!');
   console.log('');
   console.log('  Get started:');
-  console.log('    deepseek-agent --interactive');
-  console.log('    deepseek-agent "build a REST API in Express"');
+  console.log('    deepseek-agent        (opens the control panel)');
   console.log('');
 } catch (err) {
   console.warn('');

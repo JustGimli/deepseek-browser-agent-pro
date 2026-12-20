@@ -1,6 +1,6 @@
 {
   "name": "deepseek-browser-agent-pro",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "description": "Free AI coding agent powered by DeepSeek via browser automation — file/shell tools, its own browser tab, parallel subagents, MCP servers, no API key needed",
   "main": "src/index.js",
   "bin": {
@@ -10,9 +10,9 @@
   "scripts": {
     "start": "node src/index.js",
     "postinstall": "node src/postinstall.js",
-    "debug": "node src/index.js --debug",
     "calibrate": "node src/calibrate.js",
-    "test": "node --test"
+    "test": "node --test",
+    "build:appimage": "bash scripts/build-appimage.sh"
   },
   "files": [
     "src/",

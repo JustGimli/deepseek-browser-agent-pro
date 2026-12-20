@@ -27,6 +27,7 @@ class McpServer {
       env  : { ...process.env, ...env },
       stdio: ['pipe', 'pipe', 'pipe'],
       shell: process.platform === 'win32', // npx is npx.cmd on Windows
+      detached: process.platform !== 'win32', // own process group, so close() can take npx's children down too
     });
     readline.createInterface({ input: this.proc.stdout }).on('line', line => this._onLine(line));
     this.proc.stderr.on('data', d => { this.stderr = (this.stderr + d).slice(-2_000); });
@@ -123,7 +124,10 @@ class McpServer {
   close() {
     this._failAll('closed');
     this.proc.stdin.end();
-    this.proc.kill();
+    try {
+      if (process.platform === 'win32') spawn('taskkill', ['/PID', String(this.proc.pid), '/T', '/F'], { stdio: 'ignore' }).on('error', () => {});
+      else process.kill(-this.proc.pid, 'SIGTERM');
+    } catch { this.proc.kill(); }
   }
 }
 

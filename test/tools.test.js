@@ -47,8 +47,9 @@ test('replace_in_file "No match" points at the first differing line', async () =
     executeTool('replace_in_file', { path: 'm.js', find: '  _isJunk(q) {\n    const s = q.trim();\n    if (s.length > 300) return true;', replace: 'x' }),
     /line 3 of "find" differs from file line 3:\n  file: "    if \(s\.length > 200\)[^\n]*\n  find: "    if \(s\.length > 300\)/
   );
-  file('crlf.js', 'a\r\nb\r\n');
-  await assert.rejects(executeTool('replace_in_file', { path: 'crlf.js', find: 'a\nb', replace: 'x' }), /file: "a\\r"/);
+  file('crlf.js', 'a\r\nb\r\n'); // CRLF files match LF snippets (see the CRLF test below)
+  await executeTool('replace_in_file', { path: 'crlf.js', find: 'a\nb', replace: 'x' });
+  assert.strictEqual(read('crlf.js'), 'x\r\n');
 });
 
 test('list_directory / find_files / search_in_files skip node_modules and work without a shell', async () => {
@@ -92,4 +93,98 @@ test('run_command background returns pid + log and keeps running', async () => {
   stopProcesses();
   await new Promise(r => setTimeout(r, 200));
   assert.throws(() => process.kill(pid, 0));
+});
+
+test('replace_in_file / multi_edit keep CRLF files CRLF and accept LF snippets', async () => {
+  file('crlf.txt', 'a\r\nb\r\nc\r\n');
+  await executeTool('replace_in_file', { path: 'crlf.txt', find: 'a\nb', replace: 'A\nB' });
+  assert.strictEqual(read('crlf.txt'), 'A\r\nB\r\nc\r\n');
+  await executeTool('multi_edit', { path: 'crlf.txt', edits: [{ old_text: 'B\nc', new_text: 'B\nC' }] });
+  assert.strictEqual(read('crlf.txt'), 'A\r\nB\r\nC\r\n');
+  file('lf.txt', 'x\ny\n');
+  await executeTool('replace_in_file', { path: 'lf.txt', find: '^y$', replace: 'Y', use_regex: true });
+  assert.strictEqual(read('lf.txt'), 'x\nY\n');
+  await assert.rejects(executeTool('replace_in_file', { path: 'lf.txt', find: '(', replace: '', use_regex: true }), /Invalid regex/);
+});
+
+test('read_file: binary refused, trailing newline is not a line, CRLF not shown', async () => {
+  fs.writeFileSync(path.join(dir, 'bin.dat'), Buffer.from([1, 2, 0, 3]));
+  await assert.rejects(executeTool('read_file', { path: 'bin.dat' }), /binary/);
+  file('two.txt', 'a\r\nb\r\n');
+  const out = await executeTool('read_file', { path: 'two.txt' });
+  assert.match(out, /lines 1–2 of 2\]\n1: a\n2: b$/);
+});
+
+test('move_file onto itself is refused and keeps the file; "~" expands', async () => {
+  file('same.txt', 'keep');
+  await assert.rejects(executeTool('move_file', { from: 'same.txt', to: './same.txt', overwrite: true }), /same path/);
+  assert.strictEqual(read('same.txt'), 'keep');
+  file('d1/f.txt', 'x');
+  await assert.rejects(executeTool('move_file', { from: 'd1', to: 'd1/sub' }), /into itself/);
+  assert.strictEqual(require('../src/tools/util').resolve('~/x'), path.join(os.homedir(), 'x'));
+});
+
+test('write_files validates everything before writing; delete_file refuses directories', async () => {
+  await assert.rejects(executeTool('write_files', { files: [{ path: 'ok1.txt', content: 'a' }, { path: 'bad.txt' }] }), /nothing was written/);
+  assert.ok(!fs.existsSync(path.join(dir, 'ok1.txt')));
+  await assert.rejects(executeTool('delete_file', { path: 'd1' }), /is a directory/);
+  await executeTool('write_file', { path: 'obj.json', content: { a: 1 } });
+  assert.deepStrictEqual(JSON.parse(read('obj.json')), { a: 1 });
+});
+
+test('run_command: bad cwd is a clear error; stop signal kills it', async () => {
+  await assert.rejects(executeTool('run_command', { command: 'echo hi', cwd: 'nope/nowhere' }), /does not exist/);
+  const ac = new AbortController();
+  setTimeout(() => ac.abort(), 200);
+  const t0 = Date.now();
+  await assert.rejects(executeTool('run_command', { command: 'node -e "setTimeout(()=>{},30000)"' }, { signal: ac.signal }), /stopped by user/);
+  assert.ok(Date.now() - t0 < 5000);
+});
+
+test('search_in_files: empty pattern refused, CRLF files match cleanly', async () => {
+  file('s.txt', 'foo\r\nbar\r\n');
+  await assert.rejects(executeTool('search_in_files', { pattern: '' }), /non-empty/);
+  const out = await executeTool('search_in_files', { pattern: 'foo', file_pattern: 's.txt' });
+  assert.ok(!out.includes('\r'));
+});
+
+test('browser_* tools refuse subagents and executeTool rejects non-object args', async () => {
+  await assert.rejects(executeTool('browser_snapshot', {}, { isSubagent: true }), /not available to subagents/);
+  await assert.rejects(executeTool('read_file', ['x']), /must be a JSON object/);
+});
+
+test('move_file overwrite never destroys the source when target is an ancestor', async () => {
+  file('mv/a/b/keep.txt', 'data');
+  await assert.rejects(executeTool('move_file', { from: 'mv/a/b', to: 'mv/a', overwrite: true }), /contains|into itself/);
+  await assert.rejects(executeTool('move_file', { from: 'mv/a', to: 'mv/a/b/c', overwrite: true }), /into itself/);
+  assert.strictEqual(read('mv/a/b/keep.txt'), 'data');
+});
+
+test('move_file overwrite replaces target, restores it when the move fails', async () => {
+  file('mv2/src.txt', 'new'); file('mv2/dst.txt', 'old');
+  await executeTool('move_file', { from: 'mv2/src.txt', to: 'mv2/dst.txt', overwrite: true });
+  assert.strictEqual(read('mv2/dst.txt'), 'new');
+  assert.deepStrictEqual(fs.readdirSync(path.join(dir, 'mv2')), ['dst.txt']);
+  // parent of the target is a file -> mkdir fails before anything is touched
+  file('mv2/s2.txt', 'x'); file('mv2/blocker', 'b');
+  await assert.rejects(executeTool('move_file', { from: 'mv2/s2.txt', to: 'mv2/blocker/t', overwrite: true }));
+  assert.strictEqual(read('mv2/blocker'), 'b');
+});
+
+test('copy_file refuses same path and ancestor target', async () => {
+  file('cp/a/b.txt', 'x');
+  await assert.rejects(executeTool('copy_file', { from: 'cp/a', to: 'cp', overwrite: true }), /contains/);
+  await assert.rejects(executeTool('copy_file', { from: 'cp/a/b.txt', to: 'cp/a/b.txt', overwrite: true }), /same/);
+  assert.strictEqual(read('cp/a/b.txt'), 'x');
+});
+
+test('edits keep original line endings of untouched lines in mixed files', async () => {
+  file('mixed.txt', 'a\r\nb\nc\r\nd\r\ne\n');
+  await executeTool('replace_in_file', { path: 'mixed.txt', find: 'c', replace: 'C' });
+  assert.strictEqual(read('mixed.txt'), 'a\r\nb\nC\r\nd\r\ne\n');
+  await executeTool('multi_edit', { path: 'mixed.txt', edits: [{ old_text: 'e', new_text: 'e\nf' }] });
+  assert.strictEqual(read('mixed.txt'), 'a\r\nb\nC\r\nd\r\ne\nf\r\n'); // new line takes the dominant ending
+  file('mixed2.txt', 'a\nb\r\nc\n');
+  await executeTool('replace_in_file', { path: 'mixed2.txt', find: 'a', replace: 'A' });
+  assert.strictEqual(read('mixed2.txt'), 'A\nb\r\nc\n');
 });

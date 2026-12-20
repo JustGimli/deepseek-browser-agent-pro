@@ -113,3 +113,61 @@ test('JSON repair preserves string contents, escapes and inner object syntax', (
   assert.strictEqual(result.args.content, content);
   assert.strictEqual(result.args.path, 'x.txt');
 });
+
+// ── DeepSeek-native DSML markup ──────────────────────────────────────────────
+
+test('DSML: noisy "<｜｜DSML｜｜ calls>" variant with string and non-string parameters', () => {
+  const raw = [
+    '<｜｜DSML｜｜ calls>',
+    '<｜｜DSML｜｜ invoke name="read_file">',
+    '<｜｜DSML｜｜ parameter name="path" string="true">src/a.js</｜｜DSML｜｜ parameter>',
+    '<｜｜DSML｜｜ parameter name="limit" string="false">42</｜｜DSML｜｜ parameter>',
+    '</｜｜DSML｜｜ invoke>',
+    '</｜｜DSML｜｜ calls>',
+  ].join('\n');
+  const r = parseResponse(raw);
+  assert.deepStrictEqual([r.type, r.name, r.args], ['tool_call', 'read_file', { path: 'src/a.js', limit: 42 }]);
+});
+
+test('DSML: standard markup, string="true" keeps JSON-looking text as a string, first invoke wins', () => {
+  const raw = '<｜DSML｜function_calls>\n<｜DSML｜invoke name="git_status">\n' +
+    '<｜DSML｜parameter name="path" string="true">123</｜DSML｜parameter>\n</｜DSML｜invoke>\n' +
+    '<｜DSML｜invoke name="read_file">\n</｜DSML｜invoke>\n</｜DSML｜function_calls>';
+  const r = parseResponse(raw);
+  assert.deepStrictEqual([r.name, r.args], ['git_status', { path: '123' }]);
+});
+
+test('XML-ish <tool_call> variants (name attribute, arguments/parameters tags, function=, empty or missing args)', () => {
+  const parse = s => parseResponse(s);
+  const cases = [
+    ['<tool_call name="read_file">{"path":"a.js"}</tool_call>', 'read_file', { path: 'a.js' }],
+    ['<tool_call><name>read_file</name><arguments>{"path":"a"}</arguments></tool_call>', 'read_file', { path: 'a' }],
+    ['<tool_call>\n<name>read_file</name>\n<parameters>{"path":"a"}</parameters>\n</tool_call>', 'read_file', { path: 'a' }],
+    ['<tool_call><tool_name>read_file</tool_name><args>{"path":"a"}</args></tool_call>', 'read_file', { path: 'a' }],
+    ['<tool_call>\n<function=read_file>\n<parameter=path>a.js</parameter>\n</function>\n</tool_call>', 'read_file', { path: 'a.js' }],
+    ['<tool_call><name>list_directory</name><args></args></tool_call>', 'list_directory', {}],
+    ['<tool_call><name>list_directory</name></tool_call>', 'list_directory', {}],
+    ['<tool_call>{"name":"list_directory","args":{}}</tool_call>', 'list_directory', {}],
+  ];
+  for (const [text, name, args] of cases) {
+    const r = parse(text);
+    assert.deepStrictEqual([r.type, r.name, r.args], ['tool_call', name, args], text);
+  }
+  assert.strictEqual(parse('<tool_call><name>read_file</name><args>{nope</args></tool_call>').type, 'error');
+});
+
+test('tool call wrapped in {"tool_call": …} and single-quoted JSON are accepted', () => {
+  const wrapped = parseResponse(`${FENCE}tool_call\n{"tool_call":{"name":"list_directory","args":{}}}\n${FENCE}`);
+  assert.deepStrictEqual([wrapped.type, wrapped.name], ['tool_call', 'list_directory']);
+  const single = parseResponse(`${FENCE}tool_call\n{'name':'read_file','args':{'path':'a'}}\n${FENCE}`);
+  assert.deepStrictEqual([single.type, single.args], ['tool_call', { path: 'a' }]);
+});
+
+test('looksLikeToolCall: leftover markup yes, prose that merely names a tool no', () => {
+  const { looksLikeToolCall } = require('../src/parser');
+  assert.ok(looksLikeToolCall(`${FENCE}tool_call\n{oops`));
+  assert.ok(looksLikeToolCall('<tool_call><name>x</name>'));
+  assert.ok(looksLikeToolCall('{"name": "read_file", "args": 1'));
+  assert.ok(!looksLikeToolCall('Done. I used read_file and write_file to update the config.'));
+  assert.ok(!looksLikeToolCall('The package.json has {"name": "my-app"}'));
+});

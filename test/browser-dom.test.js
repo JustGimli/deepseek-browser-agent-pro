@@ -35,14 +35,80 @@ test('Chromium sends through textarea and contenteditable and sees immediate rep
       user.innerHTML = '<div class="ds-markdown">user message</div>';
       document.body.append(user);
     });
-    assert.equal(await agentBrowser._getMessageCount(), 2, 'user markdown must not count as an assistant reply');
+    assert.equal(await agentBrowser._getMessageCount(), 1, 'user markdown must not count as an assistant reply');
     await page.evaluate(() => {
       const emptyReply = document.createElement('div');
       emptyReply.className = 'ds-markdown';
       document.body.append(emptyReply);
     });
-    assert.equal(await agentBrowser._getMessageCount(), 3);
+    assert.equal(await agentBrowser._getMessageCount(), 2);
     assert.equal(await agentBrowser._extractLastMessage(), '', 'empty new reply must not fall back to old content');
     await page.close();
   }
+});
+
+test('Chromium: reply detected when old reply unmounts, think block never counts or is read', {
+  skip: !fs.existsSync(chromium.executablePath()) && 'Install Chromium with npx playwright install chromium',
+}, async t => {
+  const browser = await chromium.launch({ headless: true });
+  const oldStable = config.STABLE_DELAY;
+  config.STABLE_DELAY = 1;
+  t.after(async () => { config.STABLE_DELAY = oldStable; await browser.close(); });
+  const page = await browser.newPage();
+  await page.setContent(`<textarea id="chat-input"></textarea><button type="submit">Send</button>
+    <div class="ds-message" id="old"><div class="ds-markdown ds-assistant-message-main-content">old reply</div></div>
+    <div class="ds-message"><div class="ds-markdown ds-assistant-message-main-content">kept reply</div></div>`);
+  await page.evaluate(() => document.querySelector('button').onclick = () => {
+    document.getElementById('old').remove(); // virtualized away: DOM count does not grow
+    document.body.insertAdjacentHTML('beforeend',
+      '<div class="ds-think-content"><div class="ds-markdown">reasoning</div></div>' +
+      '<div class="ds-message"><div class="ds-markdown ds-assistant-message-main-content">the answer</div></div>');
+  });
+  const b = new Browser();
+  b.page = page;
+  await b.sendMessage('hi');
+  assert.equal(await b._getMessageCount(), 1);
+  assert.equal(await b.waitForResponse(), 'the answer');
+  assert.equal(await b.waitForResponse(false), 'the answer');
+  await page.close();
+});
+
+test('Chromium: send-failed banner after last user message resends; stale or in-progress cases do not', {
+  skip: !fs.existsSync(chromium.executablePath()) && 'Install Chromium with npx playwright install chromium',
+}, async t => {
+  const browser = await chromium.launch({ headless: true });
+  const oldDelay = config.BUSY_RETRY_DELAY;
+  config.BUSY_RETRY_DELAY = 1;
+  t.after(async () => { config.BUSY_RETRY_DELAY = oldDelay; await browser.close(); });
+  const page = await browser.newPage();
+  const banner = '<div class="note">Server is temporarily unavailable.</div>';
+  const user = '<div data-role="user">tool result</div>';
+  const reply = '<div class="ds-message"><div class="ds-markdown ds-assistant-message-main-content">partial</div></div>';
+  const b = new Browser();
+  b.page = page;
+  b._lastSentText = 'tool result';
+  const resent = [];
+  b.sendMessage = async text => { resent.push(text); };
+  const run = async html => { await page.setContent('<textarea id="chat-input"></textarea>' + html); return b._handleServerBusy(); };
+
+  assert.equal(await run(banner + user), false, 'banner from a previous turn is ignored');
+  assert.equal(await run(user + reply + banner), false, 'reply already streaming: no resend');
+  assert.deepEqual(resent, []);
+  assert.equal(await run(user + banner), true);
+  assert.deepEqual(resent, ['tool result']);
+  await page.close();
+});
+
+test('Chromium: _hitLimit only sees banners after the last user message', {
+  skip: !fs.existsSync(chromium.executablePath()) && 'Install Chromium with npx playwright install chromium',
+}, async t => {
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const b = new Browser();
+  b.page = page;
+  await page.setContent('<div>Too many requests, try again later</div><div data-role="user"><div>hi</div></div><div>fine</div>');
+  assert.equal(await b._hitLimit(), false, 'old banner before the last user message');
+  await page.evaluate(() => { const d = document.createElement('div'); d.textContent = 'Too many requests'; document.body.append(d); });
+  assert.equal(await b._hitLimit(), true);
 });

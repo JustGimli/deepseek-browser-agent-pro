@@ -8,7 +8,7 @@ const call   = (name, args, raw) => ({ type: 'tool_call', name, args, raw });
 
 /** JSON.parse, then a repaired retry (trailing commas, unquoted keys); null if neither works */
 function parseJson(str) {
-  try { return JSON.parse(str); } catch { return attemptJsonFix(str); }
+  try { return JSON.parse(str); } catch { return attemptJsonFix(str) ?? (str.includes('"') ? null : attemptJsonFix(str.replace(/'/g, '"'))); }
 }
 
 /**
@@ -17,6 +17,7 @@ function parseJson(str) {
  * e.g. a package.json ({"name": "my-app"}) is not mistaken for a tool call.
  */
 function asCall(obj, raw, knownOnly = false) {
+  if (obj && typeof obj === 'object' && obj.tool_call && typeof obj.tool_call === 'object') obj = obj.tool_call; // {"tool_call": {...}}
   const name = obj && typeof obj === 'object' ? (obj.name || obj.tool || obj.function) : undefined;
   if (typeof name !== 'string' || (knownOnly && !isTool(name))) return null;
   return call(name, argsOf(obj), raw);
@@ -54,7 +55,7 @@ function parseResponse(rawText) {
   if (fenced) {
     const body = fenced.body;
     let obj, err = '';
-    try { obj = JSON.parse(body); } catch (e) { err = e.message; obj = attemptJsonFix(body); }
+    try { obj = JSON.parse(body); } catch (e) { err = e.message; obj = parseJson(body); }
     if (!obj) {
       return { type: 'error', message: 'tool_call block had invalid JSON: ' + err + '\nContent: ' + body.slice(0, 300), raw: rawText };
     }
@@ -62,17 +63,9 @@ function parseResponse(rawText) {
     if (fencedCall) return fencedCall;
   }
 
-  // ── XML <tool_call><name>…</name><input|args>…</…></tool_call> ───────────
-  const xml = text.match(
-    /<tool_call[^>]*>\s*(?:<name>([\s\S]*?)<\/name>\s*)?(?:<input>([\s\S]*?)<\/input>|<args>([\s\S]*?)<\/args>)\s*<\/tool_call>/i
-  );
-  if (xml && (xml[1] || '').trim()) {
-    const name     = xml[1].trim();
-    const inputRaw = stripCodeFences((xml[2] || xml[3] || '').trim());
-    const args     = parseJson(inputRaw);
-    if (args) return call(name, args, rawText);
-    return { type: 'error', message: `Tool "${name}" returned invalid JSON\nRaw input: ${inputRaw.slice(0, 200)}`, raw: rawText };
-  }
+  // ── XML-ish <tool_call>…</tool_call> (name as attribute / child tag, args as JSON or tags) ──
+  const xml = parseXmlCall(text);
+  if (xml) return xml.error ? { type: 'error', message: xml.error, raw: rawText } : call(xml.name, xml.args, rawText);
 
   // ── Any JSON object with a known tool name (e.g. in a ```json block) ──────
   if (/["'](?:name|tool|function)["']\s*:\s*["'][\w_]+["']/.test(text)) {
@@ -112,6 +105,31 @@ function argsOf(o) {
   return rest;
 }
 
+/**
+ * <tool_call name="x">{json}</tool_call>, <tool_call><name>x</name><args|arguments|parameters|input>{json}</…></tool_call>,
+ * <tool_call><function=x><parameter=k>v</parameter></function></tool_call> or <tool_call>{"name": …}</tool_call>.
+ * Returns {name, args}, {error} or null when there is no closed <tool_call> element.
+ */
+function parseXmlCall(text) {
+  const m = text.match(/<tool_call\b([^>]*)>([\s\S]*?)<\/tool_call>/i);
+  if (!m) return null;
+  const [, attrs, inner] = m;
+  const tag = names => inner.match(new RegExp(`<(${names})>([\\s\\S]*?)</\\1>`, 'i'))?.[2].trim();
+  const name = attrs.match(/\bname\s*=\s*["']([\w.-]+)["']/i)?.[1] || tag('name|tool_name|tool|function') ||
+               inner.match(/<function=([\w.-]+)>/i)?.[1];
+  if (!name) return asCall(extractLargestJsonObject(stripCodeFences(inner.trim())), text, true) ?? null;
+
+  const argsText = tag('args|arguments|parameters|input') ?? (/<parameter=/.test(inner) ? null : inner.replace(/<[^>]+>[\s\S]*?<\/[^>]+>/g, '').trim());
+  if (argsText === null) {
+    const args = {};
+    for (const p of inner.matchAll(/<parameter=([\w.-]+)>([\s\S]*?)<\/parameter>/gi)) args[p[1]] = p[2].trim();
+    return { name, args };
+  }
+  if (!argsText) return { name, args: {} };
+  const args = parseJson(stripCodeFences(argsText));
+  return args && typeof args === 'object' ? { name, args } : { error: `Tool "${name}" returned invalid JSON\nRaw input: ${argsText.slice(0, 200)}` };
+}
+
 /** Parse DeepSeek-native DSML invoke/parameter markup. Returns {name,args} or null. */
 function parseDsml(text) {
   const inv = text.match(/DSML[^>]*?invoke\s+name="([\w.-]+)"\s*>([\s\S]*)/i);
@@ -136,7 +154,7 @@ function parseDsml(text) {
   }
   // Last resort: "name=..." parameters whose value runs up to the next tag / DSML marker
   const loose = /parameter\s+name="([\w.-]+)"[^>]*>([\s\S]*?)(?=\s*(?:<|[|｜]?\s*DSML|$))/gi;
-  while ((m = loose.exec(inv[2])) !== null) if (m[2].trim()) args[m[1]] = m[2].trim();
+  if (!Object.keys(args).length) while ((m = loose.exec(inv[2])) !== null) if (m[2].trim()) args[m[1]] = m[2].trim();
   return { name: inv[1], args };
 }
 
@@ -250,6 +268,12 @@ function looksIncompleteToolCall(text) {
   return /["'](?:name|tool|function)["']\s*:/.test(text) && endsInUnterminatedString(text);
 }
 
+/** A "final" text that still contains tool-call markup the parser could not use (garbled by the DOM) */
+function looksLikeToolCall(text) {
+  return /```tool_call|<tool_call\b|DSML|^\s*tool_call\s*$/im.test(text) ||
+    /["'](?:name|tool|function)["']\s*:\s*["']([\w]+)["']/.test(text) && Object.keys(TOOLS).some(n => text.includes(`"${n}"`));
+}
+
 /** The largest valid JSON object in a string (string-aware brace matching, not regex). */
 function extractLargestJsonObject(text) {
   let best = null, bestLen = 0;
@@ -274,5 +298,6 @@ module.exports = {
   extractCommentary,
   stripThinkingBlocks,
   looksIncompleteToolCall,
+  looksLikeToolCall,
   endsInUnterminatedString,
 };

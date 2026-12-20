@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>DeepSeek Agent</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg class="sprite" width="0" height="0" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol>
+    <symbol id="i-graph" viewBox="0 0 24 24"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.2 10.8l7.6-3.6M8.2 13.2l7.6 3.6"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></symbol>
+    <symbol id="i-profiles" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4z"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></symbol>
+    <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5 10-10"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+    <symbol id="i-fit" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18h.01"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></symbol>
+  </defs>
+</svg>
+
+<div id="shell">
+  <nav id="nav" aria-label="Разделы">
+    <div class="brand" aria-hidden="true"><span class="brand-mark">DS</span><span class="brand-name">Agent</span></div>
+    <button data-view="chat" aria-current="page"><svg class="ico"><use href="#i-chat"/></svg><span>Чат</span></button>
+    <button data-view="graph"><svg class="ico"><use href="#i-graph"/></svg><span>Граф</span></button>
+    <button data-view="settings"><svg class="ico"><use href="#i-settings"/></svg><span>Настройки</span><i class="nav-dot" id="nav-settings-dot" hidden title="Есть несохранённые изменения"></i></button>
+    <button data-view="profiles"><svg class="ico"><use href="#i-profiles"/></svg><span>Профили</span></button>
+    <div class="nav-foot" id="conn-chip" role="status"><i class="dot"></i><span id="conn-text">подключение…</span></div>
+  </nav>
+
+  <div id="col">
+    <header id="statusbar" aria-label="Состояние агента">
+      <span class="chip" id="st-profile" title="Активный профиль: отдельная сессия браузера и свои настройки"><svg class="ico"><use href="#i-profiles"/></svg><b>—</b></span>
+      <span class="chip" id="st-busy" title="Состояние агента"><i class="dot"></i><span>—</span></span>
+      <span class="chip ctx" id="st-ctx" title="Заполнение контекста чата"><span class="ctx-label">ctx</span><span class="bar"><i></i></span><b>—</b></span>
+      <span class="chip" id="st-headless" title="Режим браузера (меняется в настройках)">—</span>
+      <label class="chip toggle" id="st-sub-wrap" title="Разрешить агенту запускать субагентов"><input type="checkbox" id="st-subagents"><span class="switch" aria-hidden="true"></span><span>субагенты</span><b id="st-subcount"></b></label>
+      <span class="chip wd" id="st-wd" title="Рабочая папка">—</span>
+    </header>
+
+    <div id="login-banner" role="alert" hidden>
+      <svg class="ico"><use href="#i-alert"/></svg>
+      <div><strong>Нужен вход в DeepSeek.</strong> Войдите в аккаунт в открытом окне Chromium, затем нажмите кнопку.</div>
+      <button id="btn-login" class="primary">Я залогинился</button>
+    </div>
+
+    <main>
+      <section id="view-chat" class="view" aria-label="Чат">
+        <div class="toolbar">
+          <div id="agent-chips" class="chips" role="group" aria-label="Фильтр по агенту"></div>
+          <span class="spacer"></span>
+          <button id="btn-todos" class="ghost" aria-pressed="false" title="Список задач агента"><svg class="ico"><use href="#i-list"/></svg><span>Задачи</span><b id="todo-count"></b></button>
+          <button id="btn-continue" class="ghost" title="Продолжить прерванную работу"><svg class="ico"><use href="#i-play"/></svg><span>Продолжить</span></button>
+          <button id="btn-history" class="ghost" title="История чатов"><svg class="ico"><use href="#i-history"/></svg><span>История</span></button>
+          <button id="btn-new" class="ghost" title="Начать новый чат"><svg class="ico"><use href="#i-plus"/></svg><span>Новый чат</span></button>
+        </div>
+        <div class="chat-body">
+          <div class="chat-main">
+            <div id="messages" role="log" aria-live="polite" aria-label="Сообщения" tabindex="0"></div>
+            <button id="jump" class="pill" hidden><svg class="ico down"><use href="#i-chevron"/></svg><span>К последним</span><b id="jump-n"></b></button>
+          </div>
+          <aside id="todos" aria-label="Задачи агента" hidden><h3>Задачи</h3><div id="todo-list"></div></aside>
+        </div>
+        <form id="composer">
+          <div class="composer-box">
+            <textarea id="input" rows="1" aria-label="Задача или сообщение" placeholder="Опишите задачу…"></textarea>
+            <button id="btn-stop" class="danger" type="button" title="Остановить (Esc)" hidden><svg class="ico"><use href="#i-stop"/></svg><span>Стоп</span></button>
+            <button id="btn-send" class="primary" type="submit" disabled><svg class="ico"><use href="#i-send"/></svg><span id="send-label">Отправить</span></button>
+          </div>
+          <div class="hint" id="composer-hint">Enter — отправить · Shift+Enter — новая строка · Esc — стоп</div>
+        </form>
+      </section>
+
+      <section id="view-graph" class="view" aria-label="Граф агентов" hidden>
+        <div class="toolbar">
+          <div class="legend" id="legend" aria-label="Легенда"></div>
+          <span class="spacer"></span>
+          <span class="muted" id="graph-count"></span>
+          <button id="btn-graph-all" class="ghost">Показать всех</button>
+          <button id="btn-zoom-out" class="ghost icon-only" aria-label="Уменьшить" title="Уменьшить">−</button>
+          <button id="btn-zoom-in" class="ghost icon-only" aria-label="Увеличить" title="Увеличить">+</button>
+          <button id="btn-fit" class="ghost" title="Вписать граф"><svg class="ico"><use href="#i-fit"/></svg><span>Вписать</span></button>
+        </div>
+        <div id="graph-wrap">
+          <svg id="graph" role="img" aria-label="Граф взаимодействия агентов"></svg>
+          <div id="graph-empty" class="empty-note" hidden>Агентов пока нет. Запустите задачу в чате.</div>
+          <div class="graph-tip">Перетаскивайте для сдвига · колесо — масштаб · клик по узлу — фильтр чата</div>
+        </div>
+      </section>
+
+      <section id="view-settings" class="view scroll" aria-label="Настройки" hidden>
+        <form id="settings-form" novalidate></form>
+      </section>
+
+      <section id="view-profiles" class="view scroll" aria-label="Профили" hidden>
+        <div class="page">
+          <h2>Профили</h2>
+          <p class="lead">Профиль — это отдельная сессия браузера (свой логин DeepSeek) плюс свои переопределения настроек, например прокси. Активен всегда один профиль.</p>
+          <div class="note">После активации профиля откроется окно Chromium: войдите в DeepSeek внутри него, затем нажмите «Я залогинился» в жёлтой плашке сверху. Повторно входить не придётся: сессия хранится в папке профиля.</div>
+          <div id="profiles-list" class="grid"></div>
+          <form id="profile-create" class="card dashed" novalidate>
+            <h3>Новый профиль</h3>
+            <label class="f">Имя<input id="pc-name" maxlength="40" required placeholder="work-2" autocomplete="off" spellcheck="false"><span class="e" id="pc-name-err" role="alert"></span></label>
+            <label class="f">Переопределения настроек (JSON, необязательно)<textarea id="pc-settings" rows="3" placeholder='{"PROXY": "http://host:port"}' spellcheck="false"></textarea><span class="e" id="pc-settings-err" role="alert"></span></label>
+            <div class="row"><button class="primary" type="submit">Создать профиль</button></div>
+          </form>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<dialog id="history-dialog" aria-labelledby="history-title">
+  <div class="dlg-head"><h3 id="history-title">История чатов</h3><button class="ghost icon-only" id="history-close" aria-label="Закрыть"><svg class="ico"><use href="#i-x"/></svg></button></div>
+  <ul id="history-list" class="hist"></ul>
+</dialog>
+
+<dialog id="confirm-dialog" aria-labelledby="confirm-title">
+  <h3 id="confirm-title"></h3>
+  <p id="confirm-text" class="lead"></p>
+  <div class="row end"><button id="confirm-cancel" class="ghost" type="button">Отмена</button><button id="confirm-ok" class="danger" type="button">Удалить</button></div>
+</dialog>
+
+<div id="toasts" aria-live="polite" role="status"></div>
+
+<div id="conn-overlay" role="alertdialog" aria-labelledby="conn-title" hidden>
+  <div class="conn-card">
+    <div class="spinner" aria-hidden="true"></div>
+    <h3 id="conn-title">Соединение потеряно</h3>
+    <p id="conn-detail">Переподключаюсь к панели…</p>
+    <button id="conn-retry" class="ghost">Повторить сейчас</button>
+  </div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

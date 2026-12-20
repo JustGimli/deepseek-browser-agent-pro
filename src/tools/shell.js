@@ -4,7 +4,7 @@
 const fs        = require('fs');
 const os        = require('os');
 const path      = require('path');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const config    = require('../config');
 const { truncate, resolve, rel, walk, globToRegExp } = require('./util');
 
@@ -14,7 +14,8 @@ const running = new Set(); // foreground + background children, killed on shutdo
 /** Kill the command with everything it spawned (npm → node …): detached children lead their own process group */
 function killTree(child, signal = 'SIGKILL') {
   try {
-    if (isWin) child.kill(signal);
+    // Windows has no process groups: child.kill() would only stop cmd.exe, taskkill /T takes its children too
+    if (isWin) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
     else process.kill(-child.pid, signal);
   } catch {}
 }
@@ -28,6 +29,7 @@ function track(child) {
 /** Start a never-ending command (dev server, watcher), return its first output after a few seconds */
 function startBackground(command, opts) {
   const log = path.join(os.homedir(), '.deepseek-agent', 'logs', `bg-${Date.now()}.log`);
+  fs.mkdirSync(path.dirname(log), { recursive: true });
   const fd  = fs.openSync(log, 'a');
   const child = spawn(command, { ...opts, stdio: ['ignore', fd, fd] });
   fs.closeSync(fd);
@@ -52,7 +54,7 @@ const tools = {
 
   // ── Run Command ─────────────────────────────────────────────────────────────
   run_command: {
-    description: 'Execute a shell command and return its combined stdout+stderr. Runs in the working directory by default. For servers / watchers that never exit set background=true.',
+    description: `Execute a shell command (${isWin ? 'Windows cmd.exe syntax' : 'sh syntax'}) and return its combined stdout+stderr. Runs in the working directory by default. For servers / watchers that never exit set background=true.`,
     parameters: {
       command    : { type: 'string',  required: true,  description: 'Shell command to run' },
       cwd        : { type: 'string',  required: false, description: 'Working directory for the command' },
@@ -61,11 +63,16 @@ const tools = {
       background : { type: 'boolean', required: false, description: 'Start it detached: returns pid, log file and first output after ~3 s (default: false)' },
     },
     async execute({ command, cwd, timeout = 60_000, env = {}, background = false }, { signal } = {}) {
+      const dir = cwd ? resolve(cwd) : config.WORKING_DIR;
+      if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new Error(`Working directory does not exist: ${cwd || dir}`);
+      if (env == null || typeof env !== 'object' || Array.isArray(env)) throw new Error('"env" must be an object of {NAME: value}');
+      timeout = Math.min(Math.max(Number(timeout) || 60_000, 1), 3_600_000);
       const opts = {
-        cwd     : cwd ? resolve(cwd) : config.WORKING_DIR,
-        env     : { ...process.env, ...env },
-        shell   : true,
-        detached: !isWin,
+        cwd        : dir,
+        env        : { ...process.env, ...env },
+        shell      : true,
+        detached   : !isWin,
+        windowsHide: true,
       };
       if (background) return startBackground(command, opts);
 
@@ -73,6 +80,8 @@ const tools = {
       return new Promise((done, fail) => {
         const child = spawn(command, { ...opts, stdio: ['ignore', 'pipe', 'pipe'] });
         track(child);
+        child.stdout.setEncoding('utf8'); // whole characters even when a chunk splits a multi-byte one
+        child.stderr.setEncoding('utf8');
 
         let out    = '';
         let reason = null;
@@ -137,7 +146,8 @@ const tools = {
       case_sensitive: { type: 'boolean', required: false, description: 'Case-sensitive search (default: false)' },
       context_lines : { type: 'number',  required: false, description: 'Lines of context around each match (default: 2)' },
     },
-    async execute({ pattern, directory = '.', file_pattern, case_sensitive = false, context_lines = 2 }) {
+    async execute({ pattern, directory = '.', file_pattern, case_sensitive = false, context_lines = 2 }, { signal } = {}) {
+      if (typeof pattern !== 'string' || !pattern) throw new Error('"pattern" must be a non-empty string');
       const flags   = case_sensitive ? '' : 'i';
       const literal = new RegExp(String(pattern).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags);
       let re = null;
@@ -149,6 +159,7 @@ const tools = {
       const out = [];
       let matches = 0;
       files: for (const file of walk(resolve(directory), { hidden: true, dirs: false, limit: 20_000 })) {
+        signal?.throwIfAborted();
         if (nameRe && !nameRe.test(path.basename(file))) continue;
         let text;
         try {
@@ -157,7 +168,7 @@ const tools = {
         } catch { continue; }
         if (text.includes('\u0000')) continue; // binary
 
-        const lines = text.split('\n');
+        const lines = text.split(/\r?\n/);
         const hits  = [];
         lines.forEach((line, i) => { if (isMatch(line)) hits.push(i); });
         if (!hits.length) continue;

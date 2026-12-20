@@ -9,13 +9,18 @@ const { setTimeout: delay } = require('node:timers/promises');
  * push that one account's total send rate past perSec / perMin combined.
  */
 class RateLimiter {
-  constructor({ perSec, perMin }) {
+  constructor(limits) {
+    this.hits = []; // timestamps (ms) of sends granted so far
+    this.setLimits(limits);
+  }
+
+  /** Change the caps in place (Settings edits); waiting callers see them on their next check, history is kept. */
+  setLimits({ perSec, perMin } = {}) {
     if (![perSec, perMin].every(n => Number.isSafeInteger(n) && n > 0)) {
       throw new Error('Rate limits must be positive integers');
     }
     this.perSec = perSec;
     this.perMin = perMin;
-    this.hits   = []; // timestamps (ms) of sends granted so far
   }
 
   /** Resolves once a slot is free under both caps, then reserves it. */

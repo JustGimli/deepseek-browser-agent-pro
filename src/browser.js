@@ -2,10 +2,13 @@
 'use strict';
 
 const { chromium } = require('playwright');
+const fs           = require('fs');
+const { spawn }    = require('child_process');
 const os           = require('os');
 const path         = require('path');
 const config       = require('./config');
 const logger       = require('./logger');
+const { setStatus } = require('./events');
 const { stripThinkingBlocks, looksIncompleteToolCall } = require('./parser');
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -54,6 +57,7 @@ const SEL = {
 
   // One block per assistant reply — counted to notice that a new reply started
   assistantMessage: [
+    '.ds-assistant-message-main-content',
     '[class*="assistant"][class*="message"]',
     '[data-role="assistant"]',
     '[class*="markdown-content"]',
@@ -62,6 +66,7 @@ const SEL = {
 
   // Content element of an assistant reply — the last match is the reply being read
   assistantContent: [
+    '.ds-assistant-message-main-content',
     '.ds-markdown',
     '[class*="assistant"] [class*="markdown"]',
     '[class*="assistant"] [class*="content"]',
@@ -89,7 +94,63 @@ const SEL = {
 
 // Banner DeepSeek shows when its backend is overloaded
 const BUSY_RE = /server is (temporarily )?(busy|unavailable)|temporarily unavailable/i;
-const USER_MESSAGE = '[data-role="user"], [data-message-author-role="user"], [class*="user-message"], [class*="user"][class*="message"]';
+// Banner DeepSeek shows when this account hit a rate / usage limit
+const LIMIT_RE = /too many requests|rate limit|reached the (daily|usage) limit|limit reached|try again later|请求过于频繁|达到上限/i;
+
+/**
+ * Download Playwright's Chromium without blocking the event loop (the panel and its SSE stream stay alive).
+ * Progress is logged on every 10 % step. Rejects with the tail of the output when the installer fails.
+ * `cmd` is injectable for tests: [executable, ...args].
+ */
+function installChromium(cmd) {
+  if (!cmd) {
+    const cli = path.join(path.dirname(require.resolve('playwright/package.json')), 'cli.js');
+    cmd = [process.execPath, cli, 'install', 'chromium'];
+  }
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd[0], cmd.slice(1), { stdio: ['ignore', 'pipe', 'pipe'] });
+    let tail = '', step = -1, buf = '';
+    const onData = chunk => {
+      buf += chunk;
+      const lines = buf.split(/[\r\n]+/);
+      buf = lines.pop();
+      for (const line of lines) {
+        const pct = /(\d{1,3})%/.exec(line);
+        if (pct) {
+          const next = Math.floor(Math.min(100, Number(pct[1])) / 10);
+          if (next > step) { step = next; logger.info(`Downloading Chromium: ${next * 10}%`); }
+        } else if (line.trim()) tail = (tail + '\n' + line.trim()).slice(-500);
+      }
+    };
+    child.stdout.on('data', onData);
+    child.stderr.on('data', onData);
+    child.on('error', reject);
+    child.on('close', code => code === 0 ? resolve() : reject(new Error(`Chromium download failed (exit ${code})${tail ? ':' + tail : ''}`)));
+  });
+}
+
+// Pending "I'm logged in" wait; resolved by the panel via resolveLogin()
+let loginWaiter = null;
+function resolveLogin() {
+  if (!loginWaiter) return false;
+  loginWaiter();
+  return true;
+}
+
+/** Playwright proxy option from "http://user:pass@host:port" */
+function proxyOption(value) {
+  if (!value) return undefined;
+  const u = new URL(value);
+  return {
+    server: `${u.protocol}//${u.host}`,
+    ...(u.username && { username: decodeURIComponent(u.username) }),
+    ...(u.password && { password: decodeURIComponent(u.password) }),
+  };
+}
+// DeepSeek marks only assistant turns: a user turn is a .ds-message with neither reply nor reasoning content.
+const USER_MESSAGE = '.ds-message:not(:has(.ds-assistant-message-main-content)):not(:has(.ds-think-content)), ' +
+  '[data-role="user"], [data-message-author-role="user"], [class*="user-message"], [class*="user"][class*="message"]';
+const THINK_BLOCK = '.ds-think-content, [class*="think"]';
 
 /**
  * Chromium keeps SESSION_DIR/SingletonLock → "host-PID" while a browser uses the profile.
@@ -98,7 +159,7 @@ const USER_MESSAGE = '[data-role="user"], [data-message-author-role="user"], [cl
  */
 function assertProfileFree(sessionDir) {
   let pid;
-  try { pid = Number(require('fs').readlinkSync(path.join(sessionDir, 'SingletonLock')).split('-').pop()); }
+  try { pid = Number(fs.readlinkSync(path.join(sessionDir, 'SingletonLock')).split('-').pop()); }
   catch { return; }
   if (!Number.isInteger(pid) || pid <= 0) return;
   try { process.kill(pid, 0); }
@@ -145,6 +206,7 @@ class DeepSeekBrowser {
         '--disable-default-apps',
       ],
       ignoreDefaultArgs: ['--enable-automation'],
+      proxy: proxyOption(config.PROXY),
     };
     try {
       this.context = await chromium.launchPersistentContext(sessionDir, launchOpts);
@@ -152,8 +214,7 @@ class DeepSeekBrowser {
       // Playwright was updated but its browser build was never downloaded.
       if (!/Executable doesn't exist/.test(err.message)) throw err;
       logger.warn('Chromium for this Playwright version is missing — downloading it (one time)...');
-      const cli = path.join(path.dirname(require.resolve('playwright/package.json')), 'cli.js');
-      require('child_process').execFileSync(process.execPath, [cli, 'install', 'chromium'], { stdio: 'inherit' });
+      await installChromium();
       this.context = await chromium.launchPersistentContext(sessionDir, launchOpts);
     }
 
@@ -166,9 +227,16 @@ class DeepSeekBrowser {
       Object.defineProperty(navigator, 'webdriver', { get: () => false });
     });
 
-    await this._navigate(config.DEEPSEEK_URL);
-    await this._ensureLoggedIn();
+    try {
+      await this._navigate(config.DEEPSEEK_URL);
+      await this._ensureLoggedIn();
+    } catch (err) {
+      // Don't leave a half-started Chromium holding the profile lock: a later relaunch must work.
+      await this.close();
+      throw err;
+    }
 
+    setStatus({ headless: config.HEADLESS });
     logger.success('Browser ready!');
   }
 
@@ -178,10 +246,10 @@ class DeepSeekBrowser {
     try { await this.context?.close(); } catch {}
   }
 
-  /** Restart the browser in headless / headed mode (session dir is kept) */
-  async relaunch(headless) {
-    config.HEADLESS = headless;
+  /** Restart the browser with the current config (headless, proxy, session dir) */
+  async relaunch() {
     await this.close();
+    this.chatPages.clear();
     this._closed = false;
     await this.launch();
   }
@@ -262,46 +330,20 @@ class DeepSeekBrowser {
 
     if (needsLogin) {
       if (config.HEADLESS) {
-        throw new Error('Login required — run without --headless once to log in (session is saved).');
+        throw new Error('Login required — turn Headless off in Settings, log in once, then switch it back (the session is saved).');
       }
-      this._printLoginBanner();
-      await this._waitForEnter();
+      logger.warn('Login required: log in to DeepSeek in the browser window, then click "I\'m logged in" in the panel.');
+      const closed = new Promise((_, reject) =>
+        this.context.once('close', () => reject(new Error('The browser was closed before login finished.'))));
+      setStatus({ loginRequired: true });
+      try {
+        await Promise.race([new Promise(resolve => { loginWaiter = resolve; }), closed]);
+      } finally {
+        loginWaiter = null;
+        setStatus({ loginRequired: false });
+      }
       await this.page.waitForTimeout(2_000);
     }
-  }
-
-  _printLoginBanner() {
-    console.log('');
-    logger.warn('╔══════════════════════════════════════════════╗');
-    logger.warn('║  🔐  LOGIN REQUIRED                          ║');
-    logger.warn('║                                              ║');
-    logger.warn('║  1. Log in to DeepSeek in the browser window ║');
-    logger.warn('║  2. Return here and press  ENTER  to continue║');
-    logger.warn('╚══════════════════════════════════════════════╝');
-    console.log('');
-  }
-
-  async _waitForEnter() {
-    return new Promise(resolve => {
-      const stdin   = process.stdin;
-      const wasRaw  = stdin.isRaw;
-      const wasPaused = stdin.readableFlowing !== true;
-
-      if (stdin.isTTY) stdin.setRawMode(false);
-      stdin.resume();
-
-      const handler = chunk => {
-        const s = chunk.toString();
-        if (s.includes('\n') || s.includes('\r')) {
-          stdin.removeListener('data', handler);
-          if (stdin.isTTY && wasRaw) stdin.setRawMode(true);
-          if (wasPaused)            stdin.pause();
-          resolve();
-        }
-      };
-
-      stdin.on('data', handler);
-    });
   }
 
   // ── Sending Messages ───────────────────────────────────────────────────────
@@ -312,6 +354,7 @@ class DeepSeekBrowser {
   }
 
   async sendMessage(text, { signal } = {}) {
+    this._lastSentText = text;
     this._checkAbort(signal);
     if (this.rateLimiter) await this.rateLimiter.take(signal);
     this._checkAbort(signal);
@@ -349,7 +392,8 @@ class DeepSeekBrowser {
     await this.page.waitForTimeout(config.SEND_DELAY);
     this._checkAbort(signal);
     this._responseSelector = null;
-    this._responseBaseline = await this._getMessageCount();
+    await this._markSeen();
+    this._sent = true;
     this._checkAbort(signal);
 
     // Try send button, fall back to Enter
@@ -402,6 +446,7 @@ class DeepSeekBrowser {
     let where = '';
     try {
       const shot = path.join(os.homedir(), '.deepseek-agent', 'logs', `input-missing-${Date.now()}.png`);
+      fs.mkdirSync(path.dirname(shot), { recursive: true });
       where = `\n  Page URL: ${this.page.url()}`;
       await this.screenshot(shot);
       where += `\n  Screenshot: ${shot}`;
@@ -409,8 +454,7 @@ class DeepSeekBrowser {
     throw new Error(
       'Cannot find the DeepSeek chat input box.' + where + '\n' +
       '  → Make sure the page is fully loaded and you are logged in.\n' +
-      '  → Run with --debug to inspect DOM selectors.\n' +
-      '  → Run: deepseek-agent --calibrate to inspect the page.'
+      '  → Run: npm run calibrate to inspect the page.'
     );
   }
 
@@ -435,18 +479,18 @@ class DeepSeekBrowser {
    * Wait until DeepSeek finishes generating and return the response text.
    *
    * Algorithm:
-   *  1. Use the assistant-message count captured before submission.
-   *  2. Wait until a new message appears (count goes up).
+   *  1. Replies present before submission were marked data-dsa-seen.
+   *  2. Wait until an unmarked reply appears.
    *  3. Poll the last message text every 500 ms.
    *  4. When the text has not changed for STABLE_DELAY ms AND
    *     no stop/loading indicator is visible → done.
    */
   async waitForResponse(expectNew = true, { signal } = {}) {
     const timeout = config.RESPONSE_TIMEOUT;
-    if (this._responseBaseline == null) throw new Error('No message has been sent in this chat.');
+    if (!this._sent) throw new Error('No message has been sent in this chat.');
     let deadline = Date.now() + timeout;
     let lastText = '', stableStart = null, busyRetries = 0;
-    // Re-reads use the same pre-send baseline, never a count captured after submission.
+    // Replies present before submit carry data-dsa-seen; re-reads work because marks are only set on send.
     let appeared = !expectNew;
     try {
       while (Date.now() < deadline) {
@@ -462,8 +506,12 @@ class DeepSeekBrowser {
           continue;
         }
 
-        const count = await this._getMessageCount();
-        if (count <= this._responseBaseline) {
+        // A banner left over from before, or one next to a reply that did finish, is not a failed turn: read the reply first.
+        if (await this._hitLimit() && !(await this._getMessageCount() > 0 && !await this._isGenerating())) {
+          throw Object.assign(new Error('DeepSeek rate limit'), { code: 'RATE_LIMIT' });
+        }
+
+        if (await this._getMessageCount() === 0) {
           await this.page.waitForTimeout(400);
           continue;
         }
@@ -479,7 +527,6 @@ class DeepSeekBrowser {
           this._checkAbort(signal);
           if (!generating && !looksIncompleteToolCall(text)) return this._cleanText(text);
         }
-        logger.thinking(`Receiving response  (${text.length} chars)`);
         await this.page.waitForTimeout(500);
       }
       this._checkAbort(signal);
@@ -487,32 +534,42 @@ class DeepSeekBrowser {
     } catch (err) {
       if (this.abort || signal?.aborted) await this._clickStop();
       throw err;
-    } finally {
-      logger.clearLine();
     }
   }
 
   // ── DOM Extraction ─────────────────────────────────────────────────────────
 
-  /** Count how many "response" blocks are visible */
-  async _getMessageCount() {
-    const result = await this.page.evaluate(({ candidates, userSelector }) => {
+  _replyCandidates() {
+    return this._responseSelector ? [this._responseSelector] : [...SEL.assistantContent, ...SEL.assistantMessage];
+  }
+
+  /** Mark every reply currently in the DOM so only later ones count as new. */
+  async _markSeen() {
+    await this.page.evaluate(({ candidates, userSelector, thinkSelector }) => {
       for (const sel of candidates) {
-        const els = [...document.querySelectorAll(sel)].filter(el => !el.closest(userSelector));
-        if (els.length > 0) return { selector: sel, count: els.length };
+        for (const el of document.querySelectorAll(sel)) {
+          if (!el.closest(userSelector) && !el.closest(thinkSelector)) el.dataset.dsaSeen = '1';
+        }
+      }
+    }, { candidates: [...SEL.assistantContent, ...SEL.assistantMessage], userSelector: USER_MESSAGE, thinkSelector: THINK_BLOCK });
+  }
+
+  /** Count reply blocks that appeared after the last send (unmarked). Think blocks never count. */
+  async _getMessageCount() {
+    const result = await this.page.evaluate(({ candidates, userSelector, thinkSelector }) => {
+      for (const sel of candidates) {
+        const els = [...document.querySelectorAll(sel)].filter(el => !el.closest(userSelector) && !el.closest(thinkSelector));
+        if (els.length > 0) return { selector: sel, count: els.filter(el => !el.dataset.dsaSeen).length };
       }
       return { count: 0 };
-    }, {
-      candidates: this._responseSelector ? [this._responseSelector] : [...SEL.assistantContent, ...SEL.assistantMessage],
-      userSelector: USER_MESSAGE,
-    });
+    }, { candidates: this._replyCandidates(), userSelector: USER_MESSAGE, thinkSelector: THINK_BLOCK });
     if (result.selector) this._responseSelector = result.selector;
     return result.count;
   }
 
   /** Extract the text of the last assistant message — including code blocks */
   async _extractLastMessage() {
-    return await this.page.evaluate(({ directSelectors, userSelector }) => {
+    return await this.page.evaluate(({ directSelectors, userSelector, thinkSelector }) => {
 
       // ── Helper: get all text including code blocks ────────────────────────
       // Walks the DOM and reconstructs text, re-adding fence markers for code
@@ -533,7 +590,7 @@ class DeepSeekBrowser {
           // Buttons (Copy / Download / Run…) are UI chrome, not content
           if (tag === 'button') return;
 
-          // Tables → markdown pipe rows so the terminal can render them
+          // Tables → markdown pipe rows so the panel can render them
           if (tag === 'table') {
             const cell = c => (c.innerText || '').replace(/\s*\n\s*/g, ' ').replace(/\|/g, '\\|').trim();
             const rows = Array.from(node.querySelectorAll('tr')).map(tr =>
@@ -595,7 +652,7 @@ class DeepSeekBrowser {
 
       // ── Attempt 1: Specific assistant-message selectors ──────────────────
       for (const sel of directSelectors) {
-        const els = [...document.querySelectorAll(sel)].filter(el => !el.closest(userSelector));
+        const els = [...document.querySelectorAll(sel)].filter(el => !el.closest(userSelector) && !el.closest(thinkSelector));
         if (els.length > 0) {
           // An empty new reply must not fall back to an older, nonempty message.
           return getFullText(els[els.length - 1]);
@@ -630,7 +687,7 @@ class DeepSeekBrowser {
       }
 
       return '';
-    }, { directSelectors: this._responseSelector ? [this._responseSelector] : SEL.assistantContent, userSelector: USER_MESSAGE });
+    }, { directSelectors: this._responseSelector ? [this._responseSelector] : SEL.assistantContent, userSelector: USER_MESSAGE, thinkSelector: THINK_BLOCK });
   }
 
   /** Click DeepSeek's "stop generating" button if it is showing */
@@ -647,26 +704,60 @@ class DeepSeekBrowser {
   async _handleServerBusy(signal) {
     // Only short, visible elements outside chat markdown/code count — the model's own
     // reply (or files it read) can contain the phrase and must not trigger this.
-    const busy = await this.page.evaluate(re => {
+    // `afterUser`: banner sits after the last user message in DOM order (and not inside it), so
+    // it belongs to the current turn; an older banner from a previous turn precedes the last user message.
+    const { any, afterUser } = await this.page.evaluate(({ re, userSelector }) => {
       const rx = new RegExp(re, 'i');
-      return Array.from(document.querySelectorAll('div, span, p')).some(el => {
-        if (el.children.length > 3 || el.offsetParent === null) return false;
-        if (el.closest('[class*="markdown"], pre, code, textarea, nav, [class*="sidebar"]')) return false;
+      const users = [...document.querySelectorAll(userSelector)];
+      const lastUser = users[users.length - 1];
+      let any = false, afterUser = false;
+      for (const el of document.querySelectorAll('div, span, p')) {
+        if (el.children.length > 3 || el.offsetParent === null) continue;
+        if (el.closest('[class*="markdown"], pre, code, textarea, nav, [class*="sidebar"]')) continue;
         const t = (el.innerText || '').trim();
-        return t.length > 0 && t.length < 150 && rx.test(t);
-      });
-    }, BUSY_RE.source);
-    if (!busy) return false;
+        if (!t.length || t.length >= 150 || !rx.test(t)) continue;
+        any = true;
+        if (lastUser && !lastUser.contains(el) &&
+            (lastUser.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)) afterUser = true;
+      }
+      return { any, afterUser };
+    }, { re: BUSY_RE.source, userSelector: USER_MESSAGE });
+    if (!any) return false;
 
     // The banner stays in the chat after Continue is clicked, so the real signal is the
     // "Continue" button itself: it exists only while the stream is actually stopped.
     const btn = this.page.getByRole('button', { name: /^continue$/i }).last();
-    if (!await btn.isVisible().catch(() => false)) return false;
+    if (!await btn.isVisible().catch(() => false)) {
+      // No Continue button: if the banner is under our just-sent message and no reply has
+      // started, the send itself failed — re-send the same text.
+      if (!afterUser || !this._lastSentText || await this._getMessageCount() > 0) return false;
+      logger.warn('DeepSeek: server unavailable on send — resending...');
+      await this.page.waitForTimeout(config.BUSY_RETRY_DELAY);
+      this._checkAbort(signal);
+      await this.sendMessage(this._lastSentText, { signal });
+      return true;
+    }
 
     logger.warn('DeepSeek: server unavailable — clicking Continue...');
     this._checkAbort(signal);
     try { await btn.click({ timeout: 3_000 }); } catch {}
     return true;
+  }
+
+  /** True if a short, visible banner in the CURRENT turn (after the last user message) announces a rate / usage limit */
+  async _hitLimit() {
+    try { return await this.page.evaluate(({ re, userSelector }) => {
+      const rx = new RegExp(re, 'i');
+      const users = document.querySelectorAll(userSelector);
+      const lastUser = users[users.length - 1]; // none found: scan the whole page (old behaviour)
+      return Array.from(document.querySelectorAll('div, span, p')).some(el => {
+        if (el.children.length > 3 || el.offsetParent === null) return false;
+        if (el.closest('[class*="markdown"], pre, code, textarea, nav, [class*="sidebar"]') || el.closest(userSelector)) return false;
+        if (lastUser && !(lastUser.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)) return false;
+        const t = (el.innerText || '').trim();
+        return t.length > 0 && t.length < 150 && rx.test(t);
+      });
+    }, { re: LIMIT_RE.source, userSelector: USER_MESSAGE }); } catch { return false; }
   }
 
   /** True if DeepSeek is still streaming / generating */
@@ -698,50 +789,6 @@ class DeepSeekBrowser {
 
   // ── Debug / Calibration Utilities ─────────────────────────────────────────
 
-  /**
-   * Dump useful DOM information to stdout.
-   * Called by `deepseek-agent --calibrate`.
-   */
-  async dumpDebugInfo() {
-    const info = await this.page.evaluate(() => {
-      const classFreq = {};
-      document.querySelectorAll('*').forEach(el => {
-        el.classList.forEach(c => {
-          if (c.match(/message|chat|input|send|stop|markdown|content|assistant|user|bot/i)) {
-            classFreq[c] = (classFreq[c] || 0) + 1;
-          }
-        });
-      });
-
-      const inputs = Array.from(document.querySelectorAll('textarea, [contenteditable]')).map(e => ({
-        tag         : e.tagName,
-        id          : e.id || null,
-        class       : e.className?.slice(0, 80) || null,
-        placeholder : e.placeholder || null,
-        editable    : e.isContentEditable,
-        visible     : e.offsetParent !== null,
-      }));
-
-      return {
-        url    : window.location.href,
-        title  : document.title,
-        classes: Object.entries(classFreq).sort((a, b) => b[1] - a[1]).slice(0, 40),
-        inputs,
-      };
-    });
-
-    console.log('\n' + '═'.repeat(60));
-    console.log('  DOM DEBUG INFO');
-    console.log('═'.repeat(60));
-    console.log('URL   :', info.url);
-    console.log('Title :', info.title);
-    console.log('\nInput elements:');
-    info.inputs.forEach(i => console.log(' ', JSON.stringify(i)));
-    console.log('\nMatching CSS classes (by frequency):');
-    info.classes.forEach(([cls, count]) => console.log(`  ${String(count).padStart(3)}x  .${cls}`));
-    console.log('═'.repeat(60) + '\n');
-  }
-
   /** Take a screenshot (for debugging) */
   async screenshot(filePath = path.join(os.tmpdir(), 'deepseek-agent-debug.png')) {
     await this.page.screenshot({ path: filePath, fullPage: false });
@@ -751,3 +798,7 @@ class DeepSeekBrowser {
 
 module.exports = DeepSeekBrowser;
 module.exports.assertProfileFree = assertProfileFree;
+module.exports.resolveLogin = resolveLogin;
+module.exports.proxyOption = proxyOption;
+module.exports.installChromium = installChromium;
+module.exports.LIMIT_RE = LIMIT_RE;

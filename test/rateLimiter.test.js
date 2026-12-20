@@ -32,3 +32,29 @@ test('concurrent callers share the per-second and per-minute budget', async () =
   controller.abort();
   assert.equal((await settled).filter(r => r.status === 'rejected').length, 2);
 });
+
+test('setLimits changes the live limiter and keeps its history; bad values throw', async () => {
+  const limiter = new RateLimiter({ perSec: 1, perMin: 1 });
+  await limiter.take();
+  limiter.setLimits({ perSec: 5, perMin: 5 });
+  await limiter.take(); // would have blocked for a minute under the old cap
+  assert.equal(limiter.hits.length, 2);
+  assert.throws(() => limiter.setLimits({ perSec: 0, perMin: 1 }), /positive integers/);
+  assert.equal(limiter.perSec, 5);
+});
+
+test('SubagentPool re-reads SUBAGENT_RATE for the existing limiter', () => {
+  const config = require('../src/config');
+  const { SubagentPool } = require('../src/subagents');
+  const old = config.SUBAGENT_RATE;
+  try {
+    const main = {};
+    const pool = new SubagentPool(main);
+    config.SUBAGENT_RATE = { perSec: 7, perMin: 77 };
+    pool._syncLimits();
+    assert.deepEqual([main.rateLimiter.perSec, main.rateLimiter.perMin], [7, 77]);
+    const injected = new RateLimiter({ perSec: 1, perMin: 1 }); // injected limiters keep their own caps
+    new SubagentPool({ rateLimiter: injected })._syncLimits();
+    assert.equal(injected.perSec, 1);
+  } finally { config.SUBAGENT_RATE = old; }
+});

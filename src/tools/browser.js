@@ -2,7 +2,7 @@
 'use strict';
 
 const config       = require('../config');
-const { truncate } = require('./util');
+const { truncate, abortable } = require('./util');
 
 // host = the DeepSeekBrowser (its context is read lazily, so /headless relaunch just works)
 // tab  = the page the browser_* tools act on
@@ -153,7 +153,8 @@ const tools = {
         if (url === 'back')         await p.goBack();
         else if (url === 'forward') await p.goForward();
         else {
-          const target = /^[a-z][\w+.-]*:/i.test(url) ? url : 'https://' + url;
+          // "localhost:3000" has no scheme; "https://…", "about:blank", "file:///…" do
+          const target = /^([a-z][\w+.-]*:\/\/|about:|data:)/i.test(url) ? url : 'https://' + url;
           const res    = await p.goto(target, { waitUntil: 'domcontentloaded' });
           status       = res ? res.status() : 0;
         }
@@ -356,6 +357,17 @@ const tools = {
   },
 
 };
+
+// The browser_* tools share ONE tab (and one CDP attachment) per process. Two subagents — or a subagent and
+// the main agent — using it would navigate each other's page, so subagents are refused up front.
+// Every call also stops promptly on the user's stop signal.
+for (const tool of Object.values(tools)) {
+  const run = tool.execute;
+  tool.execute = async (args, ctx = {}) => {
+    if (ctx.isSubagent) throw new Error('browser_* tools are not available to subagents (one shared browser tab). Use read_url / http_request for web content, or say in your final answer that the parent must do the browser step.');
+    return abortable(run(args, ctx), ctx.signal);
+  };
+}
 
 async function disconnect() {
   const browser = web.cdp;

@@ -7,6 +7,33 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+### Added
+- The panel opens in its own app-mode Chromium window (`--app`, profile in `~/.deepseek-agent/panel-window`); closing it quits the app. Falls back to the system browser if Chromium is missing; `--browser` forces the system browser
+- Linux AppImage: `npm run build:appimage` -> `dist/DeepSeek_Agent-<version>-x86_64.AppImage` (bundles Node; Chromium is downloaded on first launch)
+
+## [1.3.0] — 2026-12-20
+
+### Added
+- **Local web panel** (`src/server.js`, `src/web/`): Chat, Graph, Settings and Profiles tabs; runs on `127.0.0.1` (`PANEL_PORT`, default 7788), opened automatically on Linux, Windows and macOS. Protected by a per-start token and `Host` header checks
+- Chat with agent selector, collapsible tool calls, `ask_user` cards, per-agent todo list, Stop / Continue / New chat, and History with resume
+- Interaction graph of agents (main, subagents, failover chains) with live status
+- Profiles (`~/.deepseek-agent/profiles.json`): each has its own browser session and settings overrides; one active at a time, switched manually
+- `PROXY` setting for the browser, `EXTRA_INSTRUCTIONS` appended to the system prompt, `PANEL_PORT`
+- Fault tolerance: rate-limit banner detection; a failed subagent (or the main agent after a rate limit) restarts in a fresh chat on the same account with a local progress summary and the system prompt. `SUBAGENT_RETRIES` (default 2), `SUBAGENT_RETRY_DELAY` (default 30000 ms, doubles each attempt)
+- New tools: `ask_user`, `todo_write`, `multi_edit`, `move_file`, `copy_file`, `make_directory`, `git_status`, `git_diff`, `git_log`, `http_request`
+
+### Changed
+- Login now completes with the "I'm logged in" button in the panel instead of pressing Enter in the terminal
+- System prompt and subagent-mode prompt reviewed: panel instead of terminal, live subagent limits, how to write subtask briefs, planning guidance with `todo_write`
+- Settings are layered: defaults, global config, project config, active profile
+- Subagent output is shown per agent in the panel instead of `[sub i/n]` terminal tags
+
+### Removed
+- The terminal UI (`src/ui.js`, input box, slash commands) and ANSI terminal output
+- CLI flags `--interactive`, `--headless`, `--debug`, `--subagents`, `--save-log`, `--calibrate`, `-t`/`--task`; only `--dir` and `--port` remain (calibration: `npm run calibrate`)
+
 ## [1.2.0] — 2026-11-06
 
 ### Added

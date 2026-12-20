@@ -35,41 +35,44 @@ test('invalid rate configuration fails with the field name', () => {
   }
 });
 
-test('CLI --dir selects the project before configuration loads and CLI flags win', t => {
+test('CLI --dir selects the project before configuration loads; bad arguments fail', t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsa-config-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const launch = path.join(tmp, 'launch'), target = path.join(tmp, 'target'), home = path.join(tmp, 'user');
   for (const dir of [launch, target, path.join(home, '.deepseek-agent')]) fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(launch, 'deepseek-agent.config.json'), JSON.stringify({ MAX_ITERATIONS: 11 }));
-  fs.writeFileSync(path.join(target, 'deepseek-agent.config.json'), JSON.stringify({ MAX_ITERATIONS: 99, HEADLESS: false, WORKING_DIR: launch }));
+  fs.writeFileSync(path.join(target, 'deepseek-agent.config.json'), JSON.stringify({ MAX_ITERATIONS: 99, WORKING_DIR: launch }));
   fs.writeFileSync(path.join(home, '.deepseek-agent/config.json'), JSON.stringify({ MAX_OUTPUT_LENGTH: 777 }));
   const preload = path.join(tmp, 'preload.cjs');
   fs.writeFileSync(preload, `
     const Module = require('module'), original = Module._load;
     require('os').homedir = () => ${JSON.stringify(home)};
     Module._load = function(name, parent, ...rest) {
-      if (name === './agent' && parent.filename === ${JSON.stringify(path.join(root, 'src/index.js'))}) return class {
+      const fromIndex = parent && parent.filename === ${JSON.stringify(path.join(root, 'src/index.js'))};
+      if (fromIndex && name === './server') return { start: async (agent, o) => { console.log('PORT=' + o.port); return { close: async () => {} }; } };
+      if (fromIndex && name === './agent') return class {
+        publishStatus() {}
         async init() { console.log('CONFIG=' + JSON.stringify(require(${JSON.stringify(path.join(root, 'src/config.js'))}))); }
-        async run() {}
         async shutdown() {}
       };
       return original.call(this, name, parent, ...rest);
     };
   `);
-  const args = ['--require', preload, path.join(root, 'src/index.js')];
-  const out = spawnSync(process.execPath, [...args, '--dir', target, '--headless', '--debug', '--subagents', 'test'], { cwd: launch, encoding: 'utf8' });
-  assert.equal(out.status, 0, out.stderr + out.stdout);
-  const loaded = JSON.parse(out.stdout.match(/^CONFIG=(.*)$/m)[1]);
+  const run = args => spawnSync(process.execPath, ['--require', preload, path.join(root, 'src/index.js'), ...args], { cwd: launch, encoding: 'utf8' });
+  const ok = run(['--dir', target, '--port', '7801']);
+  assert.equal(ok.status, 0, ok.stderr + ok.stdout);
+  const loaded = JSON.parse(ok.stdout.match(/^CONFIG=(.*)$/m)[1]);
   assert.equal(loaded.MAX_ITERATIONS, 99);
   assert.equal(loaded.MAX_OUTPUT_LENGTH, 777);
   assert.equal(loaded.WORKING_DIR, target);
-  assert.equal(loaded.HEADLESS, true);
-  assert.equal(loaded.DEBUG, true);
-  assert.equal(loaded.SUBAGENTS_ENABLED, true);
-  const bad = spawnSync(process.execPath, [...args, '--dir', preload, 'test'], { cwd: launch, encoding: 'utf8' });
-  assert.equal(bad.status, 1);
-  assert.match(bad.stdout, /not a directory/);
-  const missing = spawnSync(process.execPath, [...args, '--dir'], { cwd: launch, encoding: 'utf8' });
-  assert.equal(missing.status, 1);
-  assert.match(missing.stdout, /requires a directory/);
+  assert.match(ok.stdout, /^PORT=7801$/m);
+  assert.match(run(['--dir', preload]).stderr, /not a directory/);
+  assert.match(run(['--dir']).stderr, /requires a directory/);
+  assert.match(run(['--port', 'x']).stderr, /requires a port/);
+  assert.match(run(['--headless']).stderr, /Unknown argument/);
+});
+
+test('new reliability and panel defaults exist', () => {
+  const c = loadConfig({}, {});
+  assert.deepEqual([c.PANEL_PORT, c.PROXY, c.SUBAGENT_RETRIES, c.SUBAGENT_RETRY_DELAY, c.EXTRA_INSTRUCTIONS], [7788, '', 2, 30000, '']);
 });
