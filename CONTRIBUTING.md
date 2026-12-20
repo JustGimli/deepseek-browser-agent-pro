@@ -9,7 +9,8 @@ git clone https://github.com/JustGimli/deepseek-browser-agent-pro
 cd deepseek-browser-agent-pro
 npm install
 npx playwright install chromium
-node src/index.js
+npm test
+npm start            # or: node src/index.js [--dir <path>] [--browser]
 ```
 
 ## Project Structure
@@ -28,6 +29,8 @@ node src/index.js
 | `src/server.js`, `src/web/` | Local web panel: HTTP/SSE server and vanilla-JS frontend |
 | `src/events.js` | Event bus between the agent and the panel |
 | `src/profiles.js` | Profiles and the settings schema |
+| `src/workdir.js` | Folder picker listing and last/recent working folders |
+| `scripts/`, `packaging/` | AppImage build (`npm run build:appimage`) and its AppRun / .desktop / icon |
 
 ## Adding a New Tool
 
@@ -75,7 +78,7 @@ Open a GitHub issue and include:
 ## Good First Issues
 
 - Adding Windows path compatibility
-- Writing a test suite
+- More tests for browser DOM handling (`src/browser.js`)
 - Improving error messages
 - Adding new tools (database access, image generation, etc.)
 

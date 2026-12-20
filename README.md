@@ -11,7 +11,7 @@
 
 It drives a real browser to talk to [DeepSeek](https://chat.deepseek.com), giving you a Claude Code / Cursor-style coding agent powered by DeepSeek's models at zero cost. The agent edits files, runs commands, browses the web in its own browser tab and can use any [MCP](https://modelcontextprotocol.io) server.
 
-[Installation](#-installation) · [Quick Start](#-quick-start) · [Usage](#-usage) · [Web panel](#-web-panel) · [Profiles](#-profiles) · [Fault tolerance](#-fault-tolerance) · [Configuration](#-configuration) · [Tools](#-available-tools) · [Subagents](#-subagents) · [MCP servers](#-mcp-servers) · [Contributing](#-contributing)
+[Installation](#-installation) · [Desktop app](#-desktop-app-linux-appimage) · [Quick Start](#-quick-start) · [Usage](#-usage) · [Web panel](#-web-panel) · [Profiles](#-profiles) · [Fault tolerance](#-fault-tolerance) · [Configuration](#-configuration) · [Tools](#-available-tools) · [Subagents](#-subagents) · [MCP servers](#-mcp-servers) · [Contributing](#-contributing)
 
 ---
 
@@ -55,7 +55,38 @@ npm install -g deepseek-browser-agent-pro
 > Chromium downloads automatically after install (~150 MB, one time only).
 > If it was skipped (CI, offline): `npx playwright install chromium`.
 
-**Requirements:** Node.js ≥ 18, a free [DeepSeek](https://chat.deepseek.com) account. Works on Linux, Windows and macOS (the panel opens with `xdg-open`, `start` or `open`).
+**Requirements:** Node.js ≥ 18, a free [DeepSeek](https://chat.deepseek.com) account. Works on Linux, Windows and macOS. The panel opens in its own Chromium app window; with `--browser` (or before Chromium is downloaded) the system browser is used (`xdg-open`, `start` or `open`).
+
+---
+
+## 🐧 Desktop app (Linux AppImage)
+
+Build a single-file app that bundles Node (needs `curl`, `npm`, `tar`, `xz`; downloads Node and appimagetool into `build/cache/`):
+
+```bash
+npm run build:appimage        # -> dist/DeepSeek_Agent-<version>-x86_64.AppImage
+chmod +x dist/DeepSeek_Agent-*.AppImage
+./dist/DeepSeek_Agent-*.AppImage [--dir <path>]
+```
+
+Chromium is not bundled: it is downloaded into `~/.cache/ms-playwright` on first launch (the panel opens in the system browser until then).
+
+To add it to the desktop menu:
+
+```bash
+mkdir -p ~/Applications ~/.local/share/applications ~/.local/share/icons/hicolor/scalable/apps
+cp dist/DeepSeek_Agent-*.AppImage ~/Applications/DeepSeek_Agent.AppImage
+cp packaging/deepseek-agent.svg ~/.local/share/icons/hicolor/scalable/apps/deepseek-agent.svg
+cat > ~/.local/share/applications/deepseek-agent.desktop <<EOF
+[Desktop Entry]
+Type=Application
+Name=DeepSeek Agent
+Exec=$HOME/Applications/DeepSeek_Agent.AppImage
+Icon=deepseek-agent
+Terminal=false
+Categories=Development;
+EOF
+```
 
 ---
 
@@ -66,28 +97,29 @@ npm install -g deepseek-browser-agent-pro
 cd ~/my-project
 dsa
 ```
-This starts the web panel on `127.0.0.1` and opens it in your default browser. The terminal only prints the panel URL — everything else happens in the panel.
+This starts the web panel on `127.0.0.1` and opens it in its own app window; the current directory becomes the start working folder. The terminal only prints the panel URL — everything else happens in the panel.
 
 **2. Log in (first run, once per profile):** a Chromium window opens on chat.deepseek.com. Log in to your DeepSeek account there, then click **"Я залогинился / I'm logged in"** in the panel. The session is saved.
 
-**3. Give it a task** in the panel's Chat tab.
+**3. Pick the working folder** with the folder chip above the input (optional, see [Web panel](#-web-panel)), then **give it a task** in the panel's Chat tab.
 
 ---
 
 ## 💻 Usage
 
 ```
-dsa [--dir <path>] [--port <n>]      (same as deepseek-agent)
+dsa [--dir <path>] [--port <n>] [--browser]      (same as deepseek-agent)
 
-  -d, --dir <path>     Project directory (default: current directory)
+  -d, --dir <path>     Start working folder (default: the last used folder, remembered between runs)
   --port <n>           Panel port (default: PANEL_PORT, 7788; the next 10 are tried if busy)
+  --browser            Open the panel in the system browser instead of the app window
 ```
 
 That is all the command line there is: tasks, debug, headless mode and subagents are controlled from the panel. DOM calibration remains `npm run calibrate`.
 
 ```bash
-dsa                                  # current directory
 dsa --dir ~/projects/my-app --port 8080
+dsa --browser                        # system browser instead of the app window
 ```
 
 ---
@@ -96,16 +128,20 @@ dsa --dir ~/projects/my-app --port 8080
 
 Everything the terminal UI used to do lives in the panel (vanilla JS, no CDN, no build step). Tabs:
 
-- **Chat** — pick All / `main` / `sub-n`, watch thoughts, tool calls (collapsible, with results) and final answers. Send a task with Enter (Shift+Enter = new line); text sent while the agent works is delivered with its next step. Buttons: **Stop**, **Continue** (after the step limit), **New chat**, **History** (reopen a saved chat — resume).
+- **Chat** — an empty chat shows only a heading; the working-folder chip sits above the input. Pick All / `main` / `sub-n`, watch thoughts, tool calls (collapsible, with results) and final answers. Send a task with Enter (Shift+Enter = new line); text sent while the agent works is delivered with its next step. Buttons: **Stop**, **Continue** (after the step limit), **New chat**, **History** (reopen a saved chat — resume; each entry shows its folder).
 - **Graph** — agents as nodes (main and subagents), edges for spawn / result / failover, node color by status; click a node to filter the chat to it.
-- **Settings** — a form for the settings below (HEADLESS, MAX_ITERATIONS, WORKING_DIR, subagents, PROXY, EXTRA_INSTRUCTIONS, mcpServers, ...). Saved into the active profile. Changing HEADLESS or PROXY relaunches the browser and is refused while the agent is busy.
+- **Settings** — a form for the settings below (HEADLESS, MAX_ITERATIONS, subagents, PROXY, EXTRA_INSTRUCTIONS, mcpServers, ...). Saved into the active profile. Changing HEADLESS or PROXY relaunches the browser and is refused while the agent is busy.
 - **Profiles** — create, edit, activate and delete profiles, see [Profiles](#-profiles).
 - **ask_user** — when the agent calls `ask_user`, a card with the question (and option buttons or a free-text field) appears inline in the chat.
 - **Todo** — the todo list the agent maintains with `todo_write` is shown beside the chat, per agent.
 
-The status bar shows the profile, step, context usage, headless and subagent state and the working directory. When the chat reaches 90% of the context limit (`CONTEXT_ROLLOVER`), the agent summarizes it and continues in a new chat automatically.
+The status bar shows the profile, step, context usage, headless and subagent state. When the chat reaches 90% of the context limit (`CONTEXT_ROLLOVER`), the agent summarizes it and continues in a new chat automatically.
 
-**Desktop window / AppImage.** By default the panel opens in its own Chromium app window (the one Playwright manages); closing the window quits the agent. Use `--browser` to open the system browser instead (the agent keeps running). On the very first launch, before Chromium is downloaded, the system browser is used. Build a Linux AppImage with `npm run build:appimage` (needs `curl`, `npm`, `tar`, `xz`; downloads Node and appimagetool into `build/cache/`); the result is `dist/DeepSeek_Agent-<version>-x86_64.AppImage`. Chromium is not bundled and is installed into `~/.cache/ms-playwright` on first launch.
+**App window.** By default the panel opens in its own app-mode Chromium window (profile in `~/.deepseek-agent/panel-window`); closing the window quits the agent. Use `--browser` to open the system browser instead (the agent keeps running). If Chromium is missing, the system browser is used. See [Desktop app](#-desktop-app-linux-appimage) for the AppImage.
+
+**Working folder.** The folder the file, shell and git tools operate in is chosen per chat with the chip above the input: it opens a picker with the folder tree, recent folders and a hidden-folders toggle (not in Settings or a profile; `WORKING_DIR` is no longer a setting). It cannot change while the agent is busy; switching it in a chat that already started opens a fresh chat, because the folder is announced in a chat's first message. A saved chat remembers its folder and restores it on resume. `--dir <path>` sets the start folder; otherwise the last used folder is reused (last and recent folders are remembered in `~/.deepseek-agent/state.json`). API: `GET /api/dirs?path=` lists subfolders, `POST /api/workdir {path}` switches.
+
+**Single instance.** Launching the app again while it is running does not start a second copy: it asks the running one (via `~/.deepseek-agent/panel.lock`, mode 0600) to open its window — and to switch to `--dir` if given — then exits.
 
 **Security.** The server listens on `127.0.0.1` only. Each start generates a random token; every API call must carry it. The token never appears on the command line or in the printed URL: the panel is opened with `#code=<one-time code>`, which the page swaps for the token via `POST /api/bootstrap` (single use, valid 120 s; a fresh code is generated each time the window is reopened) and then removes from the address bar. Requests with an unexpected `Host` header are rejected (DNS-rebinding protection). Do not forward the port or share the URL.
 
@@ -181,7 +217,6 @@ be positive integers. Waiting for a send slot can be cancelled with Stop in the 
 | `BUSY_RETRY_DELAY` | `3000` | Ms to wait after each Continue click |
 | `CONTEXT_LIMIT` | `128000` | Model context size (tokens, estimated) |
 | `CONTEXT_ROLLOVER` | `0.9` | Fraction of the limit at which the chat is summarized and restarted |
-| `WORKING_DIR` | current dir | Project the tools operate on (same as `--dir`) |
 | `PANEL_PORT` | `7788` | Port of the web panel (`--port` overrides) |
 | `PROXY` | `""` | DeepSeek browser proxy (not used by `read_url` / `http_request` / `run_command`), `http://user:pass@host:port` or `socks5://…`; empty = direct |
 | `EXTRA_INSTRUCTIONS` | `""` | Text appended to the system prompt of every new chat |
@@ -287,10 +322,13 @@ Everything lives in `~/.deepseek-agent/` in your home directory:
 
 ```
 ~/.deepseek-agent/
-├── session/        ← Browser cookies (login once, runs forever)
+├── session/        ← Browser cookies of the default profile (login once, runs forever)
 ├── profiles/       ← Sessions of other profiles (<name>/session)
-├── profiles.json   ← Profiles and the active one
-├── logs/           ← Output of background commands (bg-*.log)
+├── profiles.json   ← Profiles and the active one (mode 0600)
+├── panel-window/   ← Chromium profile of the panel's app window
+├── panel.lock      ← Running instance: pid, port, secret (mode 0600)
+├── state.json      ← Last and recent working folders
+├── logs/           ← Session logs, background command output (bg-*.log), screenshots
 ├── history.json    ← Chats for History / resume in the panel
 └── config.json     ← Your global settings (optional)
 ```
@@ -309,10 +347,13 @@ npm run calibrate
 ```
 
 ### Login session expired
-The panel shows the login banner: log in in the Chromium window and click "I'm logged in".
+The panel shows the login banner: log in in the Chromium window and click "Я залогинился".
 
 ### Headless says login is required
 Headless needs a saved login. Turn `HEADLESS` off in Settings, log in once, then switch it back on.
+
+### "Another deepseek-agent / Chromium is already using …/session"
+Another copy of the agent (or a Chromium using that profile) is running. Close it, or switch to another profile in the Profiles tab. Since 1.4.0 a second `dsa` / AppImage launch does not fail on this: it opens the running instance's window (and applies `--dir`). The message can still appear if a stray Chromium holds the session folder; end that process.
 
 ### Chromium didn't download automatically
 ```bash
@@ -338,7 +379,7 @@ The warning in the panel log shows the server's last stderr lines. Check that th
 ```
 deepseek-browser-agent-pro/
 ├── src/
-│   ├── index.js          ← Entry point (`--dir`, `--port`): starts the panel and the agent
+│   ├── index.js          ← Entry point (`--dir`, `--port`, `--browser`): single-instance check, starts the panel and the agent
 │   ├── agent.js          ← Core agent loop (send → wait → parse → execute)
 │   ├── browser.js        ← Playwright controller for chat.deepseek.com
 │   ├── tools/            ← Tool registry (index.js) + fs, shell, net, git, interact, browser, subagents tools, util
@@ -350,11 +391,15 @@ deepseek-browser-agent-pro/
 │   ├── config.js         ← Configuration loader (global + per-project)
 │   ├── logger.js         ← Logging; every line becomes a panel event
 │   ├── events.js         ← Event bus between agent and panel
-│   ├── server.js         ← Local HTTP + SSE server for the panel
+│   ├── server.js         ← Local HTTP + SSE server for the panel, app window launcher
 │   ├── profiles.js       ← Profiles and the settings schema
+│   ├── workdir.js        ← Folder picker listing, last/recent folders (state.json)
 │   ├── web/              ← Panel frontend (index.html, app.js, style.css)
 │   ├── calibrate.js      ← DOM selector inspector
 │   └── postinstall.js    ← Auto-downloads Chromium after npm install
+├── scripts/
+│   └── build-appimage.sh ← Builds dist/DeepSeek_Agent-<version>-x86_64.AppImage
+├── packaging/            ← AppImage files: AppRun, deepseek-agent.desktop, deepseek-agent.svg
 ├── test/                 ← node:test unit tests (npm test)
 ├── CHANGELOG.md
 ├── LICENSE
@@ -380,7 +425,7 @@ node src/index.js
 
 ### Areas that need work
 
-- 🧪 **Tests** — parser, file/shell tools, `read_url`, MCP, config, logger, response freshness and agent/subagent cancellation are covered; broader browser-tool and live DeepSeek integration coverage is welcome
+- 🧪 **Tests** — 137 tests cover the parser, tools, web panel server, profiles, failover, working folders and agent control; broader browser-tool and live DeepSeek integration coverage is welcome
 - 🎨 **UI selector resilience** — DeepSeek updates their UI occasionally; better selector strategies are welcome
 - 🔌 **More tools** — image generation, database tools, MCP over HTTP, etc.
 - 🌐 **Other AI frontends** — adapting the browser layer to work with other free AI chats

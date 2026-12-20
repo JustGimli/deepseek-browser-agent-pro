@@ -60,7 +60,7 @@ test('validate rejects wrong types and bad values, accepts json given as a strin
     [{ HEADLESS: 'yes' }, /HEADLESS/], [{ MAX_ITERATIONS: '5' }, /MAX_ITERATIONS/], [{ MAX_ITERATIONS: 0 }, /MAX_ITERATIONS/],
     [{ CONTEXT_ROLLOVER: 1.5 }, /CONTEXT_ROLLOVER/], [{ PROXY: 'not a url' }, /PROXY/], [{ PROXY: 'ftp://h:1' }, /PROXY/],
     [{ SUBAGENT_RATE: { perSec: 0, perMin: 1 } }, /SUBAGENT_RATE/], [{ mcpServers: [] }, /mcpServers/],
-    [{ mcpServers: '{oops' }, /invalid JSON/], [{ WORKING_DIR: path.join(home, 'missing') }, /WORKING_DIR/],
+    [{ mcpServers: '{oops' }, /invalid JSON/],
     [{ EXTRA_INSTRUCTIONS: 5 }, /EXTRA_INSTRUCTIONS/], [{ __proto__x: 1 }, /unknown setting/], ['x', /object/],
   ];
   for (const [v, re] of bad) assert.throws(() => profiles.validate(v), re, JSON.stringify(v));
@@ -86,4 +86,15 @@ test('an unreadable profiles.json is kept as .bad, not silently overwritten', ()
   fs.writeFileSync(f, '{ broken');
   assert.equal(profiles.list().active, 'default');
   assert.equal(fs.readFileSync(f + '.bad', 'utf8'), '{ broken');
+});
+
+test('legacy WORKING_DIR in settings is ignored and never changes the live folder', () => {
+  assert.deepEqual(profiles.validate({ WORKING_DIR: '/nope', MAX_ITERATIONS: 4 }), { MAX_ITERATIONS: 4 });
+  assert.ok(!profiles.KEYS.includes('WORKING_DIR'));
+  const before = config.WORKING_DIR;
+  fs.writeFileSync(path.join(home, '.deepseek-agent', 'profiles.json'), JSON.stringify({
+    active: 'default', profiles: { default: { sessionDir: config.SESSION_DIR, settings: { WORKING_DIR: '/legacy' } } },
+  }));
+  profiles.apply('default');
+  assert.equal(config.WORKING_DIR, before);
 });

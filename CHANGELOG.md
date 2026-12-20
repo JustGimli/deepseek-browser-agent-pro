@@ -9,9 +9,22 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.4.0] — 2026-12-20
+
 ### Added
+- Working folder is chosen per chat (`GET /api/dirs`, `POST /api/workdir`); chats remember their folder, the last folder is reused at start, recent folders are published in the status (`src/workdir.js`, `~/.deepseek-agent/state.json`)
+- Single instance: a second launch opens the running instance's window (and applies `--dir`) instead of failing on the locked browser session (`~/.deepseek-agent/panel.lock`, `POST /api/instance/open`)
 - The panel opens in its own app-mode Chromium window (`--app`, profile in `~/.deepseek-agent/panel-window`); closing it quits the app. Falls back to the system browser if Chromium is missing; `--browser` forces the system browser
 - Linux AppImage: `npm run build:appimage` -> `dist/DeepSeek_Agent-<version>-x86_64.AppImage` (bundles Node; Chromium is downloaded on first launch)
+- Folder picker UI: a chip with the working folder in the composer opens a dialog with the folder tree, recent folders and a hidden-folders toggle
+- History shows each chat's working folder
+
+### Changed
+- `WORKING_DIR` is no longer a profile/panel setting; old stored values are ignored
+- The empty chat shows only the heading; the description and example tasks are gone
+
+### Removed
+- The working-directory item of the status bar (the folder is shown in the composer chip)
 
 ## [1.3.0] — 2026-12-20
 

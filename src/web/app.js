@@ -435,18 +435,11 @@
     afterAppend(live);
   }
 
-  const EXAMPLES = [
-    'Изучи структуру проекта и кратко опиши архитектуру',
-    'Найди ошибки в коде в src/, исправь их и запусти тесты',
-    'Составь план рефакторинга через todo и выполни первый шаг',
-  ];
   function emptyState() {
     if (S.filter) return el('div', { class: 'empty' }, el('p', { text: 'У агента ' + S.filter + ' пока нет сообщений.' }));
     return el('div', { class: 'empty' },
       el('div', { class: 'logo', text: 'DS' }),
-      el('h2', { text: 'Что нужно сделать?' }),
-      el('p', { text: 'Опишите задачу. Агент работает в вашем DeepSeek-аккаунте и сам вызывает инструменты. Ход работы виден здесь.' }),
-      el('div', { class: 'examples' }, ...EXAMPLES.map((t) => el('button', { type: 'button', text: t, onclick: () => { const i = $('input'); i.value = t; autoGrow(); i.focus(); } }))));
+      el('h2', { text: 'Что нужно сделать?' }));
   }
   function renderMessages() {
     const b = box();
@@ -534,7 +527,11 @@
     $('st-headless').textContent = s.headless == null ? '—' : s.headless ? 'headless' : 'окно браузера';
     $('st-subagents').checked = !!s.subagents;
     $('st-subcount').textContent = typeof s.subagents === 'number' && s.subagents > 0 ? String(s.subagents) : '';
-    const wd = $('st-wd'); wd.textContent = s.workingDir || '—'; wd.title = 'Рабочая папка: ' + (s.workingDir || '—');
+    const dc = $('btn-dir');
+    $('dir-text').textContent = shortPath(s.workingDir) || '—';
+    dc.title = busy ? 'Нельзя сменить папку во время работы агента' : 'Рабочая папка чата: ' + (s.workingDir || '—') + ' (нажмите, чтобы сменить)';
+    dc.disabled = busy;
+    if (!dir.home && s.workingDir && !dir.homeAsked) { dir.homeAsked = true; api('GET', '/api/dirs').then((r) => { dir.home = r.home || ''; renderStatus(); }).catch(() => {}); }
     $('login-banner').hidden = !s.loginRequired;
     $('btn-stop').hidden = !busy;
     $('composer').classList.toggle('busy', busy);
@@ -685,7 +682,7 @@
   // ===== settings =====
   const GROUPS = [
     { title: 'Браузер', hint: 'Окно DeepSeek, прокси и ожидание ответа.', keys: ['HEADLESS', 'PROXY', 'RESPONSE_TIMEOUT', 'STABLE_DELAY', 'SEND_DELAY', 'BUSY_MAX_RETRIES', 'BUSY_RETRY_DELAY'] },
-    { title: 'Агент', hint: 'Рабочая папка, лимиты шагов и контекста, свои инструкции.', keys: ['WORKING_DIR', 'MAX_ITERATIONS', 'CONTEXT_LIMIT', 'CONTEXT_ROLLOVER', 'MAX_OUTPUT_LENGTH', 'EXTRA_INSTRUCTIONS'] },
+    { title: 'Агент', hint: 'Лимиты шагов и контекста, свои инструкции.', keys: ['MAX_ITERATIONS', 'CONTEXT_LIMIT', 'CONTEXT_ROLLOVER', 'MAX_OUTPUT_LENGTH', 'EXTRA_INSTRUCTIONS'] },
     { title: 'Субагенты и отказоустойчивость', hint: 'Субагенты работают во вкладках того же аккаунта. При лимите или сбое задача переносится в новый чат вместе с кратким итогом сделанного.', keys: ['SUBAGENTS_ENABLED', 'MAX_SUBAGENTS', 'SUBAGENT_RATE', 'SUBAGENT_RETRIES', 'SUBAGENT_RETRY_DELAY'] },
     { title: 'MCP', hint: 'Внешние MCP-серверы с дополнительными инструментами.', keys: ['mcpServers', 'MCP_START_TIMEOUT', 'MCP_CALL_TIMEOUT'] },
   ];
@@ -861,12 +858,76 @@
       let host = ''; try { host = new URL(h.url).hostname; } catch { /* no url */ }
       const meta = [host, h.chars ? Math.round(h.chars / 1000) + 'k симв.' : '', relTime(h.updated)].filter(Boolean).join(' · ');
       ul.append(el('li', null,
-        el('div', { class: 'info' }, el('div', { class: 'ttl', text: h.title || 'Чат ' + (i + 1), title: h.title || '' }), el('div', { class: 'meta', text: meta })),
+        el('div', { class: 'info' }, el('div', { class: 'ttl', text: h.title || 'Чат ' + (i + 1), title: h.title || '' }), el('div', { class: 'meta', text: meta }), h.dir ? el('div', { class: 'dir', text: shortPath(h.dir), title: h.dir }) : null),
         el('button', { type: 'button', text: 'Открыть', onclick: async () => {
           if (await act('POST', '/api/resume', { index: i }, 'Чат восстановлен')) $('history-dialog').close();
         } })));
     });
     $('history-dialog').showModal();
+  }
+
+  // ===== working folder picker =====
+  const dir = { home: '', homeAsked: false, cur: null, hidden: false, seq: 0 };
+  /** Shorten a path for display: ~ for home, middle ellipsis when long. */
+  function shortPath(p, max = 48) {
+    if (!p) return '';
+    if (dir.home && (p === dir.home || p.startsWith(dir.home + '/') || p.startsWith(dir.home + '\\'))) p = '~' + p.slice(dir.home.length);
+    if (p.length <= max) return p;
+    const k = Math.floor((max - 1) / 2);
+    return p.slice(0, k) + '…' + p.slice(p.length - (max - 1 - k));
+  }
+  function dirRows(ul, names, toPath, label) {
+    ul.textContent = '';
+    for (const n of names) {
+      ul.append(el('li', null, el('button', { type: 'button', title: toPath(n), onclick: () => loadDir(toPath(n)) }, icon('folder'), el('span', { text: label ? label(n) : n }))));
+    }
+  }
+  async function loadDir(p) {
+    const my = ++dir.seq, err = $('dir-err'), list = $('dir-list');
+    err.textContent = '';
+    list.setAttribute('aria-busy', 'true');
+    let r;
+    try { r = await api('GET', '/api/dirs' + (p != null ? '?path=' + encodeURIComponent(p) : '')); }
+    catch (e) { if (my === dir.seq) { err.textContent = e.message; list.removeAttribute('aria-busy'); } return; }
+    if (my !== dir.seq) return;
+    list.removeAttribute('aria-busy');
+    dir.cur = r; dir.home = r.home || dir.home;
+    const pathInput = $('dir-path');
+    pathInput.value = r.path;
+    pathInput.scrollLeft = pathInput.scrollWidth; // long paths: keep the current folder name visible
+    $('dir-up').hidden = r.parent == null;
+    $('dir-ok').disabled = !r.path; // virtual "drives" listing has no path to select
+    renderDirList();
+    const rec = (r.recent || []).filter((x) => x !== r.path);
+    $('dir-recent-title').hidden = !rec.length;
+    dirRows($('dir-recent'), rec, (x) => x, (x) => shortPath(x, 60));
+    list.scrollTop = 0;
+  }
+  function renderDirList() {
+    const r = dir.cur; if (!r) return;
+    const names = [...(r.dirs || []), ...(dir.hidden ? r.hidden || [] : [])].sort((a, b) => a.localeCompare(b));
+    const join = (n) => (r.path === '' ? n : r.path.endsWith(r.sep) ? r.path + n : r.path + r.sep + n);
+    dirRows($('dir-list'), names, join);
+    if (!names.length) $('dir-list').append(el('li', { class: 'none', text: 'Подпапок нет' }));
+  }
+  function openDirPicker() {
+    if (S.status.busy) return;
+    $('dir-note').hidden = !S.messages.some((m) => m.role === 'user');
+    $('dir-list').textContent = '';
+    $('dir-recent-title').hidden = true; $('dir-recent').textContent = '';
+    $('dir-show-hidden').checked = dir.hidden;
+    $('dir-dialog').showModal();
+    loadDir(S.status.workingDir || null);
+    $('dir-path').focus();
+  }
+  async function chooseDir() {
+    const p = dir.cur && dir.cur.path; if (!p) return;
+    const btn = $('dir-ok'); btn.disabled = true;
+    try { await api('POST', '/api/workdir', { path: p }); }
+    catch (e) { $('dir-err').textContent = e.message; btn.disabled = false; return; }
+    btn.disabled = false;
+    $('dir-dialog').close();
+    toast('Папка: ' + shortPath(p), 'ok');
   }
 
   // ===== navigation / composer / wiring =====
@@ -910,6 +971,13 @@
     $('btn-continue').addEventListener('click', () => act('POST', '/api/continue'));
     $('btn-new').addEventListener('click', () => act('POST', '/api/new-chat'));
     $('btn-history').addEventListener('click', openHistory);
+    $('btn-dir').addEventListener('click', openDirPicker);
+    $('dir-close').addEventListener('click', () => $('dir-dialog').close());
+    $('dir-cancel').addEventListener('click', () => $('dir-dialog').close());
+    $('dir-ok').addEventListener('click', chooseDir);
+    $('dir-up').addEventListener('click', () => dir.cur && dir.cur.parent != null && loadDir(dir.cur.parent));
+    $('dir-form').addEventListener('submit', (e) => { e.preventDefault(); loadDir($('dir-path').value.trim()); });
+    $('dir-show-hidden').addEventListener('change', (e) => { dir.hidden = e.target.checked; renderDirList(); });
     $('history-close').addEventListener('click', () => $('history-dialog').close());
     $('confirm-ok').addEventListener('click', () => $('confirm-dialog').close('ok'));
     $('confirm-cancel').addEventListener('click', () => $('confirm-dialog').close('cancel'));

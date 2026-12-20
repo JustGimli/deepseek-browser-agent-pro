@@ -8,6 +8,7 @@ const config                       = require('./config');
 const logger                       = require('./logger');
 const DeepSeekBrowser              = require('./browser');
 const profiles                     = require('./profiles');
+const workdir                      = require('./workdir');
 const { emit, setStatus }          = require('./events');
 const { setTimeout: sleep }        = require('node:timers/promises');
 const { executeTool }              = require('./tools');
@@ -148,6 +149,19 @@ class DeepSeekAgent {
     this._showContext();
   }
 
+  /** Choose the folder the tools operate in; a chat that already started keeps its folder, so a fresh one is opened */
+  async setWorkingDir(dir) {
+    if (this._running) throw new Error('The agent is busy — stop it first.');
+    const resolved = workdir.resolveDir(dir); // throws if not a directory
+    if (resolved === config.WORKING_DIR) return resolved;
+    if (this.conversation.primed || this._chatTask) await this.newChat();
+    config.WORKING_DIR = resolved;
+    workdir.remember(resolved);
+    this.publishStatus();
+    logger.success(`Working folder: ${resolved}`);
+    return resolved;
+  }
+
   /** Saved chats, newest first */
   getHistory() {
     return loadHistory();
@@ -163,6 +177,13 @@ class DeepSeekAgent {
     this.conversation.baseChars = h.chars || 0;
     this._chatTask = h.title;
     this._inbox.length = 0;
+    if (h.dir && fs.existsSync(h.dir) && fs.statSync(h.dir).isDirectory()) {
+      config.WORKING_DIR = h.dir;
+      workdir.remember(h.dir);
+    } else if (h.dir) {
+      logger.warn(`Working folder of this chat no longer exists (${h.dir}) — keeping ${config.WORKING_DIR}`);
+    }
+    this.publishStatus();
     this._setState('idle');
     logger.success(`Resumed: ${h.title}`);
     this._showContext();
@@ -170,7 +191,7 @@ class DeepSeekAgent {
 
   /** Push the slow-changing status fields (profile, headless, subagents, dir) to the panel */
   publishStatus() {
-    this._pub({ profile: profiles.activeName(), headless: config.HEADLESS, subagents: config.SUBAGENTS_ENABLED, workingDir: config.WORKING_DIR });
+    this._pub({ profile: profiles.activeName(), headless: config.HEADLESS, subagents: config.SUBAGENTS_ENABLED, workingDir: config.WORKING_DIR, recentDirs: workdir.recent() });
   }
 
   /** Status bar belongs to the main agent only */
@@ -453,6 +474,7 @@ class DeepSeekAgent {
       if (!/\/a\/chat\/s\//.test(url)) return; // chat not created yet
       const list  = loadHistory();
       const entry = list.find(h => h.url === url) || { url, title: (this._chatTask || '').slice(0, 60) };
+      entry.dir   ||= config.WORKING_DIR;
       entry.chars   = this.conversation.chars;
       entry.updated = new Date().toISOString();
       fs.mkdirSync(path.dirname(HISTORY_FILE), { recursive: true });

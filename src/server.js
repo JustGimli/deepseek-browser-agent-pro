@@ -10,6 +10,7 @@ const { spawn } = require('child_process');
 const config   = require('./config');
 const logger   = require('./logger');
 const profiles = require('./profiles');
+const workdir  = require('./workdir');
 const browser  = require('./browser');
 const { bus, emit, getStatus } = require('./events');
 
@@ -100,7 +101,7 @@ function openUrl(url) {
 }
 
 /** Open the panel in a Chromium app window (the one Playwright manages). Returns true if it started. */
-function openAppWindow(getUrl, onExit) {
+function openAppWindow(getUrl, onExit, { reopen = false } = {}) {
   try {
     const url = getUrl();
     const exe = require('playwright').chromium.executablePath();
@@ -111,6 +112,9 @@ function openAppWindow(getUrl, onExit) {
     ], { stdio: 'ignore', detached: false });
     let failed = false;
     const started = Date.now();
+    // Re-open of a running instance: Chromium hands the URL to its running window and exits at once — that is
+    // neither a shutdown nor a reason to fall back to the system browser.
+    if (reopen) { child.on('error', () => {}); child.unref(); return true; }
     child.on('error', () => { failed = true; openUrl(getUrl()); }); // fallbacks get a fresh single-use code
     // Exiting within seconds means Chromium handed the URL to an already-running window
     // on this profile (e.g. one left over from a crash): keep the app running and open
@@ -131,10 +135,11 @@ function openAppWindow(getUrl, onExit) {
 /**
  * Start the panel. `agent` needs: busy, run, stop, continue, queue, newChat, resume, getHistory,
  * restartBrowser, publishStatus. Resolves { port, token, url, newUrl(), close() }; `url` carries a single-use bootstrap code (`#code=`), never the token.
- * opts: { port, open = true, appWindow = false, onWindowClose } — open=false skips opening and the console line (tests);
+ * opts: { port, open = true, appWindow = false, onWindowClose, instanceSecret } — instanceSecret enables POST /api/instance/open; open=false skips opening and the console line (tests);
  * appWindow opens an app-mode Chromium window (falls back to the OS opener) and calls onWindowClose when it exits.
  */
-async function start(agent, { port = config.PANEL_PORT, open = true, appWindow = false, onWindowClose } = {}) {
+async function start(agent, opts = {}) {
+  const { port = config.PANEL_PORT, open = true, appWindow = false, onWindowClose } = opts;
   const token = crypto.randomBytes(24).toString('hex');
   const tokenBuf = Buffer.from(token);
   let state = newState();
@@ -235,6 +240,9 @@ async function start(agent, { port = config.PANEL_PORT, open = true, appWindow =
     req.on('error', reject);
   });
 
+  /** Show the panel again (second launch): a new app window, or the system opener; never shuts the app down */
+  const reopen = () => { if (!(appWindow && openAppWindow(newUrl, undefined, { reopen: true }))) openUrl(newUrl()); };
+
   // ── API routes ──
   async function api(req, res, url) {
     const { pathname } = url;
@@ -271,6 +279,18 @@ async function start(agent, { port = config.PANEL_PORT, open = true, appWindow =
       idleOnly();
       await resetThen(() => exclusive(() => agent.newChat()));
       return sendJson(res, 200, { ok: true });
+    }
+    if (route('GET', '/api/dirs')) {
+      try { return sendJson(res, 200, { ...workdir.listDirs(url.searchParams.get('path') || ''), recent: workdir.recent(), current: config.WORKING_DIR }); }
+      catch (err) { throw new HttpError(400, err.message); }
+    }
+    if (route('POST', '/api/workdir')) {
+      idleOnly();
+      if (typeof body.path !== 'string' || !body.path.trim()) throw new HttpError(400, 'path is required');
+      let dir;
+      try { dir = workdir.resolveDir(body.path); } catch (err) { throw new HttpError(400, err.message); }
+      if (dir !== config.WORKING_DIR) await resetThen(() => exclusive(() => agent.setWorkingDir(dir))); // may open a fresh chat
+      return sendJson(res, 200, { ok: true, dir });
     }
     if (route('GET', '/api/history')) return sendJson(res, 200, agent.getHistory());
     if (route('POST', '/api/resume')) {
@@ -365,6 +385,20 @@ async function start(agent, { port = config.PANEL_PORT, open = true, appWindow =
         if (!redeem(body.code)) throw new HttpError(401, 'Invalid or expired code');
         return sendJson(res, 200, { token });
       }
+      if (req.method === 'POST' && url.pathname === '/api/instance/open') {
+        // Second launcher click: authenticated by the lock-file secret only; a browser page must never reach it
+        if (origin !== undefined) throw new HttpError(403, 'Bad origin');
+        const given = req.headers['x-instance-secret'];
+        const want = Buffer.from(opts.instanceSecret || '');
+        const got = Buffer.from(typeof given === 'string' ? given : '');
+        if (!want.length || got.length !== want.length || !crypto.timingSafeEqual(got, want)) throw new HttpError(401, 'Bad instance secret');
+        const body = await readJson(req);
+        if (typeof body.dir === 'string' && body.dir) {
+          try { await agent.setWorkingDir(body.dir); } catch (err) { logger.error(`Working folder: ${err.message}`); }
+        }
+        reopen();
+        return sendJson(res, 200, { ok: true });
+      }
       if (!authorized(req, url)) throw new HttpError(401, 'Missing or wrong token');
       await api(req, res, url);
     } catch (err) {
@@ -394,7 +428,7 @@ async function start(agent, { port = config.PANEL_PORT, open = true, appWindow =
   }
 
   return {
-    port: boundPort, token, url, newUrl,
+    port: boundPort, token, url, newUrl, reopen,
     close() {
       clearInterval(heartbeat);
       bus.off('event', onEvent);

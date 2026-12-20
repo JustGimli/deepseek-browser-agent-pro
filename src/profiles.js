@@ -18,7 +18,6 @@ const SCHEMA = [
   ['BUSY_RETRY_DELAY',    'number',  'Busy retry delay (ms)',  'Pause between busy retries.'],
   ['CONTEXT_LIMIT',       'number',  'Context limit (tokens)', 'Estimated context window of the chat.'],
   ['CONTEXT_ROLLOVER',    'number',  'Context rollover',       'Fraction (0-1] of the limit at which the chat is summarized and moved to a new one.'],
-  ['WORKING_DIR',         'string',  'Working directory',      'Directory the file, shell and git tools operate in.'],
   ['SUBAGENTS_ENABLED',   'boolean', 'Subagents enabled',      'Let the agent spawn parallel subagents (tabs of this one account).'],
   ['MAX_SUBAGENTS',       'number',  'Max subagents',          'Most subagents running at once.'],
   ['SUBAGENT_RATE',       'json',    'Send rate',              '{"perSec": 2, "perMin": 120} — shared by all tabs of the account.'],
@@ -54,6 +53,7 @@ function validate(values) {
   if (!isObj(values)) throw new Error('values must be an object');
   const out = {};
   for (const [key, raw] of Object.entries(values)) {
+    if (key === 'WORKING_DIR') continue; // legacy: the folder is chosen per chat now; old stored values are ignored
     const spec = SCHEMA.find(s => s.key === key);
     if (!spec) throw new Error(`${key}: unknown setting`);
     let v = spec.type === 'json' ? parseJson(key, raw) : raw;
@@ -70,10 +70,6 @@ function validate(values) {
         let u;
         try { u = new URL(v); } catch { throw new Error('PROXY: not a valid URL'); }
         if (!/^(https?|socks5):$/.test(u.protocol) || !u.hostname) throw new Error('PROXY: use http://, https:// or socks5:// with a host');
-      }
-      if (key === 'WORKING_DIR') {
-        v = path.resolve(v);
-        if (!fs.existsSync(v) || !fs.statSync(v).isDirectory()) throw new Error('WORKING_DIR: not a directory');
       }
     }
     if (key === 'SUBAGENT_RATE') {

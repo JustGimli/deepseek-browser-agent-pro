@@ -25,6 +25,8 @@
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
     <symbol id="i-fit" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
     <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18h.01"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></symbol>
     <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></symbol>
   </defs>
 </svg>
@@ -46,7 +48,6 @@
       <span class="chip ctx" id="st-ctx" title="Заполнение контекста чата"><span class="ctx-label">ctx</span><span class="bar"><i></i></span><b>—</b></span>
       <span class="chip" id="st-headless" title="Режим браузера (меняется в настройках)">—</span>
       <label class="chip toggle" id="st-sub-wrap" title="Разрешить агенту запускать субагентов"><input type="checkbox" id="st-subagents"><span class="switch" aria-hidden="true"></span><span>субагенты</span><b id="st-subcount"></b></label>
-      <span class="chip wd" id="st-wd" title="Рабочая папка">—</span>
     </header>
 
     <div id="login-banner" role="alert" hidden>
@@ -73,6 +74,7 @@
           <aside id="todos" aria-label="Задачи агента" hidden><h3>Задачи</h3><div id="todo-list"></div></aside>
         </div>
         <form id="composer">
+          <div class="composer-meta"><button type="button" id="btn-dir" class="ghost dir-chip" title="Рабочая папка чата"><svg class="ico"><use href="#i-folder"/></svg><span id="dir-text">—</span></button></div>
           <div class="composer-box">
             <textarea id="input" rows="1" aria-label="Задача или сообщение" placeholder="Опишите задачу…"></textarea>
             <button id="btn-stop" class="danger" type="button" title="Остановить (Esc)" hidden><svg class="ico"><use href="#i-stop"/></svg><span>Стоп</span></button>
@@ -124,6 +126,22 @@
 <dialog id="history-dialog" aria-labelledby="history-title">
   <div class="dlg-head"><h3 id="history-title">История чатов</h3><button class="ghost icon-only" id="history-close" aria-label="Закрыть"><svg class="ico"><use href="#i-x"/></svg></button></div>
   <ul id="history-list" class="hist"></ul>
+</dialog>
+
+<dialog id="dir-dialog" aria-labelledby="dir-title">
+  <div class="dlg-head"><h3 id="dir-title">Рабочая папка чата</h3><button type="button" class="ghost icon-only" id="dir-close" aria-label="Закрыть"><svg class="ico"><use href="#i-x"/></svg></button></div>
+  <p id="dir-note" class="muted dir-note" hidden>Смена папки начнёт новый чат.</p>
+  <form id="dir-form" class="dir-bar" novalidate>
+    <button type="button" id="dir-up" class="ghost" title="На уровень выше"><svg class="ico"><use href="#i-up"/></svg><span>Вверх</span></button>
+    <input id="dir-path" aria-label="Путь к папке" autocomplete="off" spellcheck="false">
+    <button type="submit" class="ghost">Перейти</button>
+  </form>
+  <div class="e" id="dir-err" role="alert"></div>
+  <label class="dir-hidden"><input type="checkbox" id="dir-show-hidden"> Скрытые папки</label>
+  <ul id="dir-list" class="hist dir-list" aria-label="Подпапки"></ul>
+  <h4 id="dir-recent-title" class="dir-sub" hidden>Недавние</h4>
+  <ul id="dir-recent" class="hist dir-list"></ul>
+  <div class="row end"><button type="button" id="dir-cancel" class="ghost">Отмена</button><button type="button" id="dir-ok" class="primary">Выбрать эту папку</button></div>
 </dialog>
 
 <dialog id="confirm-dialog" aria-labelledby="confirm-title">

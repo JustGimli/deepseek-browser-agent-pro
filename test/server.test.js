@@ -26,11 +26,13 @@ function fakeAgent() {
     getHistory: () => [{ title: 't' }],
     restartBrowser: async () => { calls.push(['restart']); },
     publishStatus: () => {},
+    setWorkingDir: async d => { calls.push(['setWorkingDir', d]); config.WORKING_DIR = d; return d; },
   };
 }
 
+const SECRET = 'ab'.repeat(24);
 let panel, agent;
-test.before(async () => { agent = fakeAgent(); panel = await server.start(agent, { port: 7790, open: false }); });
+test.before(async () => { agent = fakeAgent(); panel = await server.start(agent, { port: 7790, open: false, instanceSecret: SECRET }); });
 test.after(async () => { await panel.close(); Object.assign(config, snapshot); fs.rmSync(home, { recursive: true, force: true }); });
 
 function call(method, url, { token = panel.token, host, body, headers = {} } = {}) {
@@ -289,4 +291,41 @@ test('agent eviction drops only finished agents', () => {
   const live = server.newState();
   for (let i = 0; i < 205; i++) server.collect(live, { type: 'agent', id: `r${i}`, status: 'running' });
   assert.equal(live.agents.size, 206, 'running agents are never evicted');
+});
+
+test('/api/dirs lists folders and /api/workdir switches the folder (token required)', async () => {
+  const sub = path.join(home, 'proj'); fs.mkdirSync(path.join(sub, 'a'), { recursive: true });
+  assert.equal((await call('GET', '/api/dirs', { token: null })).status, 401);
+  const r = await call('GET', `/api/dirs?path=${encodeURIComponent(sub)}`);
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.json().dirs, ['a']);
+  assert.equal(r.json().parent, home);
+  assert.ok(Array.isArray(r.json().recent) && r.json().current === config.WORKING_DIR);
+  assert.equal((await call('GET', `/api/dirs?path=${encodeURIComponent(path.join(sub, 'zzz'))}`)).status, 400);
+
+  assert.equal((await call('POST', '/api/workdir', { token: null, body: { path: sub } })).status, 401);
+  assert.equal((await call('POST', '/api/workdir', { body: {} })).status, 400);
+  assert.equal((await call('POST', '/api/workdir', { body: { path: path.join(sub, 'zzz') } })).status, 400);
+  const ok = await call('POST', '/api/workdir', { body: { path: sub } });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(ok.json(), { ok: true, dir: sub });
+  assert.deepEqual(agent.calls.at(-1), ['setWorkingDir', sub]);
+  agent.busy = true;
+  assert.equal((await call('POST', '/api/workdir', { body: { path: path.join(sub, 'a') } })).status, 409);
+  agent.busy = false;
+});
+
+test('/api/instance/open: only the lock secret works, never with an Origin header', async () => {
+  const open = (headers, body = {}) => call('POST', '/api/instance/open', { token: null, headers, body });
+  assert.equal((await open({})).status, 401, 'no secret');
+  assert.equal((await open({ 'X-Instance-Secret': 'cd'.repeat(24) })).status, 401, 'wrong secret');
+  assert.equal((await open({ 'X-Instance-Secret': 'x' })).status, 401, 'wrong length');
+  assert.equal((await open({ 'X-Instance-Secret': SECRET, Origin: `http://127.0.0.1:${panel.port}` })).status, 403, 'origin present');
+  assert.equal((await call('POST', '/api/instance/open', { token: panel.token, body: {} })).status, 401, 'panel token is not enough');
+  const n = agent.calls.length;
+  const dir = path.join(home, 'proj');
+  const ok = await open({ 'X-Instance-Secret': SECRET }, { dir });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(ok.json(), { ok: true });
+  assert.deepEqual(agent.calls[n], ['setWorkingDir', dir]);
 });
