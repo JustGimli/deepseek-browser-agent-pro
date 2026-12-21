@@ -4,5 +4,6 @@ Name=DeepSeek Agent
 Comment=DeepSeek coding agent with a desktop panel
 Exec=AppRun
 Icon=deepseek-agent
+StartupWMClass=deepseek-agent
 Terminal=false
 Categories=Development;

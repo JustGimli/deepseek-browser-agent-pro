@@ -17,8 +17,9 @@ function createWindow(panel, { userDataDir = path.join(os.homedir(), '.deepseek-
 
   async function launch() {
     await closing;
-    const options = { headless, args: ['--window-size=1280,860'] };
+    const options = { headless, viewport: null, args: ['--window-size=1120,680'] };
     if (!headless) {
+      options.args.push('--class=deepseek-agent');
       options.args.push(`--app=${BOOT_URL}`);
       options.ignoreDefaultArgs = ['about:blank'];
     }
