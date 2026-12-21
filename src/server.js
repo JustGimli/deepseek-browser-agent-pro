@@ -177,7 +177,7 @@ function clearStaleChromiumLocks(dir) {
 }
 
 /** Open the panel in a Chromium app window (the one Playwright manages). Returns true if it started. */
-function openAppWindow(getUrl, onExit, { reopen = false } = {}) {
+function openAppWindow(getUrl, { reopen = false } = {}) {
   try {
     const url = getUrl();
     const exe = require('playwright').chromium.executablePath();
@@ -199,13 +199,10 @@ function openAppWindow(getUrl, onExit, { reopen = false } = {}) {
       child.unref();
       return true;
     }
-    // Exiting within seconds means Chromium handed the URL to an already-running window
-    // on this profile (e.g. one left over from a crash): keep the app running and open
-    // the panel the plain way instead of quitting at once.
+    // Keep the local server alive when the window closes so the desktop icon can reopen it.
     child.on('exit', () => {
       if (failed) return;
       if (Date.now() - started < 5_000) openUrl(getUrl());
-      else onExit?.();
     });
     // Close the window together with the app (normal exit, SIGINT, SIGTERM).
     process.once('exit', () => { try { child.kill(); } catch {} });
@@ -218,11 +215,11 @@ function openAppWindow(getUrl, onExit, { reopen = false } = {}) {
 /**
  * Start the panel. `agent` needs: busy, run, stop, continue, queue, newChat, resume, getHistory,
  * restartBrowser, publishStatus. Resolves { port, token, url, newUrl(), close() }; `url` carries a single-use bootstrap code (`#code=`), never the token.
- * opts: { port, open = true, appWindow = false, onWindowClose, instanceSecret } — instanceSecret enables POST /api/instance/open; open=false skips opening and the console line (tests);
- * appWindow opens an app-mode Chromium window (falls back to the OS opener) and calls onWindowClose when it exits.
+ * opts: { port, open = true, appWindow = false, instanceSecret } — instanceSecret enables POST /api/instance/open; open=false skips opening and the console line (tests);
+ * appWindow opens an app-mode Chromium window and falls back to the OS opener.
  */
 async function start(agent, opts = {}) {
-  const { port = config.PANEL_PORT, open = true, appWindow = false, onWindowClose } = opts;
+  const { port = config.PANEL_PORT, open = true, appWindow = false } = opts;
   const projectStore = opts.projectStore || new ProjectStore();
   const token = crypto.randomBytes(24).toString('hex');
   const tokenBuf = Buffer.from(token);
@@ -342,7 +339,7 @@ async function start(agent, opts = {}) {
   });
 
   /** Show the panel again (second launch): a new app window, or the system opener; never shuts the app down */
-  const reopen = () => { if (!(appWindow && openAppWindow(newUrl, undefined, { reopen: true }))) openUrl(newUrl()); };
+  const reopen = () => { if (!(appWindow && openAppWindow(newUrl, { reopen: true }))) openUrl(newUrl()); };
 
   // ── API routes ──
   async function api(req, res, url) {
@@ -629,7 +626,7 @@ async function start(agent, opts = {}) {
   const url = newUrl();
   if (open) {
     console.log(`DeepSeek Agent panel: ${url}`);
-    if (!(appWindow && openAppWindow(newUrl, onWindowClose))) openUrl(newUrl()); // every open gets its own single-use code
+    if (!(appWindow && openAppWindow(newUrl))) openUrl(newUrl()); // every open gets its own single-use code
   }
 
   return {

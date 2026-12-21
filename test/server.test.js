@@ -39,7 +39,7 @@ test('panel reopen falls back to the system browser when Chromium exits immediat
   process.env.PATH = `${dir}:${process.env.PATH}`;
   process.env.DSA_TEST_MARKER = marker;
   try {
-    assert.equal(server.openAppWindow(() => 'http://127.0.0.1:1/', undefined, { reopen: true }), true);
+    assert.equal(server.openAppWindow(() => 'http://127.0.0.1:1/', { reopen: true }), true);
     for (let i = 0; i < 50 && !fs.existsSync(marker); i++) await new Promise(resolve => setTimeout(resolve, 10));
     assert.equal(fs.existsSync(marker), true);
   } finally {

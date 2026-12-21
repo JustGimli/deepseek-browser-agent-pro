@@ -82,7 +82,6 @@ async function main() {
     port: opts.port || config.PANEL_PORT,
     appWindow: !opts.browser,
     instanceSecret: secret,
-    onWindowClose: () => shutdown(0),
   });
 
   // Written only once the server listens; a later launch finds it and reuses this instance
