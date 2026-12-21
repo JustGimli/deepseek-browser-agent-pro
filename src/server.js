@@ -154,13 +154,22 @@ function openUrl(url) {
   } catch {}
 }
 
+function chromiumLockPid(dir) {
+  try {
+    const pid = Number(fs.readlinkSync(path.join(dir, 'SingletonLock')).split('-').pop());
+    return Number.isInteger(pid) && pid > 0 ? pid : null;
+  } catch { return null; }
+}
+
+function processAlive(pid) {
+  if (!pid) return false;
+  try { process.kill(pid, 0); return true; }
+  catch (err) { return err.code === 'EPERM'; }
+}
+
 function clearStaleChromiumLocks(dir) {
-  let pid;
-  try { pid = Number(fs.readlinkSync(path.join(dir, 'SingletonLock')).split('-').pop()); }
-  catch { return false; }
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return false; }
-  catch (err) { if (err.code === 'EPERM') return false; }
+  const pid = chromiumLockPid(dir);
+  if (!pid || processAlive(pid)) return false;
   for (const name of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) {
     try { fs.unlinkSync(path.join(dir, name)); } catch (err) { if (err.code !== 'ENOENT') throw err; }
   }
@@ -181,10 +190,15 @@ function openAppWindow(getUrl, onExit, { reopen = false } = {}) {
     ], { stdio: 'ignore', detached: false });
     let failed = false;
     const started = Date.now();
-    // Re-open of a running instance: Chromium hands the URL to its running window and exits at once — that is
-    // neither a shutdown nor a reason to fall back to the system browser.
-    if (reopen) { child.on('error', () => {}); child.unref(); return true; }
     child.on('error', () => { failed = true; openUrl(getUrl()); }); // fallbacks get a fresh single-use code
+    // A handoff exits immediately but leaves a live profile owner; a crash does not, so it needs the fallback.
+    if (reopen) {
+      child.on('exit', () => {
+        if (!failed && Date.now() - started < 5_000 && !processAlive(chromiumLockPid(panelDir))) openUrl(getUrl());
+      });
+      child.unref();
+      return true;
+    }
     // Exiting within seconds means Chromium handed the URL to an already-running window
     // on this profile (e.g. one left over from a crash): keep the app running and open
     // the panel the plain way instead of quitting at once.
@@ -629,4 +643,4 @@ async function start(agent, opts = {}) {
   };
 }
 
-module.exports = { start, askUser, collect, newState, clearStaleChromiumLocks };
+module.exports = { start, askUser, collect, newState, clearStaleChromiumLocks, openAppWindow };

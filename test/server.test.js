@@ -25,6 +25,32 @@ test('stale Chromium panel locks are removed without touching a live instance', 
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('panel reopen falls back to the system browser when Chromium exits immediately', async () => {
+  if (process.platform !== 'linux') return;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsa-panel-reopen-'));
+  const chromium = path.join(dir, 'chromium');
+  const marker = path.join(dir, 'opened');
+  fs.writeFileSync(chromium, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'xdg-open'), '#!/bin/sh\n: > "$DSA_TEST_MARKER"\n', { mode: 0o755 });
+  const playwright = require('playwright');
+  const executablePath = playwright.chromium.executablePath;
+  const env = { PATH: process.env.PATH, DSA_TEST_MARKER: process.env.DSA_TEST_MARKER };
+  playwright.chromium.executablePath = () => chromium;
+  process.env.PATH = `${dir}:${process.env.PATH}`;
+  process.env.DSA_TEST_MARKER = marker;
+  try {
+    assert.equal(server.openAppWindow(() => 'http://127.0.0.1:1/', undefined, { reopen: true }), true);
+    for (let i = 0; i < 50 && !fs.existsSync(marker); i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(fs.existsSync(marker), true);
+  } finally {
+    playwright.chromium.executablePath = executablePath;
+    process.env.PATH = env.PATH;
+    if (env.DSA_TEST_MARKER === undefined) delete process.env.DSA_TEST_MARKER;
+    else process.env.DSA_TEST_MARKER = env.DSA_TEST_MARKER;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 function fakeAgent() {
   const calls = [];
   return {
