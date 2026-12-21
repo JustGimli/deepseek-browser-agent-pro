@@ -62,6 +62,16 @@ test('desktop restores a project chat timeline and graph after restart', async t
   const bundle = await call(second, 'GET', '/api/chats/chat-persisted');
   assert.equal(bundle.ok, true);
   assert.equal(bundle.value.messages[0].text, 'survive restart');
+  const other = path.join(home, 'other-workspace');
+  fs.mkdirSync(other);
+  emit('chat', { id: 'chat-other', projectDir: other, title: 'Other project chat', status: 'done' });
+  emit('message', { id: 'prompt-other', projectDir: other, chatId: 'chat-other', role: 'prompt', text: 'Local exact prompt' });
+  const projects = await call(second, 'GET', '/api/projects');
+  const otherProject = projects.value.projects.find(item => item.path === fs.realpathSync(other));
+  assert.equal(otherProject.chats[0].title, 'Other project chat');
+  const otherBundle = await call(second, 'GET', `/api/projects/${otherProject.id}/chats/chat-other`);
+  assert.equal(otherBundle.value.messages[0].text, 'Local exact prompt');
+  assert.equal(config.WORKING_DIR, project, 'reading another project does not switch the active browser');
   const resumed = await call(second, 'POST', '/api/chats/chat-persisted/resume', {});
   assert.equal(resumed.ok, true);
   assert.equal(secondAgent.calls.find(row => row[0] === 'resume')[1].url, 'https://chat.deepseek.com/a/chat/s/persisted');

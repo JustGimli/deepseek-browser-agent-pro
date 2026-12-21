@@ -17,6 +17,7 @@ const { createWindow } = require('../src/window');
 test('panel prevents duplicate sends, refreshes dirty settings on profile switch and renders chat-task-profile graph', async t => {
   profiles.create('worker-a', { MAX_ITERATIONS: 17, PROXY: 'http://user:secret@proxy.local:3128' });
   const calls = [];
+  const openProfiles = new Set();
   let finishRun;
   let runStarted;
   const firstRun = new Promise(resolve => { runStarted = resolve; });
@@ -28,11 +29,14 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
     },
     queue: text => calls.push(['queue', text]), stop() {}, continue: async () => {}, newChat: async () => {},
     resume: async () => {}, getHistory: () => [], restartBrowser: async () => {}, setWorkingDir: async d => d,
+    browserStates: () => Object.fromEntries([...openProfiles].map(name => [name, true])),
+    startProfile(name) { openProfiles.add(name); this.publishStatus(); return Promise.resolve(); },
+    async closeProfile(name) { openProfiles.delete(name); this.publishStatus(); },
     runProjectTask: async task => {
       calls.push(['project', task.title, task.role, task.profile]);
       return { result: 'review complete', chatId: 'chat-project', taskId: 'attempt-project' };
     },
-    publishStatus() { setStatus({ profile: profiles.activeName(), busy: this.busy, headless: false, subagents: true, workingDir: process.cwd() }); },
+    publishStatus() { setStatus({ profile: profiles.activeName(), busy: this.busy, headless: false, subagents: true, workingDir: process.cwd(), profileBrowsers: this.browserStates() }); },
   };
   agent.publishStatus();
   const panel = await server.start(agent);
@@ -84,6 +88,17 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   setStatus({ browserStarting: false, browserReady: true });
   await defaultCard.getByText('запущен', { exact: true }).waitFor();
   const workerCard = page.locator('.profile').filter({ hasText: 'worker-a' });
+  await workerCard.getByRole('button', { name: 'Запустить профиль worker-a' }).click();
+  await workerCard.getByText('запущен', { exact: true }).waitFor();
+  assert.equal(await defaultCard.getByText('выбран', { exact: true }).count(), 1, 'starting another browser keeps the main profile');
+  await page.setViewportSize({ width: 640, height: 800 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true);
+  assert.equal(await workerCard.getByRole('button', { name: 'Закрыть профиль worker-a' }).isVisible(), true);
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await workerCard.getByRole('button', { name: 'Закрыть профиль worker-a' }).click();
+  await workerCard.getByText('не запущен', { exact: true }).waitFor();
+  await workerCard.getByRole('button', { name: 'Запустить профиль worker-a' }).click();
+  await workerCard.getByText('запущен', { exact: true }).waitFor();
   await workerCard.getByRole('button', { name: 'Активировать' }).click();
   await page.waitForFunction(() => document.querySelector('#st-profile b')?.textContent === 'worker-a');
   await page.getByRole('button', { name: 'Настройки' }).click();
@@ -124,30 +139,75 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   assert.ok(calls.some(call => call[0] === 'project' && call[2] === 'reviewer' && call[3] === 'worker-a'));
   if (process.env.PANEL_UI_TASK_SCREENSHOT) await page.screenshot({ path: process.env.PANEL_UI_TASK_SCREENSHOT, fullPage: true });
 
-  emit('chat', { id: 'chat-e2e', agentId: 'main', title: 'Release work', profile: 'default', status: 'running' });
-  emit('task', { id: 'task-e2e', chatId: 'chat-e2e', agentId: 'sub-e2e', title: 'Audit panel', profile: 'worker-a', status: 'running' });
-  emit('agent', { id: 'sub-e2e', taskId: 'task-e2e', chatId: 'chat-e2e', label: 'Panel auditor', profile: 'worker-a', status: 'running' });
+  emit('chat', { id: 'chat-e2e', agentId: 'main', title: 'Release work', profile: 'default', status: 'running', url: 'https://chat.deepseek.com/a/chat/s/release' });
+  emit('chat', { id: 'chat-sub', agentId: 'sub-e2e', title: 'Audit panel', profile: 'worker-a', status: 'running' });
+  emit('task', { id: 'task-e2e', chatId: 'chat-sub', agentId: 'sub-e2e', agentLabel: 'Panel auditor', title: 'Audit panel', profile: 'worker-a', role: 'reviewer', status: 'running' });
+  emit('agent', { id: 'sub-e2e', taskId: 'task-e2e', chatId: 'chat-sub', label: 'Panel auditor', profile: 'worker-a', status: 'running' });
   emit('task', { id: 'task-main-old', chatId: 'chat-e2e', agentId: 'main', agentLabel: 'Main agent', title: 'Prepare release', profile: 'default', status: 'done' });
   emit('task', { id: 'task-main-current', chatId: 'chat-e2e', agentId: 'main', agentLabel: 'Main agent', title: 'Ship release', profile: 'default', status: 'running' });
   emit('agent', { id: 'main', taskId: 'task-main-current', chatId: 'chat-e2e', label: 'Main agent', profile: 'default', status: 'running' });
+  emit('link', { from: 'task-main-current', to: 'task-e2e', kind: 'spawn' });
+  emit('link', { from: 'task-e2e', to: 'task-main-current', kind: 'result' });
   emit('message', { id: 'message-e2e', chatId: 'chat-e2e', taskId: 'task-main-current', agentId: 'main', role: 'user', text: 'Persist this chat', ts: Date.now() });
+  emit('message', { id: 'prompt-e2e', chatId: 'chat-e2e', taskId: 'task-main-current', agentId: 'main', role: 'prompt', text: 'Complete prompt sent to DeepSeek' });
+  emit('message', { id: 'response-e2e', chatId: 'chat-e2e', taskId: 'task-main-current', agentId: 'main', role: 'response', text: 'Complete raw response' });
+  setStatus({ chatId: 'chat-e2e', ctx: '51%', step: '25/300', headless: false, subagents: true });
+  setStatus({ chatId: 'chat-unrecorded' });
   await page.getByRole('button', { name: 'Граф' }).click();
+  assert.deepEqual(browserErrors, []);
   await page.waitForSelector('.gnode.type-task');
-  assert.equal(await page.locator('.gnode.type-chat').count(), 1);
+  assert.equal(await page.locator('.gnode.type-chat').count(), 2);
   assert.equal(await page.locator('.gnode.type-task').count(), 3);
-  assert.ok(await page.locator('.gnode.type-agent').count() >= 3, 'historical task executions remain visible');
+  assert.equal(await page.locator('.gnode.type-agent').count(), 0, 'task cards already show their executor');
   assert.match(await page.locator('#graph-list').textContent(), /Audit panel.*worker-a/);
+  assert.match(await page.locator('.edge-label').allTextContents().then(x => x.join(' ')), /запуск.*результат/);
+  assert.match(await page.locator('.gnode[data-node-id="task-e2e"] .title').allTextContents().then(x => x.join(' ')), /Audit panel/);
+  assert.match(await page.locator('.gnode[data-node-id="chat-sub"]').getAttribute('transform'), /^translate\(.+,\d+\)$/);
   if (process.env.PANEL_UI_SCREENSHOT) await page.screenshot({ path: process.env.PANEL_UI_SCREENSHOT, fullPage: true });
-  await page.locator('.gnode.type-task').first().focus();
-  await page.locator('.gnode.type-task').first().press('Enter');
+  await page.locator('.gnode[data-node-id="task-e2e"]').focus();
+  await page.locator('.gnode[data-node-id="task-e2e"]').press('Enter');
+  assert.match(await page.locator('#graph-detail').textContent(), /Panel auditor.*worker-a.*reviewer/);
+  assert.match(await page.locator('#graph-detail').textContent(), /запустил.*вернул результат/);
+  await page.locator('#graph-detail').getByRole('button', { name: 'Открыть чат' }).click();
   await page.waitForFunction(() => !document.querySelector('#view-chat').hidden);
-  assert.equal(await page.locator('#agent-chips button[aria-pressed="true"]').textContent(), 'sub-e2e · Panel auditor');
-  await page.locator('#btn-history').click();
-  const historyRow = page.locator('#history-list li').filter({ hasText: 'Release work' });
-  await historyRow.getByRole('button', { name: 'Просмотреть' }).click();
+  assert.match(await page.locator('#chat-context').textContent(), /Audit panel/);
+  assert.equal(await page.locator('#btn-history').count(), 0);
+  const otherProject = path.join(home, 'other-project');
+  fs.mkdirSync(otherProject);
+  emit('chat', { id: 'chat-other', projectDir: otherProject, title: 'Separate project chat', status: 'done' });
+  emit('message', { id: 'other-message', projectDir: otherProject, chatId: 'chat-other', role: 'user', text: 'Only in other project' });
+  const otherHeading = page.locator('#project-list .project-heading').filter({ hasText: 'other-project' });
+  await otherHeading.click();
+  await page.locator('#project-list .project-chat').filter({ hasText: 'Separate project chat' }).click();
+  assert.match(await page.locator('#messages').textContent(), /Only in other project/);
+  assert.equal((await panel.call('GET', '/api/project')).project.path, fs.realpathSync(process.cwd()), 'viewing another project stays local');
+  await page.locator('#project-list .project-chat').filter({ hasText: 'Release work' }).click();
   await page.waitForFunction(() => document.querySelector('#chat-context')?.textContent.includes('Release work'));
   assert.match(await page.locator('#messages').textContent(), /Persist this chat/);
+  assert.match(await page.locator('.chat-task-history').textContent(), /Prepare release.*Ship release/s);
+  assert.match(await page.locator('#messages').textContent(), /Промпт, отправленный в DeepSeek.*Полный ответ DeepSeek/s);
+  assert.equal(await page.locator('#chat-status-label').textContent(), 'последняя запись: работал · шаг 25/300');
+  assert.equal(await page.locator('#btn-resume-chat').isVisible(), true);
+  await page.locator('#chat-status-details summary').click();
+  assert.equal(await page.locator('#st-ctx b').textContent(), '51%');
+  assert.equal(await page.locator('#st-subagents').isDisabled(), true);
+  if (process.env.PANEL_UI_CHAT_SCREENSHOT) {
+    await page.locator('#toasts').evaluate(node => node.replaceChildren());
+    await page.screenshot({ path: process.env.PANEL_UI_CHAT_SCREENSHOT, fullPage: true });
+  }
   assert.equal(await page.locator('#input').isDisabled(), true, 'archive view cannot accidentally send into the live chat');
+  await page.getByRole('button', { name: 'Граф' }).click();
+  assert.equal(await page.locator('.gnode.type-chat').count(), 2, 'selected archive still shows its linked subagent chat');
+  await page.setViewportSize({ width: 640, height: 800 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true);
+  if (process.env.PANEL_UI_MOBILE_SCREENSHOT) await page.screenshot({ path: process.env.PANEL_UI_MOBILE_SCREENSHOT, fullPage: true });
+  await page.getByRole('button', { name: 'Чат', exact: true }).click();
+  await page.locator('#btn-projects').click();
+  assert.equal(await page.locator('#projects-sidebar').isVisible(), true);
+  assert.equal(await page.locator('#col').evaluate(node => node.inert), true);
+  if (process.env.PANEL_UI_DRAWER_SCREENSHOT) await page.screenshot({ path: process.env.PANEL_UI_DRAWER_SCREENSHOT, fullPage: true });
+  await page.locator('#btn-projects-close').click();
+  assert.equal(await page.locator('#col').evaluate(node => node.inert), false);
   await page.locator('#btn-live-chat').click();
   assert.equal(await page.locator('#input').isDisabled(), false);
   await page.setViewportSize({ width: 640, height: 800 });

@@ -8,6 +8,7 @@ const logger                = require('./logger');
 const { RateLimiter }      = require('./rateLimiter');
 const { emit }             = require('./events');
 const { ROLES }            = require('./projectStore');
+const { abortable }        = require('./tools/util');
 const { setTimeout: sleep } = require('node:timers/promises');
 
 let counter = 0; // global subagent counter: ids are sub-1, sub-2, ...
@@ -163,11 +164,16 @@ class SubagentPool {
   /** One worker in one tab. The worker is stored in `run` so a failed attempt can still be summarized. */
   async _attempt(run, { id, label, task, index, total, signal, profileName, role, projectTaskId, parentTaskId, taskLinkKind }) {
     const sharedAccount = profileName === this.profileStore.activeName();
+    const openBrowser = !sharedAccount && await abortable(Promise.resolve(this.openBrowser?.(profileName)), signal);
     let tab;
     let ownBrowser = null;
-    if (sharedAccount) {
+    if (sharedAccount || openBrowser) {
       if (signal?.aborted) throw new Error('Stopped.');
-      tab = await this.mainBrowser.openTab();
+      if (openBrowser) {
+        openBrowser.config.WORKING_DIR = this.config.WORKING_DIR;
+        openBrowser.rateLimiter = this._limiterFor(profileName, openBrowser.config);
+      }
+      tab = await (openBrowser || this.mainBrowser).openTab();
       if (signal?.aborted) {
         try { await tab.page.close(); } catch {}
         throw new Error('Stopped.');

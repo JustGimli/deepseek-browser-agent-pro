@@ -44,6 +44,9 @@ class DeepSeekAgent {
     this.profileName  = options.profileName || profiles.activeName();
     this.chatId       = options.chatId || `chat-${Date.now().toString(36)}-${++chatCounter}`;
     this.browser      = options.browser || new DeepSeekBrowser(this.config, { profileName: this.profileName, publishStatus: !options.subagentInfo });
+    this.Browser      = options.Browser || DeepSeekBrowser;
+    this._browsers    = options.subagentInfo ? null : new Map([[this.profileName, this.browser]]);
+    this._openingProfiles = new Map();
     this.conversation = new ConversationManager(this.config);
     this.options      = options;
     this.id           = options.id || 'main';
@@ -55,10 +58,62 @@ class DeepSeekAgent {
     this._projectRuns = new Map();
     this.ready        = true;    // false while the browser is (re)starting or after it failed to start
     this.starting    = false;   // true during init() / restartBrowser()
-    this.browser.onStateChange = running => {
-      if (!running) this.ready = false;
+    this._watchBrowser(this.browser);
+  }
+
+  _watchBrowser(browser) {
+    browser.onStateChange = running => {
+      if (browser === this.browser && !running) this.ready = false;
       if (!this.options.subagentInfo) this.publishStatus();
     };
+    browser.onMainPageClosed = () => {
+      if (browser !== this.browser || this.starting || this._closingAfterMainExit) return;
+      this._closingAfterMainExit = true;
+      this.ready = false;
+      this.stop();
+      for (const run of this._projectRuns.values()) run.controller.abort();
+      for (const opening of this._openingProfiles.values()) opening.controller.abort();
+      Promise.all([...this._browsers.values()].map(item => item.close())).catch(error => logger.error(`Closing profiles: ${error.message}`));
+      this.publishStatus();
+    };
+  }
+
+  browserStates() {
+    return Object.fromEntries([...this._browsers].map(([name, browser]) => [name, !!browser.context]));
+  }
+
+  hasProfileBrowser(name) { return this._browsers.has(name) || this._openingProfiles.has(name); }
+
+  startProfile(name) {
+    if (name === this.profileName) return Promise.resolve(this.browser);
+    if (this._subagentPool?._reservedProfiles.has(name)) throw new Error(`profile is already assigned to another running task: ${name}`);
+    const opening = this._openingProfiles.get(name);
+    if (opening) return opening.promise;
+    const existing = this._browsers.get(name);
+    if (existing?.context) return Promise.resolve(existing);
+    const browser = new this.Browser(profiles.runtime(name), { profileName: name, publishStatus: false });
+    browser.rateLimiter = this._subagentPool?._limiterFor(name, browser.config);
+    this._browsers.set(name, browser);
+    this._watchBrowser(browser);
+    const controller = new AbortController();
+    const promise = (async () => {
+      try {
+        await browser.launch({ signal: controller.signal });
+        await browser.newChat();
+        return browser;
+      } catch (error) {
+        await browser.close().catch(() => {});
+        this._browsers.delete(name);
+        if (controller.signal.aborted) return null;
+        throw error;
+      } finally {
+        this._openingProfiles.delete(name);
+        this.publishStatus();
+      }
+    })();
+    this._openingProfiles.set(name, { promise, controller });
+    this.publishStatus();
+    return promise;
   }
 
   // ── Public API ──────────────────────────────────────────────────────────────
@@ -69,8 +124,11 @@ class DeepSeekAgent {
     this.starting = true;
     if (!this.options.subagentInfo) this.publishStatus();
     // Bound before launching: if the launch fails (login, locked profile), restartBrowser() can recover later.
+    if (!this.options.subagentInfo && this.browser instanceof DeepSeekBrowser) this.browser.config = profiles.runtime(this.profileName);
     web.bind(this.browser);
     this._subagentPool = new SubagentPool(this.browser);
+    this._subagentPool.config = this.config;
+    this._subagentPool.openBrowser = name => this._openingProfiles.get(name)?.promise || (this._browsers.get(name)?.context ? this._browsers.get(name) : null);
     subagentsTool.bind(this._subagentPool); // lets DeepSeek call spawn_subagents itself
     try {
       await Promise.all([this.browser.launch(), mcp && connectMcpServers()]);
@@ -84,15 +142,33 @@ class DeepSeekAgent {
 
   /** Close and reopen the browser with the current config (headless, proxy, profile session) and start a fresh chat */
   async restartBrowser() {
+    this._closingAfterMainExit = false;
     this.ready = false;
     this.starting = true;
     if (!this.options.subagentInfo) this.publishStatus();
     try {
       await web.closeWeb();
-      this.profileName = profiles.activeName();
-      this.browser.profileName = this.profileName;
-      this._subagentPool?._syncLimits();
-      await this.browser.relaunch();
+      const name = profiles.activeName();
+      if (name !== this.profileName) {
+        let next = this._browsers.get(name);
+        if (!next) {
+          next = new this.Browser(profiles.runtime(name), { profileName: name });
+          this._browsers.set(name, next);
+          this._watchBrowser(next);
+        }
+        this.browser = next;
+        this.profileName = name;
+        next.config.WORKING_DIR = this.config.WORKING_DIR;
+        web.bind(next);
+        this._subagentPool.mainBrowser = next;
+        this._subagentPool._syncLimits();
+        if (this._openingProfiles.has(name)) await this._openingProfiles.get(name).promise;
+        else if (!next.context) await next.launch();
+        await next.page?.bringToFront?.().catch(() => {});
+      } else {
+        this.browser.config = profiles.runtime(name);
+        await this.browser.relaunch();
+      }
       await this.newChat();
       this.ready = true;
     } finally {
@@ -104,10 +180,23 @@ class DeepSeekAgent {
   /** Shut down cleanly */
   async shutdown() {
     for (const run of this._projectRuns.values()) run.controller.abort();
+    for (const opening of this._openingProfiles.values()) opening.controller.abort();
     stopProcesses();
     closeMcp();
     await web.closeWeb();
-    await this.browser.close();
+    await Promise.all([...this._browsers.values()].map(browser => browser.close()));
+  }
+
+  async closeProfile(name) {
+    if (name === this.profileName) throw new Error('Cannot close the active profile.');
+    if (this._subagentPool?._reservedProfiles.has(name)) throw new Error(`profile is already assigned to another running task: ${name}`);
+    const browser = this._browsers.get(name);
+    if (!browser) return;
+    const opening = this._openingProfiles.get(name);
+    if (opening) { opening.controller.abort(); await opening.promise.catch(() => {}); }
+    await browser.close();
+    this._browsers.delete(name);
+    this.publishStatus();
   }
 
   /** Run one durable project task as a role-bound subagent, even when it is the only worker. */
@@ -258,9 +347,8 @@ class DeepSeekAgent {
 
   /** Push the slow-changing status fields (profile, headless, subagents, dir) to the panel */
   publishStatus() {
-    this.profileName = profiles.activeName();
-    this._subagentPool?._syncLimits();
-    this._pub({ profile: this.profileName, headless: this.config.HEADLESS, subagents: this.config.SUBAGENTS_ENABLED, workingDir: this.config.WORKING_DIR, recentDirs: workdir.recent(), browserRunning: !!this.browser.context, browserReady: this.ready && !!this.browser.context, browserStarting: this.starting });
+    if (this.profileName === profiles.activeName()) this._subagentPool?._syncLimits();
+    this._pub({ profile: this.profileName, headless: this.config.HEADLESS, subagents: this.config.SUBAGENTS_ENABLED, workingDir: this.config.WORKING_DIR, recentDirs: workdir.recent(), browserRunning: !!this.browser.context, browserReady: this.ready && !!this.browser.context, browserStarting: this.starting, profileBrowsers: this._browsers && this.browserStates(), profileStarting: [...this._openingProfiles.keys()] });
   }
 
   /** Status bar belongs to the main agent only */
@@ -310,7 +398,7 @@ class DeepSeekAgent {
     for (let iter = 1; iter <= maxIter; iter++) {
       if (this._abort) return this._stopped();
       this._pub({ step: `${iter}/${maxIter}` });
-      this._showContext();
+      this._showContext(`${iter}/${maxIter}`);
 
       // Wait for response from DeepSeek
       let rawResponse;
@@ -342,6 +430,7 @@ class DeepSeekAgent {
 
       // Record the AI response in conversation history
       this.conversation.addAssistantMessage(rawResponse);
+      logger.rawResponse(rawResponse);
 
       // Parse the response
       let parsed = parseResponse(rawResponse);
@@ -499,6 +588,7 @@ class DeepSeekAgent {
     );
     const summary = await this.browser.waitForResponse(true, { signal: this._ctrl.signal });
     this._ctrl.signal.throwIfAborted();
+    if (summary) logger.rawResponse(summary);
     if (!summary || summary.trim().length < 50) throw new Error('empty summary');
 
     return this._newChatWith('SUMMARY OF THE PREVIOUS CHAT (it ran out of context — continue from here, do not redo finished work):\n' + summary, pendingMsg, 'continuation');
@@ -551,11 +641,12 @@ class DeepSeekAgent {
     return this.browser.sendMessage(first, { signal: this._ctrl.signal });
   }
 
-  _showContext() {
+  _showContext(step) {
     const used  = this.conversation.estimatedTokens;
     const limit = this.config.CONTEXT_LIMIT;
     const pct   = Math.round(used / limit * 100);
     this._pub({ ctx: `${pct}% (${Math.round(used / 1000)}k/${Math.round(limit / 1000)}k)` });
+    if (this._taskId || this._chatTask) emit('chat', { id: this.chatId, agentId: this.id, profile: this.profileName, ctx: `${pct}%`, ...(step && { step }), headless: this.config.HEADLESS, subagents: this.config.SUBAGENTS_ENABLED });
     if (pct >= 80) logger.warn(`Context ≈ ${pct}% of the limit — consider a new chat`);
   }
 

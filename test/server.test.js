@@ -24,6 +24,8 @@ function fakeAgent() {
     resume: async i => { calls.push(['resume', i]); },
     getHistory: () => [{ title: 't' }],
     restartBrowser: async () => { calls.push(['restart']); },
+    startProfile: name => { calls.push(['startProfile', name]); return Promise.resolve(); },
+    closeProfile: async name => { calls.push(['closeProfile', name]); },
     publishStatus: () => {},
     setWorkingDir: async d => { calls.push(['setWorkingDir', d]); config.WORKING_DIR = d; return d; },
   };
@@ -92,6 +94,17 @@ test('profiles: create, edit, activate, delete', async () => {
   assert.equal((await call('POST', '/api/profiles/default/activate')).ok, true);
   await new Promise(r => setTimeout(r, 20));
   assert.equal((await call('DELETE', '/api/profiles/two')).ok, true);
+});
+
+test('another profile browser can start and stop while the main agent is busy', async () => {
+  await call('POST', '/api/profiles', { body: { name: 'parallel' } });
+  agent.busy = true;
+  try {
+    assert.equal((await call('POST', '/api/profiles/parallel/start')).ok, true);
+    assert.equal((await call('POST', '/api/profiles/parallel/stop')).ok, true);
+    assert.deepEqual(agent.calls.slice(-2), [['startProfile', 'parallel'], ['closeProfile', 'parallel']]);
+  } finally { agent.busy = false; }
+  await call('DELETE', '/api/profiles/parallel');
 });
 
 test('ask_user: pending ask is answered via POST /api/ask/:id and rejects on abort', async () => {

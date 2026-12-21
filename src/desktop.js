@@ -142,13 +142,18 @@ async function start(agent, opts = {}) {
   const clients = new Set();
   const sendJson = (_status, body) => body ?? {};
 
+  const projectsView = () => {
+    const projects = projectStore.listProjects();
+    if (state.project && !projects.some(project => project.id === state.project.id)) projects.unshift({ ...state.project, chats: [...state.chats.values()] });
+    return projects;
+  };
   const snapshot = () => ({
     type: 'snapshot', ts: Date.now(),
     agents: [...state.agents.values()], chats: [...state.chats.values()], tasks: [...state.tasks.values()], links: state.links, todos: state.todos,
     // Log lines ride along in `messages` (the panel renders both kinds from one list, as it does live)
     messages: [...state.messages, ...state.logs].sort((a, b) => a.ts - b.ts),
     asks: asksView(), status: getStatus(), settings: settingsView(), profiles: profiles.publicList(),
-    project: state.project, projectTasks: [...state.projectTasks.values()], projects: projectStore.listProjects(),
+    project: state.project, projectTasks: [...state.projectTasks.values()], projects: projectsView(),
   });
   const broadcast = obj => {
     for (const listener of clients) {
@@ -161,6 +166,7 @@ async function start(agent, opts = {}) {
     try { projectStore.recordEvent(dir, ev); }
     catch (err) { broadcast({ type: 'storage_error', error: err.message, ts: Date.now() }); return; }
     if (projectStore.projectId(dir) === currentProjectId()) { collect(state, ev); broadcast(ev); }
+    else if (ev.type === 'chat') broadcast({ type: 'projects', projects: projectsView() });
   };
   bus.on('event', onEvent);
 
@@ -242,8 +248,15 @@ async function start(agent, opts = {}) {
       if (dir !== config.WORKING_DIR) await resetThen(() => exclusive(() => agent.setWorkingDir(dir))); // may open a fresh chat
       return sendJson(200, { ok: true, dir });
     }
-    if (route('GET', '/api/projects')) return sendJson(200, { projects: projectStore.listProjects(), current: state.project?.id || null });
+    if (route('GET', '/api/projects')) return sendJson(200, { projects: projectsView(), current: state.project?.id || null });
     if (route('GET', '/api/project')) return sendJson(200, { project: state.project });
+
+    const pcm = pathname.match(/^\/api\/projects\/(project-[\da-f]{20})\/chats\/([\w-]+)$/);
+    if (pcm && m === 'GET') {
+      const bundle = projectStore.chatBundleForProject(pcm[1], pcm[2]);
+      if (!bundle) throw new HttpError(404, 'No such project chat.');
+      return sendJson(200, bundle);
+    }
 
     const cm = pathname.match(/^\/api\/chats\/([\w-]+)(\/resume)?$/);
     if (cm && m === 'GET' && !cm[2]) {
@@ -364,12 +377,23 @@ async function start(agent, opts = {}) {
       profilesChanged();
       return sendJson(201, profiles.publicList());
     }
-    const pm = pathname.match(/^\/api\/profiles\/([\w-]{1,40})(\/activate)?$/);
+    const pm = pathname.match(/^\/api\/profiles\/([\w-]{1,40})(\/(?:activate|start|stop))?$/);
     if (pm) {
       const name = pm[1];
       const known = profiles.list().profiles.some(p => p.name === name);
       if (!known) throw new HttpError(404, `no such profile: ${name}`);
-      if (pm[2] && m === 'POST') {
+      if (pm[2] === '/start' && m === 'POST') {
+        notRestarting();
+        if (name === profiles.activeName()) throw new HttpError(409, 'This profile is already active.');
+        agent.startProfile(name).catch(err => logger.error(`Profile ${name} failed to start: ${err.message}`));
+        return sendJson(202, { ok: true });
+      }
+      if (pm[2] === '/stop' && m === 'POST') {
+        if (name === profiles.activeName()) throw new HttpError(409, 'The active profile cannot be stopped here.');
+        await agent.closeProfile(name);
+        return sendJson(200, { ok: true });
+      }
+      if (pm[2] === '/activate' && m === 'POST') {
         idleOnly();
         await resetThen(() => profiles.activate(name));
         background('Profile switch', () => agent.restartBrowser());
@@ -378,7 +402,9 @@ async function start(agent, opts = {}) {
       }
       if (!pm[2] && m === 'PUT') {
         if (name !== profiles.activeName()) {
-          profiles.update(name, profiles.restoreSecrets(body.settings, name));
+          const settings = profiles.validate(profiles.restoreSecrets(body.settings, name));
+          if (agent.hasProfileBrowser?.(name)) { idleOnly(); await agent.closeProfile(name); }
+          profiles.update(name, settings);
           profilesChanged();
           return sendJson(200, profiles.publicList());
         }
@@ -391,7 +417,11 @@ async function start(agent, opts = {}) {
         if (before.HEADLESS !== config.HEADLESS || before.PROXY !== config.PROXY) background('Browser restart', () => agent.restartBrowser());
         return sendJson(200, profiles.publicList());
       }
-      if (!pm[2] && m === 'DELETE') { profiles.remove(name); profilesChanged(); return sendJson(200, profiles.publicList()); }
+      if (!pm[2] && m === 'DELETE') {
+        if (name === 'default') throw new HttpError(400, 'the default profile cannot be deleted');
+        if (agent.hasProfileBrowser?.(name)) { idleOnly(); await agent.closeProfile(name); }
+        profiles.remove(name); profilesChanged(); return sendJson(200, profiles.publicList());
+      }
     }
 
     const am = pathname.match(/^\/api\/ask\/([\w-]+)$/);

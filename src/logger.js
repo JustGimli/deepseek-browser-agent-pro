@@ -36,6 +36,8 @@ const logger = {
 
   /** Model's commentary before a tool call */
   thought: msg => message('assistant', msg),
+  prompt: msg => message('prompt', msg),
+  rawResponse: msg => message('response', msg),
 
   toolCall: (name, args = {}) => message('tool', JSON.stringify(args, null, 2), { name, phase: 'call' }),
 

@@ -29,13 +29,20 @@ test('project snapshots persist chat timelines and graph independently per worki
   store.recordEvent(f.a, { type: 'agent', id: 'main', chatId: 'chat-a', taskId: 'run-a', label: 'Main', status: 'done', ts: 3 });
   store.recordEvent(f.a, { type: 'link', from: 'run-a', to: 'run-b', kind: 'spawn', ts: 4 });
   store.recordEvent(f.a, { type: 'message', id: 'msg-a', chatId: 'chat-a', taskId: 'run-a', agentId: 'main', role: 'user', text: 'Keep me', ts: 5 });
+  store.recordEvent(f.a, { type: 'message', id: 'prompt-a', chatId: 'chat-a', taskId: 'run-a', agentId: 'main', role: 'prompt', text: 'Exact prompt', ts: 6 });
+  store.recordEvent(f.a, { type: 'status', chatId: 'chat-a', ctx: '51%', step: '2/10', headless: true, subagents: true, ts: 7 });
 
   const restored = new ProjectStore({ home: f.home });
   const a = restored.snapshot(f.a);
   assert.equal(a.project.path, fs.realpathSync(f.a));
   assert.deepEqual(a.chats.map(x => x.id), ['chat-a']);
   assert.deepEqual(a.tasks.map(x => x.id), ['run-a']);
-  assert.deepEqual(a.messages.map(x => x.text), ['Keep me']);
+  assert.deepEqual(a.messages.map(x => x.text), ['Keep me', 'Exact prompt']);
+  assert.equal(a.chats[0].ctx, '51%');
+  assert.equal(store.listProjects()[0].chats[0].title, 'Persistent chat');
+  assert.equal(store.chatBundleForProject(a.project.id, 'chat-a').messages[1].role, 'prompt');
+  assert.equal(store.chatBundleForProject(a.project.id, 'chat-a').tasks[0].title, 'Build it');
+  assert.equal(store.chatBundleForProject('project-00000000000000000000', 'chat-a'), null);
   assert.equal(a.links[0].kind, 'spawn');
   assert.deepEqual(restored.snapshot(f.b).chats, []);
   assert.equal(fs.statSync(restored.fileFor(f.a)).mode & 0o777, 0o600);

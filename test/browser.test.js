@@ -3,6 +3,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const Browser = require('../src/browser');
 const config = require('../src/config');
+const logger = require('../src/logger');
+const { bus } = require('../src/events');
 
 function fakeBrowser(t, { count = 0, text = 'Old response with tool instructions', generating = false } = {}) {
   let now = 1;
@@ -74,6 +76,10 @@ test('incomplete tool JSON is never returned on timeout', async t => {
 
 test('send captures the reply baseline before submit, not after a fast reply', async t => {
   const b = fakeBrowser(t);
+  const prompts = [];
+  const onEvent = event => { if (event.role === 'prompt') prompts.push(event); };
+  bus.on('event', onEvent);
+  t.after(() => bus.off('event', onEvent));
   let count = 0;
   const calls = [];
   b._markSeen = async () => { calls.push(count); };
@@ -81,8 +87,9 @@ test('send captures the reply baseline before submit, not after a fast reply', a
   b._findInput = async () => ({ el: { click: async () => {} }, isTextarea: true });
   b.page.keyboard = { press: async () => {}, type: async () => {} };
   b._clickSendButton = async () => { count++; return true; };
-  await b.sendMessage('hello');
+  await logger.withContext({ chatId: 'chat-local', taskId: 'task-local' }, () => b.sendMessage('hello'));
   assert.deepEqual(calls, [0], 'replies are marked before submit');
+  assert.deepEqual(prompts.map(({ chatId, taskId, text }) => [chatId, taskId, text]), [['chat-local', 'task-local', 'hello']]);
   assert.equal(await b.waitForResponse(), 'Old response with tool instructions');
 });
 
@@ -186,6 +193,37 @@ test('browser close clears the live session and reports that it stopped', async 
   context.emit('close');
   assert.equal(browser.context, null);
   assert.deepEqual(changes, [true, false]);
+});
+
+test('closing the main page reports an unexpected exit, but an intentional close does not', async () => {
+  const { EventEmitter } = require('node:events');
+  const pages = [];
+  const context = new EventEmitter();
+  context.pages = () => [];
+  context.newPage = async () => {
+    const page = new EventEmitter();
+    page.addInitScript = async () => {};
+    pages.push(page);
+    return page;
+  };
+  context.close = async () => context.emit('close');
+  const browser = new Browser({ ...config, SESSION_DIR: `/tmp/dsa-page-close-${process.pid}-${Date.now()}` }, {
+    chromium: { launchPersistentContext: async () => context }, publishStatus: false, profileName: 'test-page-close',
+  });
+  browser._navigate = async () => {};
+  browser._checkSuspension = async () => {};
+  browser._ensureLoggedIn = async () => {};
+  let exits = 0;
+  browser.onMainPageClosed = () => exits++;
+  await browser.launch();
+  pages[0].emit('close');
+  assert.equal(exits, 1);
+  await browser.close();
+  assert.equal(exits, 1);
+  await browser.relaunch();
+  await browser.close();
+  pages[1].emit('close');
+  assert.equal(exits, 1);
 });
 
 test('a limit banner next to an already finished reply does not fail the turn', async t => {

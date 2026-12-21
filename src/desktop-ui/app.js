@@ -82,7 +82,7 @@
   const S = {
     agents: new Map(), chats: new Map(), tasks: new Map(), links: [], messages: [], todos: new Map(), asks: new Map(),
     projectTasks: new Map(), project: null, projects: [], status: {}, settings: null, profiles: null,
-    filter: '', taskFilter: '', selectedChatId: null, todosOpen: null,
+    filter: '', taskFilter: '', selectedChatId: null, archive: null, expandedProjects: null, selectionSeq: 0, todosOpen: null,
   };
   const MAX_MSGS = 2000, MAX_NODES = 1500;
   const ACTIVE = new Set(['running', 'waiting']);
@@ -90,6 +90,40 @@
     if (!task?.id) return;
     const current = S.projectTasks.get(task.id);
     if (!current || (task.revision || 0) >= (current.revision || 0)) S.projectTasks.set(task.id, task);
+  }
+
+  function renderProjects() {
+    const list = $('project-list'), scroll = list.scrollTop;
+    list.textContent = '';
+    const projects = S.projects.slice();
+    if (S.project && !projects.some(project => project.id === S.project.id)) projects.unshift({ ...S.project, chats: [] });
+    S.expandedProjects ||= new Set(S.project ? [S.project.id] : []);
+    for (const project of projects) {
+      const chatsById = new Map((project.chats || []).map(chat => [chat.id, chat]));
+      if (project.id === S.project?.id) for (const chat of S.chats.values()) chatsById.set(chat.id, { ...chatsById.get(chat.id), ...chat });
+      const chats = [...chatsById.values()].sort((a, b) => String(b.updatedAt || b.ts || '').localeCompare(String(a.updatedAt || a.ts || '')));
+      const expanded = S.expandedProjects.has(project.id);
+      const group = el('section', { class: 'project-group' });
+      const heading = el('button', { type: 'button', class: 'project-heading', 'data-project': project.id, 'aria-expanded': String(expanded), title: project.path, onclick: () => {
+        if (expanded) S.expandedProjects.delete(project.id); else S.expandedProjects.add(project.id);
+        renderProjects();
+        [...document.querySelectorAll('.project-heading')].find(item => item.dataset.project === project.id)?.focus();
+      } }, icon('folder'), el('span', { text: project.name || project.path }));
+      group.append(heading);
+      if (expanded) {
+        if (!chats.length) group.append(el('div', { class: 'project-empty', text: 'Чатов пока нет' }));
+        for (const chat of chats) {
+          const current = project.id === S.project?.id && !S.archive && chat.id === S.status.chatId;
+          const selected = S.archive?.project.id === project.id && S.archive.chat.id === chat.id;
+          const stale = chat.status === 'running' && !current;
+          const state = current && S.status.busy ? 'running' : stale ? 'idle' : chat.status || 'idle';
+          group.append(el('button', { type: 'button', class: 'project-chat', 'aria-current': selected || current ? 'page' : null, title: chat.title || chat.id, onclick: async () => { if (await selectProjectChat(project.id, chat.id)) { closeProjects(); show('chat'); } } },
+            el('span', { text: chat.title || 'Новый чат' }), el('i', { class: 'dot st st-' + state, 'aria-hidden': 'true' }), el('span', { class: 'visually-hidden', text: stale ? 'последняя запись: работал' : STATUS_LABEL[state] || state })));
+        }
+      }
+      list.append(group);
+    }
+    list.scrollTop = scroll;
   }
 
   function loadSnapshot(s) {
@@ -108,7 +142,7 @@
     S.project = s.project || S.project;
     S.projects = s.projects || S.projects;
     S.projectTasks = new Map((s.projectTasks || []).map((task) => [task.id, task]));
-    if (S.selectedChatId && !S.chats.has(S.selectedChatId)) S.selectedChatId = null;
+    if (!S.archive) S.selectedChatId = null;
     if (previousProfile && previousProfile !== (S.profiles?.active || S.status.profile)) form.dirty = false;
     if (S.filter && !S.agents.has(S.filter)) S.filter = '';
     graph.fitted = false;
@@ -122,7 +156,8 @@
         S.agents.set(ev.id, Object.assign(S.agents.get(ev.id) || {}, ev));
         if (!ACTIVE.has(ev.status)) settleTools(ev.id, 'lost');
         renderAgentChips(); renderGraph(); return;
-      case 'chat': S.chats.set(ev.id, Object.assign(S.chats.get(ev.id) || {}, ev)); renderGraph(); return;
+      case 'chat': S.chats.set(ev.id, Object.assign(S.chats.get(ev.id) || {}, ev)); renderProjects(); renderStatus(); renderGraph(); return;
+      case 'projects': S.projects = ev.projects || []; renderProjects(); return;
       case 'task': S.tasks.set(ev.id, Object.assign(S.tasks.get(ev.id) || {}, ev)); renderGraph(); return;
       case 'project_task':
         upsertProjectTask(ev.task);
@@ -146,7 +181,10 @@
       case 'todo': S.todos.set(ev.agentId, ev.items || []); renderTodos(); return;
       case 'ask': S.asks.set(ev.id, ev); syncAsks(); return;
       case 'ask_done': S.asks.delete(ev.id); syncAsks(); return;
-      case 'status': S.status = ev; renderStatus(); renderChatContext(); syncProfileRuntime(); return;
+      case 'status': {
+        const changed = S.status.chatId !== ev.chatId || S.status.busy !== ev.busy;
+        S.status = ev; renderStatus(); if (changed) renderProjects(); renderChatContext(); syncProfileRuntime(); return;
+      }
       case 'storage_error': toast('Не удалось сохранить проект: ' + (ev.error || 'неизвестная ошибка'), 'bad'); return;
       default:
     }
@@ -433,6 +471,8 @@
       const n = el('div', { class: 'msg ' + ev.role }); const tag = agentTag(ev.agentId);
       if (tag) n.append(tag);
       n.append(ev.role === 'user' ? text : markdown(text)); appendNode(n);
+    } else if (ev.role === 'prompt' || ev.role === 'response') {
+      appendNode(el('details', { class: 'raw-message' }, el('summary', { text: ev.role === 'prompt' ? 'Промпт, отправленный в DeepSeek' : 'Полный ответ DeepSeek' }), el('pre', { text })));
     } else if (ev.role === 'tool') {
       if (ev.phase === 'result' || (ev.phase == null && !ev.name)) finishTool(ev); else startTool(ev);
     } else if (ev.role === 'final') addFinal(ev);
@@ -442,6 +482,7 @@
 
   function emptyState() {
     if (S.filter) return el('div', { class: 'empty' }, el('p', { text: 'У агента ' + S.filter + ' пока нет сообщений.' }));
+    if (S.archive) return el('div', { class: 'empty' }, el('p', { text: S.archive.chat.legacy ? 'Для этого старого чата локальная переписка недоступна.' : 'В этом чате пока нет сохранённых сообщений.' }));
     return el('div', { class: 'empty' },
       el('div', { class: 'logo', text: 'DS' }),
       el('h2', { text: 'Что нужно сделать?' }));
@@ -449,11 +490,17 @@
   function renderMessages() {
     const b = box();
     b.textContent = ''; chat.sys = null; chat.pending = new Map(); chat.askNodes = new Map();
-    const visibleMessages = S.messages.filter(visible);
+    const visibleMessages = (S.archive?.messages || S.messages).filter(visible);
     for (const ev of visibleMessages) addEvent(ev, false);
+    const archiveTasks = S.archive ? [...(S.archive.tasks || []), ...(S.archive.projectTasks || [])] : [];
+    if (archiveTasks.length) b.prepend(el('section', { class: 'chat-task-history' },
+      el('h3', { text: 'Задачи чата' }),
+      el('ul', null, ...archiveTasks.map(task => el('li', null,
+        el('span', { text: task.title || task.id }),
+        el('small', { text: [STATUS_LABEL[task.status] || task.status, task.agentLabel || task.role || task.agentId].filter(Boolean).join(' · ') }))))));
     for (const [id, a] of S.agents) if (!ACTIVE.has(a.status)) settleTools(id, 'lost');
     syncAsks();
-    if (S.filter ? !b.children.length : !visibleMessages.some((m) => m.role === 'user')) b.prepend(emptyState());
+    if (S.archive ? !visibleMessages.length && !archiveTasks.length : S.filter ? !b.children.length : !visibleMessages.some((m) => m.role === 'user')) b.prepend(emptyState());
     scrollEnd();
   }
 
@@ -471,6 +518,7 @@
   function syncAsks() {
     const b = box();
     for (const [id, n] of chat.askNodes) if (!S.asks.has(id)) { n.remove(); chat.askNodes.delete(id); }
+    if (S.archive) return;
     for (const [id, a] of S.asks) {
       if (chat.askNodes.has(id) || (S.filter && (a.agentId || 'main') !== S.filter)) continue;
       const n = askNode(a); chat.askNodes.set(id, n);
@@ -484,7 +532,8 @@
   // --- todos ---
   function renderTodos() {
     const list = $('todo-list'); list.textContent = '';
-    const groups = (S.filter ? [[S.filter, S.todos.get(S.filter) || []]] : [...S.todos]).filter(([, v]) => v && v.length);
+    const todos = S.archive ? new Map((S.archive.todos || []).map(todo => [todo.agentId, todo.items || []])) : S.todos;
+    const groups = (S.filter ? [[S.filter, todos.get(S.filter) || []]] : [...todos]).filter(([, v]) => v && v.length);
     let done = 0, total = 0;
     for (const [id, items] of groups) {
       if (groups.length > 1) list.append(el('div', { class: 'todo-agent', text: id }));
@@ -506,7 +555,7 @@
     const mk = (id, label, st) => el('button', { type: 'button', 'aria-pressed': String(S.filter === id), onclick: () => setFilter(S.filter === id ? '' : id), title: st ? id + ' · ' + st : 'Все агенты' },
       st ? el('i', { class: 'dot st st-' + st }) : null, el('span', { text: label }));
     wrap.append(mk('', 'Все'));
-    for (const a of S.agents.values()) wrap.append(mk(a.id, a.id + (a.label && a.label !== a.id ? ' · ' + trunc(a.label, 18) : ''), a.status || 'idle'));
+    for (const a of S.archive?.agents || S.agents.values()) wrap.append(mk(a.id, a.id + (a.label && a.label !== a.id ? ' · ' + trunc(a.label, 18) : ''), a.status || 'idle'));
   }
   function setFilter(id) {
     S.filter = id || '';
@@ -521,27 +570,38 @@
   };
   function renderStatus() {
     const s = S.status;
-    const activePause = S.profiles?.profiles?.find(p => p.name === s.profile)?.pauseUntil;
-    $('st-profile').querySelector('b').textContent = (s.profile || '—') + (activePause && Date.parse(activePause) > Date.now() ? ' · пауза до ' + new Date(activePause).toLocaleString('ru-RU', { dateStyle: 'medium', timeStyle: 'short' }) : '');
-    const busy = !!s.busy;
-    const b = $('st-busy'); b.classList.toggle('busy', busy);
-    b.lastChild.textContent = s.loginRequired && s.browserRunning && (!s.loginProfile || s.loginProfile === s.profile) ? 'нужен вход'
+    const archived = S.archive?.chat;
+    const shown = archived || s;
+    const archivedState = archived?.status === 'running' ? 'последняя запись: работал' + (archived.step ? ' · шаг ' + archived.step : '') : STATUS_LABEL[archived?.status] || archived?.status || 'архив';
+    const liveState = s.loginRequired && s.browserRunning && (!s.loginProfile || s.loginProfile === s.profile) ? 'нужен вход'
       : s.browserStarting ? 'запускается'
       : !s.browserRunning ? 'браузер закрыт'
       : !s.browserReady ? 'не готов'
-      : busy ? 'работает' + (s.step != null ? ' · шаг ' + s.step : '') : 'ожидает';
-    const ctx = parseCtx(s.ctx), c = $('st-ctx');
+      : s.busy ? 'работает' + (s.step != null ? ' · шаг ' + s.step : '') : 'ожидает';
+    const statusText = archived ? archivedState : liveState;
+    $('chat-title').textContent = archived?.title || S.chats.get(s.chatId)?.title || 'Новый чат';
+    $('chat-status-label').textContent = statusText;
+    $('chat-status-details').title = statusText;
+    $('chat-status-dot').className = 'dot st st-' + (archived ? archived.status === 'running' ? 'idle' : archived.status || 'idle' : s.busy ? 'running' : 'idle');
+    const activePause = S.profiles?.profiles?.find(p => p.name === s.profile)?.pauseUntil;
+    $('st-profile').querySelector('b').textContent = (shown.profile || '—') + (!archived && activePause && Date.parse(activePause) > Date.now() ? ' · пауза до ' + new Date(activePause).toLocaleString('ru-RU', { dateStyle: 'medium', timeStyle: 'short' }) : '');
+    const busy = !!s.busy && !archived;
+    const b = $('st-busy'); b.classList.toggle('busy', busy);
+    b.lastChild.textContent = statusText;
+    const ctx = parseCtx(shown.ctx), c = $('st-ctx');
     c.querySelector('.bar i').style.width = (ctx || 0) + '%';
     c.querySelector('b').textContent = ctx == null ? '—' : ctx + '%';
     c.classList.toggle('mid', ctx >= 70 && ctx < 90); c.classList.toggle('high', ctx >= 90);
     c.title = 'Заполнение контекста чата' + (ctx != null ? ': ' + ctx + '%' : '') + '. При переполнении чат переносится в новый с кратким итогом.';
-    $('st-headless').textContent = s.headless == null ? '—' : s.headless ? 'headless' : 'окно браузера';
-    $('st-subagents').checked = !!s.subagents;
-    $('st-subcount').textContent = typeof s.subagents === 'number' && s.subagents > 0 ? String(s.subagents) : '';
+    $('st-headless').textContent = shown.headless == null ? '—' : shown.headless ? 'headless' : 'окно браузера';
+    $('st-subagents').checked = !!shown.subagents;
+    $('st-subagents').disabled = !!archived;
+    $('st-subcount').textContent = typeof shown.subagents === 'number' && shown.subagents > 0 ? String(shown.subagents) : '';
     const dc = $('btn-dir');
-    $('dir-text').textContent = shortPath(s.workingDir) || '—';
-    dc.title = busy ? 'Нельзя сменить папку во время работы агента' : 'Рабочая папка чата: ' + (s.workingDir || '—') + ' (нажмите, чтобы сменить)';
-    dc.disabled = busy;
+    const workingDir = S.archive?.project.path || s.workingDir;
+    $('dir-text').textContent = shortPath(workingDir) || '—';
+    dc.title = archived ? 'Рабочая папка архивного чата' : busy ? 'Нельзя сменить папку во время работы агента' : 'Рабочая папка чата: ' + (workingDir || '—') + ' (нажмите, чтобы сменить)';
+    dc.disabled = busy || !!archived;
     if (!dir.home && s.workingDir && !dir.homeAsked) { dir.homeAsked = true; api('GET', '/api/dirs').then((r) => { dir.home = r.home || ''; renderStatus(); }).catch(() => {}); }
     $('login-banner').hidden = !s.loginRequired;
     $('login-profile').textContent = s.loginProfile ? ` для профиля «${s.loginProfile}»` : '';
@@ -549,29 +609,29 @@
     $('composer').classList.toggle('busy', busy);
     $('send-label').textContent = busy ? 'В очередь' : 'Отправить';
     $('composer-hint').textContent = busy ? 'Агент занят: сообщение попадёт в очередь и придёт на следующем шаге · Esc — стоп' : 'Enter — отправить · Shift+Enter — новая строка · Esc — стоп';
-    $('btn-continue').disabled = busy; $('btn-new').disabled = busy;
+    $('btn-continue').disabled = busy || !!archived; $('btn-new').disabled = !!s.busy;
   }
 
   // ===== graph =====
-  const graph = { x: 0, y: 0, k: 1, fitted: false, w: 0, h: 0 };
-  const NODE = { w: 204, h: 68, gx: 40, gy: 76, pad: 36 };
+  const graph = { x: 0, y: 0, k: 1, fitted: false, manual: false, selectedId: null, w: 0, h: 0 };
+  const NODE = { w: 244, h: 88, gx: 46, gy: 80, pad: 36 };
   const STATUS_LABEL = { idle: 'ожидает', running: 'работает', waiting: 'ждёт', done: 'готов', error: 'ошибка', failover: 'перенос', stopped: 'остановлен' };
 
-  function layout(agents, links) {
-    const byId = new Map(agents.map((a) => [a.id, a]));
+  function layout(nodes) {
+    const byId = new Map(nodes.map((a) => [a.id, a]));
     const depth = new Map();
     const dep = (id, seen = new Set()) => {
       if (depth.has(id)) return depth.get(id);
       if (seen.has(id)) return 0;
       seen.add(id);
-      const fo = links.find((l) => l.kind === 'failover' && l.to === id); // replacement sits on the dead one's row
       const a = byId.get(id);
-      const d = fo ? dep(fo.from, seen) : a && a.parentId ? dep(a.parentId, seen) + 1 : 0;
+      const d = a && byId.has(a.parentId) ? dep(a.parentId, seen) + 1 : 0;
+      seen.delete(id);
       depth.set(id, d); return d;
     };
-    agents.forEach((a) => dep(a.id));
+    nodes.forEach((a) => dep(a.id));
     const layers = [];
-    agents.forEach((a) => { const d = depth.get(a.id); (layers[d] = layers[d] || []).push(a); });
+    nodes.forEach((a) => { const d = depth.get(a.id); (layers[d] = layers[d] || []).push(a); });
     const rows = layers.filter(Boolean);
     const maxN = Math.max(1, ...rows.map((r) => r.length));
     const width = NODE.pad * 2 + maxN * (NODE.w + NODE.gx) - NODE.gx;
@@ -583,8 +643,12 @@
     }));
     return { pos, width, height };
   }
-  function edgePath(a, b) {
+  function edgePath(a, b, kind) {
     const { w, h } = NODE;
+    if (kind === 'result') {
+      const outer = Math.max(a.x, b.x) + w + 18;
+      return `M${a.x + w} ${a.y + h / 2}C${outer} ${a.y + h / 2} ${outer} ${b.y + h / 2} ${b.x + w} ${b.y + h / 2}`;
+    }
     if (a.row === b.row) {
       if (Math.abs(a.col - b.col) === 1) { const y = a.y + h / 2, left = a.x < b.x; return `M${left ? a.x + w : a.x} ${y}L${left ? b.x : b.x + w} ${y}`; }
       const x1 = a.x + w / 2, x2 = b.x + w / 2; // skip over neighbours: arc above the row
@@ -596,32 +660,56 @@
   function renderGraph() {
     if ($('view-graph').hidden) return;
     const svg = $('graph'); svg.textContent = '';
-    const selected = S.selectedChatId;
-    const chats = [...S.chats.values()].filter((c) => !selected || c.id === selected).map((c) => ({ ...c, type: 'chat', parentId: null }));
-    const tasks = [...S.tasks.values()].filter((t) => !selected || t.chatId === selected).map((t) => ({ ...t, type: 'task', taskId: t.id, parentId: t.chatId || null }));
-    const selectedTaskIds = new Set(tasks.map((task) => task.id));
-    // One logical agent can execute many tasks over time. Give every task a stable
-    // execution node so old chat → task → agent relations survive later runs/resets.
-    const taskRuns = tasks.map((t) => ({
-      id: `run:${t.id}`, type: 'agent', taskId: t.id, agentId: t.agentId,
-      label: t.agentLabel || t.agentId || 'agent', profile: t.profile,
-      status: t.status, task: t.title, parentId: t.id,
-    }));
+    const chats = [...S.chats.values()].map((c) => ({ ...c, type: 'chat', parentId: null }));
+    const tasks = [...S.tasks.values()].map((t) => ({ ...t, type: 'task', taskId: t.id, parentId: t.chatId || null }));
+    const taskById = new Map(tasks.map((t) => [t.id, t]));
+    for (const link of S.links) {
+      if (!['spawn', 'failover'].includes(link.kind)) continue;
+      const child = taskById.get(link.to);
+      const chat = chats.find((c) => c.id === child?.chatId);
+      if (chat && child.chatId !== taskById.get(link.from)?.chatId) chat.parentId = link.from;
+    }
     const idleAgents = [...S.agents.values()]
-      .filter((a) => (!a.taskId || !S.tasks.has(a.taskId)) && (!selected || a.chatId === selected || selectedTaskIds.has(a.taskId)))
+      .filter((a) => !a.taskId || !S.tasks.has(a.taskId))
       .map((a) => ({ ...a, type: 'agent', parentId: a.parentId }));
-    const agents = [...taskRuns, ...idleAgents];
+    const agents = idleAgents;
     const nodes = [...chats, ...tasks, ...agents];
     const nodeById = new Map(nodes.map((n) => [n.id, n]));
     const graphList = $('graph-list'); graphList.textContent = '';
     for (const n of nodes) graphList.append(el('li', { text: `${n.type === 'chat' ? 'Чат' : n.type === 'task' ? 'Задача' : 'Агент'}: ${n.title || n.label || n.id}; профиль ${n.profile || 'не указан'}; ${STATUS_LABEL[n.status] || n.status || 'ожидает'}` }));
     $('graph-empty').hidden = nodes.length > 0;
     $('graph-count').textContent = nodes.length ? nodes.length + ' ' + plural(nodes.length, 'узел', 'узла', 'узлов') : '';
-    const links = S.links.slice();
+    const links = S.links.map((link) => {
+      const child = taskById.get(link.to);
+      return ['spawn', 'failover'].includes(link.kind) && child?.chatId && child.chatId !== taskById.get(link.from)?.chatId
+        ? { ...link, to: child.chatId } : link;
+    });
     for (const t of tasks) if (t.chatId) links.push({ from: t.chatId, to: t.id, kind: 'contains' });
     for (const a of agents) if (a.parentId && !links.some((l) => l.to === a.id && l.from === a.parentId)) links.push({ from: a.parentId, to: a.id, kind: a.type === 'agent' ? 'assign' : 'spawn' });
-    const { pos, width, height } = layout(nodes, links);
+    for (const link of S.links) graphList.append(el('li', { text: `${link.kind}: ${taskById.get(link.from)?.title || link.from} → ${taskById.get(link.to)?.title || link.to}` }));
+    const { pos, width, height } = layout(nodes);
+    const geometryChanged = graph.w !== width || graph.h !== height;
     graph.w = width; graph.h = height;
+    if (!nodeById.has(graph.selectedId)) graph.selectedId = tasks.find((t) => t.status === 'running')?.id || tasks.at(-1)?.id || chats.at(-1)?.id || agents.at(-1)?.id || null;
+    const selectedNode = nodeById.get(graph.selectedId);
+    const detail = $('graph-detail'); detail.textContent = '';
+    if (selectedNode) {
+      const name = selectedNode.title || selectedNode.label || selectedNode.id;
+      const related = S.links.filter((l) => l.from === selectedNode.id || l.to === selectedNode.id || (selectedNode.type === 'chat' && (taskById.get(l.from)?.chatId === selectedNode.id || taskById.get(l.to)?.chatId === selectedNode.id)));
+      const relationName = (id) => nodeById.get(id)?.title || nodeById.get(id)?.label || id;
+      const relationLabel = { spawn: 'запустил', result: 'вернул результат', failover: 'перенос после сбоя' };
+      detail.append(el('div', { class: 'graph-detail-kind', text: selectedNode.type === 'chat' ? 'Чат' : selectedNode.type === 'task' ? 'Задача' : 'Агент' }),
+        el('h3', { text: name }),
+        el('dl', null,
+          el('dt', { text: 'Статус' }), el('dd', { text: STATUS_LABEL[selectedNode.status] || selectedNode.status || 'ожидает' }),
+          el('dt', { text: 'Исполнитель' }), el('dd', { text: selectedNode.agentLabel || selectedNode.label || S.agents.get(selectedNode.agentId)?.label || selectedNode.agentId || '—' }),
+          el('dt', { text: 'Профиль' }), el('dd', { text: selectedNode.profile || '—' }),
+          selectedNode.role ? el('dt', { text: 'Роль' }) : null, selectedNode.role ? el('dd', { text: selectedNode.role }) : null),
+        related.length ? el('h4', { text: 'Взаимодействия' }) : null,
+        related.length ? el('ul', { class: 'graph-relations' }, ...related.map((l) => el('li', { text: `${relationName(l.from)} → ${relationName(l.to)}: ${relationLabel[l.kind] || l.kind}` }))) : null);
+      const chatId = selectedNode.type === 'chat' ? selectedNode.id : selectedNode.chatId || taskById.get(selectedNode.taskId)?.chatId;
+      if (chatId && S.chats.has(chatId)) detail.append(el('button', { type: 'button', text: 'Открыть чат', onclick: async () => { if (await selectChat(chatId)) show('chat'); } }));
+    } else detail.append(el('p', { class: 'muted', text: 'Выберите узел графа.' }));
     const root = svgEl('g', { id: 'graph-root' });
     const defs = svgEl('defs', {});
     for (const [k, c] of [['spawn', '#55607d'], ['result', '#4ade80'], ['failover', '#fb923c'], ['live', '#60a5fa']]) {
@@ -633,47 +721,36 @@
       const a = pos.get(l.from), b = pos.get(l.to); if (!a || !b) continue;
       const live = ['spawn', 'assign'].includes(l.kind) && nodeById.get(l.to)?.status === 'running';
       const kind = live ? 'live' : (['result', 'failover'].includes(l.kind) ? l.kind : 'spawn');
-      const p = svgEl('path', { d: edgePath(a, b), class: 'edge ' + kind, 'marker-end': `url(#ar-${kind})` });
+      const p = svgEl('path', { d: edgePath(a, b, l.kind), class: 'edge ' + kind, 'marker-end': `url(#ar-${kind})` });
       p.append(svgEl('title', {}, `${l.from} → ${l.to} (${l.kind})`));
       root.append(p);
+      if (['spawn', 'result', 'failover'].includes(l.kind)) root.append(svgEl('text', { class: 'edge-label', x: l.kind === 'result' ? Math.max(a.x, b.x) + NODE.w + 2 : (a.x + b.x) / 2 + NODE.w / 2 + 5, y: (a.y + b.y) / 2 + NODE.h / 2 - 7 }, { spawn: 'запуск', result: 'результат', failover: 'перенос' }[l.kind]));
     }
     for (const a of nodes) {
       const p = pos.get(a.id); if (!p) continue;
       const st = a.status || 'idle', task = oneLine(a.title || a.task || '');
       const kindLabel = a.type === 'chat' ? 'Чат' : a.type === 'task' ? 'Задача' : 'Агент';
       const logicalAgent = a.agentId || a.id;
-      const title = a.type === 'agent' ? logicalAgent + (a.label && a.label !== logicalAgent ? ' · ' + a.label : '') : `${kindLabel} · ${a.profile || '—'}`;
-      const currentChatTask = a.type === 'chat' ? [...S.tasks.values()].find((t) => t.chatId === a.id && S.agents.get(t.agentId)?.taskId === t.id) : null;
-      const targetAgent = a.type === 'agent' ? logicalAgent : a.agentId || currentChatTask?.agentId;
-      const relatedTask = a.type === 'chat' ? currentChatTask?.id : a.taskId;
-      const liveAgent = targetAgent && S.agents.has(targetAgent) && (!relatedTask || S.agents.get(targetAgent).taskId === relatedTask);
-      const interactive = a.type === 'chat' || liveAgent;
-      const selectedNode = a.type === 'chat' ? S.selectedChatId === a.id : liveAgent && S.filter === targetAgent;
-      const attrs = { class: `gnode type-${a.type} st-${st}` + (selectedNode ? ' sel' : ''), role: interactive ? 'button' : 'group', 'aria-label': `${kindLabel} ${title}, ${STATUS_LABEL[st] || st}. ${task}`, transform: `translate(${p.x},${p.y})` };
-      if (interactive) attrs.tabindex = 0;
+      const title = a.type === 'agent' ? a.label || logicalAgent : a.title || a.id;
+      const attrs = { class: `gnode type-${a.type} st-${st}` + (graph.selectedId === a.id ? ' sel' : ''), role: 'button', tabindex: 0, 'data-node-id': a.id, 'aria-label': `${kindLabel} ${title}, ${STATUS_LABEL[st] || st}. ${task}`, transform: `translate(${p.x},${p.y})` };
       const g = svgEl('g', attrs);
       g.append(svgEl('rect', { class: 'halo', width: NODE.w, height: NODE.h, rx: 12 }));
       g.append(svgEl('rect', { class: 'card', width: NODE.w, height: NODE.h, rx: 12 }));
       g.append(svgEl('circle', { class: 'led', cx: 16, cy: 19, r: 4.5 }));
-      // Reserve the right side for localized status labels (for example, "ОЖИДАЕТ").
-      g.append(svgEl('text', { class: 'title', x: 30, y: 23 }, trunc(title, 12)));
+      g.append(svgEl('text', { class: 'kind', x: 30, y: 22 }, kindLabel));
       g.append(svgEl('text', { class: 'state', x: NODE.w - 12, y: 23, 'text-anchor': 'end' }, STATUS_LABEL[st] || st));
-      const cut = task.length > 32 ? Math.max(task.lastIndexOf(' ', 32), 20) : task.length;
-      g.append(svgEl('text', { class: 'sub', x: 14, y: 43 }, task.slice(0, cut)));
-      g.append(svgEl('text', { class: 'sub', x: 14, y: 58 }, trunc(task.slice(cut).trim(), 34)));
-      g.append(svgEl('title', {}, `${kindLabel}: ${title} [${STATUS_LABEL[st] || st}]\n${task}\n${interactive ? 'Клик — показать чат исполнителя' : ''}`));
-      if (interactive) {
-        const go = () => {
-          if (a.type === 'chat') selectChat(a.id).then(() => show('chat'));
-          else if (S.filter === targetAgent) setFilter(''); else { setFilter(targetAgent); show('chat'); }
-        };
-        g.addEventListener('click', go);
-        g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
-      }
+      const cut = title.length > 27 ? Math.max(title.lastIndexOf(' ', 27), 15) : title.length;
+      g.append(svgEl('text', { class: 'title', x: 14, y: 45 }, trunc(title.slice(0, cut), 27)));
+      g.append(svgEl('text', { class: 'title', x: 14, y: 62 }, trunc(title.slice(cut).trim(), 27)));
+      g.append(svgEl('text', { class: 'sub', x: 14, y: 79 }, trunc([a.profile, a.type === 'agent' ? a.role || logicalAgent : a.agentLabel || a.agentId].filter(Boolean).join(' · '), 34)));
+      g.append(svgEl('title', {}, `${kindLabel}: ${title} [${STATUS_LABEL[st] || st}]\n${task}`));
+      const go = () => { graph.selectedId = a.id; renderGraph(); };
+      g.addEventListener('click', go);
+      g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); document.querySelectorAll('.gnode').forEach((node) => { if (node.dataset.nodeId === a.id) node.focus(); }); } });
       root.append(g);
     }
     svg.append(root);
-    if (!graph.fitted && nodes.length) fitGraph();
+    if ((!graph.fitted || (geometryChanged && !graph.manual)) && nodes.length) fitGraph();
     applyView();
   }
   function applyView() {
@@ -686,12 +763,12 @@
     graph.k = Math.max(0.35, Math.min(1, (r.width - 24) / graph.w, (r.height - 24) / graph.h));
     graph.x = (r.width - graph.w * graph.k) / 2;
     graph.y = 16;
-    graph.fitted = true; applyView();
+    graph.fitted = true; graph.manual = false; applyView();
   }
   function zoomAt(f, cx, cy) {
     const k = Math.max(0.25, Math.min(2.5, graph.k * f)), r = k / graph.k;
     graph.x = cx - (cx - graph.x) * r; graph.y = cy - (cy - graph.y) * r; graph.k = k;
-    graph.fitted = true; applyView();
+    graph.fitted = true; graph.manual = true; applyView();
   }
   function initGraphInput() {
     const svg = $('graph');
@@ -702,7 +779,7 @@
       const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
       if (!drag.moved && Math.hypot(dx, dy) < 5) return;
       if (!drag.moved) { drag.moved = true; svg.setPointerCapture(drag.id); svg.classList.add('panning'); }
-      graph.x = drag.gx + dx; graph.y = drag.gy + dy; graph.fitted = true; applyView();
+      graph.x = drag.gx + dx; graph.y = drag.gy + dy; graph.fitted = true; graph.manual = true; applyView();
     });
     const end = () => { drag = null; svg.classList.remove('panning'); };
     svg.addEventListener('pointerup', end); svg.addEventListener('pointercancel', end);
@@ -715,7 +792,7 @@
     $('btn-zoom-in').addEventListener('click', () => center(1.25));
     $('btn-zoom-out').addEventListener('click', () => center(1 / 1.25));
     $('btn-fit').addEventListener('click', fitGraph);
-    new ResizeObserver(() => { if (!graph.fitted && !$('view-graph').hidden) fitGraph(); }).observe($('graph-wrap'));
+    new ResizeObserver(() => { if (!graph.manual && !$('view-graph').hidden) fitGraph(); }).observe($('graph-wrap'));
   }
   function renderLegend() {
     const lg = $('legend');
@@ -851,8 +928,12 @@
     try { const u = new URL(value); return ['http:', 'https:', 'socks5:'].includes(u.protocol) && !!u.hostname; }
     catch { return false; }
   }
-  function profileRuntime() {
+  function profileRuntime(p, active) {
     const s = S.status;
+    const opening = s.profileStarting?.includes(p.name);
+    if (!active) return s.profileBrowsers?.[p.name]
+      ? { label: opening ? 'запускается' : 'запущен', action: 'Активировать', disabled: !!opening, secondary: opening ? 'Отменить запуск' : 'Закрыть' }
+      : { label: opening ? 'запускается' : 'не запущен', action: 'Активировать', disabled: !!opening, secondary: opening ? 'Отменить запуск' : 'Запустить' };
     const login = s.loginRequired && (!s.loginProfile || s.loginProfile === S.profiles?.active);
     if (s.browserRunning && login) return { label: 'требуется вход', action: 'Открыт', disabled: true };
     if (s.browserStarting) return { label: 'запускается', action: 'Запускается…', disabled: true };
@@ -861,19 +942,26 @@
     return { label: 'запущен', action: 'Запущен', disabled: true };
   }
   function syncProfileRuntime() {
-    const card = document.querySelector('#profiles-list .profile.active');
-    if (!card) return;
-    const runtime = profileRuntime();
-    const paused = S.profiles?.profiles?.find(p => p.name === S.profiles.active)?.pauseUntil;
-    card.querySelector('.profile-runtime').textContent = runtime.label;
-    const button = card.querySelector('.profile-activate');
-    button.textContent = runtime.action;
-    button.disabled = runtime.disabled || !!(paused && Date.parse(paused) > Date.now());
+    for (const p of S.profiles?.profiles || []) {
+      const card = [...document.querySelectorAll('#profiles-list .profile')].find(card => card.dataset.profile === p.name);
+      if (!card) continue;
+      const runtime = profileRuntime(p, p.name === S.profiles.active);
+      card.querySelector('.profile-runtime').textContent = runtime.label;
+      const button = card.querySelector('.profile-activate');
+      button.textContent = runtime.action;
+      button.disabled = runtime.disabled || !!(p.pauseUntil && Date.parse(p.pauseUntil) > Date.now());
+      const secondary = card.querySelector('.profile-start');
+      if (secondary) {
+        secondary.textContent = runtime.secondary;
+        secondary.disabled = !!(p.pauseUntil && Date.parse(p.pauseUntil) > Date.now());
+        secondary.setAttribute('aria-label', `${runtime.secondary} профиль ${p.name}`);
+      }
+    }
   }
   function profileCard(p, active) {
     const settings = p.settings || {};
     const paused = p.pauseUntil && Date.parse(p.pauseUntil) > Date.now();
-    const runtime = active ? profileRuntime() : null;
+    const runtime = profileRuntime(p, active);
     const pauseText = paused ? 'Пауза до ' + new Date(p.pauseUntil).toLocaleString('ru-RU', { dateStyle: 'medium', timeStyle: 'short' }) : '';
     const fieldBase = 'profile-' + p.name;
     const advanced = Object.fromEntries(Object.entries(settings).filter(([key]) => !['PROXY', 'EXTRA_INSTRUCTIONS'].includes(key)));
@@ -905,13 +993,18 @@
       if (await act('PUT', url, { settings: s }, 'Профиль сохранён')) reloadProfiles();
     };
     const activate = async () => { if (await act('POST', url + '/activate', undefined, 'Профиль активируется: войдите в открывшемся окне Chromium')) reloadProfiles(); };
+    const startOrStop = async () => {
+      const running = !!S.status.profileBrowsers?.[p.name] || !!S.status.profileStarting?.includes(p.name);
+      await act('POST', url + (running ? '/stop' : '/start'), undefined,
+        running ? 'Браузер закрыт' : 'Браузер запускается: при необходимости войдите в Chromium');
+    };
     const remove = async () => {
       if (!(await confirmDialog('Удалить профиль «' + p.name + '»?', 'Профиль исчезнет из списка. Папка сессии останется на диске.', 'Удалить'))) return;
       if (await act('DELETE', url, undefined, 'Профиль удалён')) reloadProfiles();
     };
     const locked = active || p.name === 'default';
-    return el('article', { class: 'card profile' + (active ? ' active' : '') },
-      el('h3', null, p.name, active ? el('span', { class: 'badge', text: 'выбран' }) : null, active ? el('span', { class: 'tag profile-runtime', role: 'status', text: runtime.label }) : null, paused ? el('span', { class: 'tag', text: 'пауза' }) : null),
+    return el('article', { class: 'card profile' + (active ? ' active' : ''), 'data-profile': p.name },
+      el('h3', null, p.name, active ? el('span', { class: 'badge', text: 'выбран' }) : null, el('span', { class: 'tag profile-runtime', role: 'status', text: runtime.label }), paused ? el('span', { class: 'tag', text: 'пауза' }) : null),
       paused ? el('p', { class: 'muted', text: pauseText }) : null,
       el('div', { class: 'path', text: p.sessionDir || '', title: 'Папка сессии браузера' }), tags,
       el('details', null, el('summary', { text: 'Настроить профиль' }), el('div', null,
@@ -921,7 +1014,8 @@
         el('label', { class: 'f', for: fieldBase + '-advanced', text: 'Расширенные настройки (JSON)' }), ta, err,
         el('div', { class: 'row' }, el('button', { type: 'button', text: 'Сохранить настройки', onclick: save })))),
       el('div', { class: 'row' },
-        el('button', { class: 'primary profile-activate', type: 'button', text: active ? runtime.action : 'Активировать', disabled: paused || (active && runtime.disabled), title: paused ? pauseText : null, onclick: activate }),
+        el('button', { class: 'primary profile-activate', type: 'button', text: runtime.action, disabled: paused || runtime.disabled, title: paused ? pauseText : null, onclick: activate }),
+        active ? null : el('button', { class: 'profile-start', type: 'button', text: runtime.secondary, 'aria-label': `${runtime.secondary} профиль ${p.name}`, disabled: paused, onclick: startOrStop }),
         el('button', { class: 'danger', type: 'button', text: 'Удалить', disabled: locked, title: active ? 'Активный профиль удалить нельзя' : p.name === 'default' ? 'Профиль default удалить нельзя' : null, onclick: remove })));
   }
   function renderProfiles() {
@@ -1069,66 +1163,62 @@
       $('confirm-cancel').focus();
     });
   }
-  function relTime(t) {
-    const d = new Date(t).getTime(); if (!Number.isFinite(d)) return '';
-    const s = Math.round((d - Date.now()) / 1000), rtf = new Intl.RelativeTimeFormat('ru', { numeric: 'auto' });
-    for (const [u, sec] of [['day', 86400], ['hour', 3600], ['minute', 60]]) if (Math.abs(s) >= sec) return rtf.format(Math.round(s / sec), u);
-    return 'только что';
-  }
   function renderChatContext() {
-    const selected = S.selectedChatId && S.chats.get(S.selectedChatId);
+    const selected = S.archive?.chat;
     const context = $('chat-context'), live = $('btn-live-chat'), input = $('input');
     context.hidden = !selected; live.hidden = !selected;
-    if (selected) context.textContent = `Архив: ${selected.title || selected.id}`;
+    $('btn-resume-chat').hidden = !selected?.url;
+    $('btn-resume-chat').disabled = !!S.status.busy;
+    if (selected) context.textContent = `Локальный архив: ${selected.title || selected.id}`;
     input.disabled = !!selected;
-    input.placeholder = selected ? 'Архивный чат: вернитесь к текущему чату или продолжите его из истории' : 'Опишите задачу…';
+    input.placeholder = selected ? 'Архивный чат доступен только для чтения' : 'Опишите задачу…';
     renderStatus();
     if (selected) {
       $('btn-continue').disabled = true;
-      $('composer-hint').textContent = 'Просмотр архива: отправка отключена. Вернитесь к текущему чату или продолжите этот чат из истории.';
+      $('composer-hint').textContent = 'Просмотр локального архива. Для отправки сообщения вернитесь к текущему чату или продолжите этот.';
     }
     autoGrow();
   }
-  async function selectChat(id) {
-    const bundle = await act('GET', '/api/chats/' + encodeURIComponent(id));
+  async function selectProjectChat(projectId, id) {
+    const request = ++S.selectionSeq;
+    if (projectId === S.project?.id && id === S.status.chatId) { showLiveChat(); return true; }
+    const bundle = await act('GET', `/api/projects/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(id)}`);
     if (!bundle) return false;
-    if (bundle.chat) S.chats.set(bundle.chat.id, bundle.chat);
-    for (const task of bundle.tasks || []) S.tasks.set(task.id, task);
-    for (const agent of bundle.agents || []) S.agents.set(agent.id, agent);
-    const ids = new Set((bundle.messages || []).map((message) => message.id).filter(Boolean));
-    S.messages = S.messages.filter((message) => message.chatId !== id || (message.id && ids.has(message.id)));
-    for (const message of bundle.messages || []) if (!message.id || !S.messages.some((item) => item.id === message.id)) S.messages.push(message);
-    S.messages.sort((a, b) => (a.ts || 0) - (b.ts || 0));
-    for (const todo of bundle.todos || []) S.todos.set(todo.agentId, todo.items || []);
-    S.selectedChatId = id; S.filter = ''; graph.fitted = false;
-    renderAgentChips(); renderMessages(); renderTodos(); renderChatContext(); renderGraph();
+    if (request !== S.selectionSeq) return false;
+    $('chat-status-details').open = false;
+    S.archive = bundle; S.selectedChatId = id; S.filter = ''; graph.fitted = false;
+    renderAgentChips(); renderMessages(); renderTodos(); renderChatContext(); renderProjects(); renderGraph();
     return true;
   }
+  const selectChat = (id) => selectProjectChat(S.project?.id, id);
   function showLiveChat() {
-    S.selectedChatId = null; S.filter = ''; graph.fitted = false;
-    renderAgentChips(); renderMessages(); renderTodos(); renderChatContext(); renderGraph();
+    $('chat-status-details').open = false;
+    S.selectionSeq++; S.archive = null; S.selectedChatId = null; S.filter = ''; graph.fitted = false;
+    renderAgentChips(); renderMessages(); renderTodos(); renderChatContext(); renderProjects(); renderGraph();
   }
-  async function openHistory() {
-    const ul = $('history-list'); ul.textContent = '';
-    const list = await act('GET', '/api/history');
-    if (!list) return;
-    const items = Array.isArray(list) ? list : list.history || [];
-    if (!items.length) ul.append(el('li', { class: 'none', text: 'История пока пуста' }));
-    items.forEach((h, i) => {
-      let host = ''; try { host = new URL(h.url).hostname; } catch { /* no url */ }
-      const meta = [h.profile ? 'профиль ' + h.profile : '', host, h.chars ? Math.round(h.chars / 1000) + 'k симв.' : '', relTime(h.updated || h.updatedAt)].filter(Boolean).join(' · ');
-      const actions = el('div', { class: 'hist-actions' });
-      if (!h.legacy && h.id) actions.append(el('button', { type: 'button', class: 'ghost', text: 'Просмотреть', onclick: async () => {
-        if (await selectChat(h.id)) { $('history-dialog').close(); show('chat'); }
-      } }));
-      if (h.id && h.url) actions.append(el('button', { type: 'button', text: 'Продолжить', onclick: async () => {
-        if (await act('POST', '/api/chats/' + encodeURIComponent(h.id) + '/resume', undefined, 'Чат восстановлен')) { S.selectedChatId = null; $('history-dialog').close(); }
-      } }));
-      ul.append(el('li', null,
-        el('div', { class: 'info' }, el('div', { class: 'ttl', text: h.title || 'Чат ' + (i + 1), title: h.title || '' }), el('div', { class: 'meta', text: meta }), h.legacy ? el('div', { class: 'legacy', text: 'Старый формат: переписка недоступна, но чат можно продолжить' }) : null, h.dir ? el('div', { class: 'dir', text: shortPath(h.dir), title: h.dir }) : null),
-        actions));
-    });
-    $('history-dialog').showModal();
+  async function resumeSelectedChat() {
+    const archive = S.archive;
+    if (!archive?.chat.url) return;
+    if (archive.project.id !== S.project?.id && !await act('POST', '/api/workdir', { path: archive.project.path })) return;
+    if (await act('POST', '/api/chats/' + encodeURIComponent(archive.chat.id) + '/resume', undefined, 'Чат восстановлен')) showLiveChat();
+  }
+  function closeProjects() {
+    $('projects-sidebar').classList.remove('open');
+    $('projects-sidebar').removeAttribute('role');
+    $('projects-sidebar').removeAttribute('aria-modal');
+    $('projects-backdrop').hidden = true;
+    $('col').inert = false; $('nav').inert = false;
+    $('btn-projects').setAttribute('aria-expanded', 'false');
+  }
+  function openProjects() {
+    if (window.innerWidth > 720) return;
+    $('projects-sidebar').classList.add('open');
+    $('projects-sidebar').setAttribute('role', 'dialog');
+    $('projects-sidebar').setAttribute('aria-modal', 'true');
+    $('projects-backdrop').hidden = false;
+    $('col').inert = true; $('nav').inert = true;
+    $('btn-projects').setAttribute('aria-expanded', 'true');
+    $('btn-projects-close').focus();
   }
 
   // ===== working folder picker =====
@@ -1197,6 +1287,7 @@
 
   // ===== navigation / composer / wiring =====
   function show(view) {
+    if (view !== 'chat') $('chat-status-details').open = false;
     document.querySelectorAll('#nav > button').forEach((b) => { if (b.dataset.view === view) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
     document.querySelectorAll('.view').forEach((v) => { v.hidden = v.id !== 'view-' + view; });
     if (view === 'graph') renderGraph();
@@ -1206,7 +1297,7 @@
     if (view === 'chat') { renderTodos(); if (!S.selectedChatId) $('input').focus(); }
   }
   function renderAll() {
-    renderStatus(); renderAgentChips(); renderMessages(); renderTodos(); renderGraph(); renderProfiles(); renderProjectTasks(); renderChatContext();
+    renderStatus(); renderProjects(); renderAgentChips(); renderMessages(); renderTodos(); renderGraph(); renderProfiles(); renderProjectTasks(); renderChatContext();
     if (!form.dirty) renderSettings();
   }
 
@@ -1240,13 +1331,19 @@
       }
     });
     document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && $('projects-sidebar').classList.contains('open')) { closeProjects(); $('btn-projects').focus(); return; }
       if (e.key === 'Escape' && S.status.busy && !document.querySelector('dialog[open]')) { e.preventDefault(); act('POST', '/api/stop'); }
     });
     $('btn-stop').addEventListener('click', () => act('POST', '/api/stop'));
     $('btn-continue').addEventListener('click', () => act('POST', '/api/continue'));
     $('btn-new').addEventListener('click', async () => { if (await act('POST', '/api/new-chat')) showLiveChat(); });
-    $('btn-history').addEventListener('click', openHistory);
     $('btn-live-chat').addEventListener('click', showLiveChat);
+    $('btn-resume-chat').addEventListener('click', resumeSelectedChat);
+    document.addEventListener('click', (event) => { if (!event.target.closest('#chat-status-details')) $('chat-status-details').open = false; });
+    $('btn-projects').addEventListener('click', openProjects);
+    $('btn-projects-close').addEventListener('click', () => { closeProjects(); $('btn-projects').focus(); });
+    $('projects-backdrop').addEventListener('click', () => { closeProjects(); $('btn-projects').focus(); });
+    window.addEventListener('resize', () => { if (window.innerWidth > 720 && $('projects-sidebar').classList.contains('open')) closeProjects(); });
     $('btn-dir').addEventListener('click', openDirPicker);
     $('dir-close').addEventListener('click', () => $('dir-dialog').close());
     $('dir-cancel').addEventListener('click', () => $('dir-dialog').close());
@@ -1254,11 +1351,9 @@
     $('dir-up').addEventListener('click', () => dir.cur && dir.cur.parent != null && loadDir(dir.cur.parent));
     $('dir-form').addEventListener('submit', (e) => { e.preventDefault(); loadDir($('dir-path').value.trim()); });
     $('dir-show-hidden').addEventListener('change', (e) => { dir.hidden = e.target.checked; renderDirList(); });
-    $('history-close').addEventListener('click', () => $('history-dialog').close());
     $('confirm-ok').addEventListener('click', () => $('confirm-dialog').close('ok'));
     $('confirm-cancel').addEventListener('click', () => $('confirm-dialog').close('cancel'));
     $('btn-login').addEventListener('click', () => act('POST', '/api/login-done', { profile: S.status.loginProfile }));
-    $('btn-graph-all').addEventListener('click', () => { showLiveChat(); show('graph'); });
     $('btn-todos').addEventListener('click', () => { S.todosOpen = $('todos').hidden; renderTodos(); });
     $('jump').addEventListener('click', scrollEnd);
     $('conn-retry').addEventListener('click', () => { conn.attempt = 0; connect(); });

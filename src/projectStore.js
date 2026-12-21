@@ -160,7 +160,13 @@ class ProjectStore {
     try { names = fs.readdirSync(this.root).filter(name => /^project-[\da-f]+\.json$/.test(name)); } catch (err) { if (err.code !== 'ENOENT') throw err; }
     return names.map(name => {
       const file = path.join(this.root, name);
-      try { return this._validate(JSON.parse(fs.readFileSync(file, 'utf8')), file).project; }
+      try {
+        const data = this._validate(JSON.parse(fs.readFileSync(file, 'utf8')), file);
+        return { ...data.project, chats: data.chats.map(chat => ({
+          id: chat.id, title: chat.title, status: chat.status, profile: chat.profile,
+          agentId: chat.agentId, legacy: chat.legacy, updatedAt: chat.updatedAt,
+        })).sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))) };
+      }
       catch { return null; }
     }).filter(Boolean).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
   }
@@ -193,6 +199,12 @@ class ProjectStore {
       const value = { agentId: ev.agentId || 'main', chatId: ev.chatId || null, taskId: ev.taskId || null, items: ev.items || [], updatedAt: stamp, _key: key };
       const i = data.todos.findIndex(todo => todo._key === key);
       if (i < 0) data.todos.push(value); else data.todos[i] = value;
+    } else if (ev.type === 'status' && ev.chatId) {
+      const chat = data.chats.find(item => item.id === ev.chatId);
+      if (!chat) return;
+      const runtime = { ctx: ev.ctx, step: ev.step, headless: ev.headless, subagents: ev.subagents, browserRunning: ev.browserRunning, browserReady: ev.browserReady };
+      if (Object.keys(runtime).every(key => chat[key] === runtime[key])) return;
+      Object.assign(chat, runtime);
     } else return;
     this._write(data);
     this.cache.set(data.project.id, data);
@@ -203,6 +215,11 @@ class ProjectStore {
   }
 
   getChat(dir, id) { return clone(this._load(dir).chats.find(chat => chat.id === id) || null); }
+
+  chatBundleForProject(projectId, chatId) {
+    const project = this.listProjects().find(item => item.id === projectId);
+    return project ? this.chatBundle(project.path, chatId) : null;
+  }
 
   chatBundle(dir, id) {
     const data = this._load(dir);
@@ -216,6 +233,7 @@ class ProjectStore {
       links: data.links.filter(link => taskIds.has(link.from) || taskIds.has(link.to)),
       messages: data.messages.filter(message => message.chatId === id),
       todos: data.todos.filter(todo => todo.chatId === id),
+      projectTasks: data.projectTasks.filter(task => task.chatId === id),
     });
   }
 

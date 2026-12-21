@@ -189,6 +189,7 @@ class DeepSeekBrowser {
     this.context     = null;
     this.page        = null;
     this.onStateChange = options.onStateChange || null;
+    this.onMainPageClosed = options.onMainPageClosed || null;
     this._closed     = false;
     this.abort       = false; // set by the agent to cut waitForResponse short
     this.rateLimiter = null;  // shared RateLimiter; set when subagent tabs are in play
@@ -238,9 +239,11 @@ class DeepSeekBrowser {
       const context = this.context;
       context.on?.('close', () => {
         if (this.context !== context) return;
+        const unexpected = !this._closed;
         this.context = null;
         this._closed = true;
         this.onStateChange?.(false);
+        if (unexpected) this.onMainPageClosed?.();
       });
       this.onStateChange?.(true);
       signal?.throwIfAborted();
@@ -248,6 +251,10 @@ class DeepSeekBrowser {
       // Grab existing page or open a new one
       const pages = this.context.pages();
       this.page = pages.length > 0 ? pages[0] : await this.context.newPage();
+      const mainPage = this.page;
+      mainPage.once?.('close', () => {
+        if (this.page === mainPage && !this._closed) this.onMainPageClosed?.();
+      });
 
       // Mask automation signals
       await this.page.addInitScript(() => {
@@ -456,6 +463,7 @@ class DeepSeekBrowser {
       // DeepSeek uses plain Enter to submit (Shift+Enter for newlines)
       await this.page.keyboard.press('Enter');
     }
+    logger.prompt(text);
 
     await this.page.waitForTimeout(500);
     this._checkAbort(signal);
