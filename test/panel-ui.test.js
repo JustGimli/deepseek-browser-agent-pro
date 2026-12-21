@@ -36,7 +36,7 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
       calls.push(['project', task.title, task.role, task.profile]);
       return { result: 'review complete', chatId: 'chat-project', taskId: 'attempt-project' };
     },
-    publishStatus() { setStatus({ profile: profiles.activeName(), busy: this.busy, headless: false, subagents: true, workingDir: process.cwd(), profileBrowsers: this.browserStates() }); },
+    publishStatus() { setStatus({ profile: profiles.activeName(), busy: this.busy, headless: false, subagents: profiles.publicValues().SUBAGENTS_ENABLED, workingDir: process.cwd(), profileBrowsers: this.browserStates() }); },
   };
   agent.publishStatus();
   const panel = await server.start(agent);
@@ -53,6 +53,25 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   page.on('console', msg => { if (msg.type() === 'error') browserErrors.push(msg.text()); });
   page.on('pageerror', err => browserErrors.push(err.message));
   await page.waitForSelector('#conn-chip.ok');
+  assert.equal(await page.locator('#composer-hint').count(), 0);
+  const initialSubagents = await page.locator('#composer-subagents').isChecked();
+  await page.locator('.composer-subagents').click();
+  await page.waitForFunction(value => document.querySelector('#st-subagents').checked === !value, initialSubagents);
+  assert.equal(profiles.publicValues().SUBAGENTS_ENABLED, !initialSubagents);
+  if (process.env.PANEL_UI_COMPOSER_SCREENSHOT) await page.screenshot({ path: process.env.PANEL_UI_COMPOSER_SCREENSHOT, fullPage: true });
+  await page.locator('.composer-subagents').click();
+  await page.waitForFunction(value => document.querySelector('#composer-subagents').checked === value, initialSubagents);
+  await page.locator('#chat-status-details summary').click();
+  await page.locator('#st-sub-wrap').click();
+  await page.waitForFunction(value => document.querySelector('#composer-subagents').checked === !value, initialSubagents);
+  await page.locator('#st-sub-wrap').click();
+  await page.locator('#chat-status-details summary').click();
+  await page.locator('#input').fill('keep draft');
+  await page.locator('#composer-subagents').focus();
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(200);
+  assert.equal(await page.locator('#input').inputValue(), 'keep draft');
+  assert.deepEqual(calls, []);
 
   await page.locator('#input').fill('first task');
   await page.locator('#input').press('Enter');
@@ -191,6 +210,7 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   await page.locator('#chat-status-details summary').click();
   assert.equal(await page.locator('#st-ctx b').textContent(), '51%');
   assert.equal(await page.locator('#st-subagents').isDisabled(), true);
+  assert.equal(await page.locator('#composer-subagents').isDisabled(), true);
   if (process.env.PANEL_UI_CHAT_SCREENSHOT) {
     await page.locator('#toasts').evaluate(node => node.replaceChildren());
     await page.screenshot({ path: process.env.PANEL_UI_CHAT_SCREENSHOT, fullPage: true });

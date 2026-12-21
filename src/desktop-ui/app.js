@@ -605,6 +605,8 @@
     $('st-headless').textContent = shown.headless == null ? '—' : shown.headless ? 'headless' : 'окно браузера';
     $('st-subagents').checked = !!shown.subagents;
     $('st-subagents').disabled = !!archived;
+    $('composer-subagents').checked = !!shown.subagents;
+    $('composer-subagents').disabled = !!archived;
     $('st-subcount').textContent = typeof shown.subagents === 'number' && shown.subagents > 0 ? String(shown.subagents) : '';
     const dc = $('btn-dir');
     const workingDir = S.archive?.project.path || s.workingDir;
@@ -617,7 +619,6 @@
     $('btn-stop').hidden = !busy;
     $('composer').classList.toggle('busy', busy);
     $('send-label').textContent = busy ? 'В очередь' : 'Отправить';
-    $('composer-hint').textContent = busy ? 'Агент занят: сообщение попадёт в очередь и придёт на следующем шаге · Esc — стоп' : 'Enter — отправить · Shift+Enter — новая строка · Esc — стоп';
     $('btn-continue').disabled = busy || !!archived; $('btn-new').disabled = !!s.busy;
   }
 
@@ -1200,8 +1201,7 @@
     renderStatus();
     if (selected) {
       $('btn-continue').disabled = true;
-      $('composer-hint').textContent = canResume ? 'После продолжения здесь можно будет отправлять сообщения.' : 'Выберите другой чат или начните новый.';
-    } else $('composer-hint').textContent = 'Enter — отправить · Shift+Enter — новая строка · Esc — стоп';
+    }
     autoGrow();
   }
   async function selectProjectChat(projectId, id) {
@@ -1388,10 +1388,14 @@
       if (chat.stick) chat.unseen = 0;
       updateJump();
     }, { passive: true });
-    $('st-subagents').addEventListener('change', async (e) => {
+    for (const toggle of [$('st-subagents'), $('composer-subagents')]) toggle.addEventListener('change', async (e) => {
       const want = e.target.checked;
-      if (!(await act('PUT', '/api/settings', { values: { SUBAGENTS_ENABLED: want } }))) e.target.checked = !want;
+      $('st-subagents').checked = $('composer-subagents').checked = want;
+      if (!(await act('PUT', '/api/settings', { values: { SUBAGENTS_ENABLED: want } }))) {
+        $('st-subagents').checked = $('composer-subagents').checked = !!S.status.subagents;
+      }
     });
+    $('composer-subagents').addEventListener('keydown', (e) => { if (e.key === 'Enter') e.preventDefault(); });
     $('settings-form').addEventListener('submit', saveSettings);
     $('profile-create').addEventListener('submit', createProfile);
     $('pc-proxy-toggle').addEventListener('click', () => proxyToggle($('pc-proxy'), $('pc-proxy-toggle')));
