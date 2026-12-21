@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const http = require('node:http');
 const browserCache = process.env.PLAYWRIGHT_BROWSERS_PATH || path.join(os.homedir(), '.cache', 'ms-playwright');
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsa-panel-ui-'));
@@ -170,22 +171,25 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   emit('message', { id: 'message-e2e', chatId: 'chat-e2e', taskId: 'task-main-current', agentId: 'main', role: 'user', text: 'Persist this chat', ts: Date.now() });
   emit('message', { id: 'prompt-e2e', chatId: 'chat-e2e', taskId: 'task-main-current', agentId: 'main', role: 'prompt', text: 'Complete prompt sent to DeepSeek' });
   emit('message', { id: 'response-e2e', chatId: 'chat-e2e', taskId: 'task-main-current', agentId: 'main', role: 'response', text: 'Complete raw response' });
+  emit('message', { id: 'sub-response-e2e', chatId: 'chat-sub', taskId: 'task-e2e', agentId: 'sub-e2e', role: 'response', text: 'Audit found a missing state' });
   setStatus({ chatId: 'chat-e2e', ctx: '51%', step: '25/300', headless: false, subagents: true });
   setStatus({ chatId: 'chat-unrecorded' });
   await page.getByRole('button', { name: 'Граф' }).click();
   assert.deepEqual(browserErrors, []);
   await page.waitForSelector('.gnode.type-task');
-  assert.equal(await page.locator('.gnode.type-chat').count(), 2);
+  assert.equal(await page.locator('.gnode.type-chat').count(), 1, 'show the current chat without duplicate subagent chats');
   assert.equal(await page.locator('.gnode.type-task').count(), 3);
   assert.equal(await page.locator('.gnode.type-agent').count(), 0, 'task cards already show their executor');
   assert.match(await page.locator('#graph-list').textContent(), /Audit panel.*worker-a/);
-  assert.match(await page.locator('.edge-label').allTextContents().then(x => x.join(' ')), /запуск.*результат/);
+  assert.equal(await page.locator('.edge-label').count(), 0, 'edge labels do not overlap task cards');
+  assert.match(await page.locator('#graph-list').textContent(), /spawn:.*result:/s);
   assert.match(await page.locator('.gnode[data-node-id="task-e2e"] .title').allTextContents().then(x => x.join(' ')), /Audit panel/);
-  assert.match(await page.locator('.gnode[data-node-id="chat-sub"]').getAttribute('transform'), /^translate\(.+,\d+\)$/);
+  assert.equal(await page.locator('.gnode[data-node-id="chat-sub"]').count(), 0);
   if (process.env.PANEL_UI_SCREENSHOT) await page.screenshot({ path: process.env.PANEL_UI_SCREENSHOT, fullPage: true });
   await page.locator('.gnode[data-node-id="task-e2e"]').focus();
   await page.locator('.gnode[data-node-id="task-e2e"]').press('Enter');
   assert.match(await page.locator('#graph-detail').textContent(), /Panel auditor.*worker-a.*reviewer/);
+  assert.match(await page.locator('#graph-detail').textContent(), /Последние сообщения.*Audit found a missing state/s);
   assert.match(await page.locator('#graph-detail').textContent(), /запустил.*вернул результат/);
   await page.locator('#graph-detail').getByRole('button', { name: 'Открыть чат' }).click();
   await page.waitForFunction(() => !document.querySelector('#view-chat').hidden);
@@ -217,7 +221,7 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   }
   assert.equal(await page.locator('#input').isDisabled(), true, 'archive view cannot accidentally send into the live chat');
   await page.getByRole('button', { name: 'Граф' }).click();
-  assert.equal(await page.locator('.gnode.type-chat').count(), 2, 'selected archive still shows its linked subagent chat');
+  assert.equal(await page.locator('.gnode.type-chat').count(), 1, 'selected archive keeps one chat and its linked tasks');
   await page.setViewportSize({ width: 640, height: 800 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true);
   if (process.env.PANEL_UI_MOBILE_SCREENSHOT) await page.screenshot({ path: process.env.PANEL_UI_MOBILE_SCREENSHOT, fullPage: true });
@@ -260,5 +264,26 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   assert.equal(await page.locator('#input').isDisabled(), false);
   await page.setViewportSize({ width: 640, height: 800 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true);
+  const testPage = http.createServer((_req, res) => {
+    res.setHeader('content-type', 'text/html; charset=utf-8');
+    res.end('<input style="position:absolute;left:20px;top:20px;width:200px;height:30px"><button style="position:absolute;left:20px;top:80px" onclick="document.title=document.querySelector(\'input\').value">Send</button>');
+  });
+  await new Promise(resolve => testPage.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => testPage.close(resolve)));
+  await page.locator('[data-view="browser"]').click();
+  await page.locator('#test-browser-url').fill(`http://127.0.0.1:${testPage.address().port}/`);
+  await page.locator('#test-browser-nav').getByRole('button', { name: 'Открыть' }).click();
+  await page.waitForFunction(() => document.querySelector('#test-browser-status').textContent !== 'Обновление снимка…');
+  assert.equal(await page.locator('#test-browser-image').isVisible(), true, await page.locator('#test-browser-status').textContent());
+  const clickScreenshot = async (x, y) => {
+    const box = await page.locator('#test-browser-image').boundingBox();
+    await page.mouse.click(box.x + x * box.width / 1100, box.y + y * box.height / 720);
+  };
+  await clickScreenshot(40, 40);
+  await page.locator('#test-browser-text').fill('Проверка ввода');
+  await page.locator('#test-browser-input').getByRole('button', { name: 'Ввести' }).click();
+  await page.waitForFunction(() => !document.querySelector('#test-browser-status').textContent.includes('Обновление'));
+  await clickScreenshot(40, 95);
+  await page.waitForFunction(() => document.querySelector('#test-browser-status').textContent === 'Проверка ввода');
   assert.deepEqual(browserErrors, []);
 });

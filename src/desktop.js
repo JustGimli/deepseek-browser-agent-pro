@@ -8,6 +8,7 @@ const workdir  = require('./workdir');
 const browser  = require('./browser');
 const { ProjectStore } = require('./projectStore');
 const projectTaskTools = require('./tools/projectTasks');
+const { createTestBrowser } = require('./testBrowser');
 const { bus, emit, getStatus } = require('./events');
 
 const MAX_BODY  = 1024 * 1024;
@@ -136,6 +137,7 @@ const settingsView = () => ({ values: profiles.publicValues(), schema: profiles.
 
 /** In-process controller. Persist events before notifying any UI subscriber. */
 async function start(agent, opts = {}) {
+  const testBrowser = createTestBrowser();
   const projectStore = opts.projectStore || new ProjectStore();
   let state = newState(projectStore.snapshot(config.WORKING_DIR));
   let switching = false;
@@ -214,6 +216,7 @@ async function start(agent, opts = {}) {
     const route = (method, p) => m === method && pathname === p;
 
     if (route('GET', '/api/events')) return snapshot();
+    if (route('POST', '/api/test-browser')) return testBrowser.run(body);
 
     if (route('POST', '/api/task')) {
       const text = typeof body.text === 'string' ? body.text.trim() : '';
@@ -478,6 +481,7 @@ async function start(agent, opts = {}) {
     close() {
       bus.off('event', onEvent);
       clients.clear();
+      testBrowser.close().catch(err => logger.error(`Test browser close failed: ${err.message}`));
     },
   };
 }

@@ -186,6 +186,7 @@
         S.messages.push(ev);
         if (S.messages.length > MAX_MSGS) S.messages.splice(0, S.messages.length - MAX_MSGS);
         if (visible(ev)) addEvent(ev, true);
+        if (ev.type === 'message') renderGraph();
         return;
       case 'todo': S.todos.set(ev.agentId, ev.items || []); renderTodos(); return;
       case 'ask': S.asks.set(ev.id, ev); syncAsks(); return;
@@ -624,7 +625,7 @@
 
   // ===== graph =====
   const graph = { x: 0, y: 0, k: 1, fitted: false, manual: false, selectedId: null, w: 0, h: 0 };
-  const NODE = { w: 244, h: 88, gx: 46, gy: 80, pad: 36 };
+  const NODE = { w: 220, h: 88, gx: 26, gy: 64, pad: 20 };
   const STATUS_LABEL = { idle: 'ожидает', running: 'работает', waiting: 'ждёт', done: 'готов', error: 'ошибка', failover: 'перенос', stopped: 'остановлен' };
 
   function layout(nodes) {
@@ -670,53 +671,62 @@
   function renderGraph() {
     if ($('view-graph').hidden) return;
     const svg = $('graph'); svg.textContent = '';
-    const chats = [...S.chats.values()].map((c) => ({ ...c, type: 'chat', parentId: null }));
-    const tasks = [...S.tasks.values()].map((t) => ({ ...t, type: 'task', taskId: t.id, parentId: t.chatId || null }));
-    const taskById = new Map(tasks.map((t) => [t.id, t]));
-    for (const link of S.links) {
-      if (!['spawn', 'failover'].includes(link.kind)) continue;
-      const child = taskById.get(link.to);
-      const chat = chats.find((c) => c.id === child?.chatId);
-      if (chat && child.chatId !== taskById.get(link.from)?.chatId) chat.parentId = link.from;
+    let rootChat = S.chats.get(S.selectedChatId) || S.chats.get(S.status.chatId) || [...S.chats.values()].findLast(c => c.agentId === 'main');
+    const visited = new Set();
+    while (rootChat && !visited.has(rootChat.id)) {
+      visited.add(rootChat.id);
+      const childTask = [...S.tasks.values()].find(t => t.chatId === rootChat.id && S.links.some(l => ['spawn', 'failover'].includes(l.kind) && l.to === t.id));
+      const parentId = S.links.find(l => ['spawn', 'failover'].includes(l.kind) && l.to === childTask?.id)?.from;
+      const parentChat = S.chats.get(S.tasks.get(parentId)?.chatId);
+      if (!parentChat) break;
+      rootChat = parentChat;
     }
-    const idleAgents = [...S.agents.values()]
-      .filter((a) => !a.taskId || !S.tasks.has(a.taskId))
-      .map((a) => ({ ...a, type: 'agent', parentId: a.parentId }));
-    const agents = idleAgents;
-    const nodes = [...chats, ...tasks, ...agents];
+    const chats = rootChat ? [{ ...rootChat, type: 'chat', parentId: null }] : [];
+    const visibleTasks = new Map([...S.tasks.values()].filter(t => t.chatId === rootChat?.id).map(t => [t.id, t]));
+    let added;
+    do {
+      added = false;
+      for (const link of S.links) {
+        if (!['spawn', 'failover'].includes(link.kind) || !visibleTasks.has(link.from) || visibleTasks.has(link.to) || !S.tasks.has(link.to)) continue;
+        visibleTasks.set(link.to, S.tasks.get(link.to)); added = true;
+      }
+    } while (added);
+    const tasks = [...visibleTasks.values()].map(t => ({ ...t, type: 'task', taskId: t.id, parentId: S.links.find(l => ['spawn', 'failover'].includes(l.kind) && l.to === t.id && visibleTasks.has(l.from))?.from || rootChat?.id }));
+    const taskById = new Map(tasks.map(t => [t.id, t]));
+    const nodes = [...chats, ...tasks];
     const nodeById = new Map(nodes.map((n) => [n.id, n]));
     const graphList = $('graph-list'); graphList.textContent = '';
     for (const n of nodes) graphList.append(el('li', { text: `${n.type === 'chat' ? 'Чат' : n.type === 'task' ? 'Задача' : 'Агент'}: ${n.title || n.label || n.id}; профиль ${n.profile || 'не указан'}; ${STATUS_LABEL[n.status] || n.status || 'ожидает'}` }));
     $('graph-empty').hidden = nodes.length > 0;
     $('graph-count').textContent = nodes.length ? nodes.length + ' ' + plural(nodes.length, 'узел', 'узла', 'узлов') : '';
-    const links = S.links.map((link) => {
-      const child = taskById.get(link.to);
-      return ['spawn', 'failover'].includes(link.kind) && child?.chatId && child.chatId !== taskById.get(link.from)?.chatId
-        ? { ...link, to: child.chatId } : link;
-    });
-    for (const t of tasks) if (t.chatId) links.push({ from: t.chatId, to: t.id, kind: 'contains' });
-    for (const a of agents) if (a.parentId && !links.some((l) => l.to === a.id && l.from === a.parentId)) links.push({ from: a.parentId, to: a.id, kind: a.type === 'agent' ? 'assign' : 'spawn' });
-    for (const link of S.links) graphList.append(el('li', { text: `${link.kind}: ${taskById.get(link.from)?.title || link.from} → ${taskById.get(link.to)?.title || link.to}` }));
+    const links = S.links.filter(l => nodeById.has(l.from) && nodeById.has(l.to));
+    for (const t of tasks) if (t.parentId === rootChat?.id) links.push({ from: rootChat.id, to: t.id, kind: 'contains' });
+    for (const link of links) graphList.append(el('li', { text: `${link.kind}: ${taskById.get(link.from)?.title || link.from} → ${taskById.get(link.to)?.title || link.to}` }));
     const { pos, width, height } = layout(nodes);
     const geometryChanged = graph.w !== width || graph.h !== height;
     graph.w = width; graph.h = height;
-    if (!nodeById.has(graph.selectedId)) graph.selectedId = tasks.find((t) => t.status === 'running')?.id || tasks.at(-1)?.id || chats.at(-1)?.id || agents.at(-1)?.id || null;
+    if (!nodeById.has(graph.selectedId)) graph.selectedId = tasks.findLast(t => t.status === 'running')?.id || tasks.at(-1)?.id || rootChat?.id || null;
     const selectedNode = nodeById.get(graph.selectedId);
     const detail = $('graph-detail'); detail.textContent = '';
     if (selectedNode) {
       const name = selectedNode.title || selectedNode.label || selectedNode.id;
-      const related = S.links.filter((l) => l.from === selectedNode.id || l.to === selectedNode.id || (selectedNode.type === 'chat' && (taskById.get(l.from)?.chatId === selectedNode.id || taskById.get(l.to)?.chatId === selectedNode.id)));
+      const related = links.filter(l => l.kind !== 'contains' && (l.from === selectedNode.id || l.to === selectedNode.id));
+      const recent = S.messages.filter(m => m.type !== 'log' && (selectedNode.type === 'chat' ? m.chatId === selectedNode.id : m.taskId === selectedNode.id)).slice(-3);
       const relationName = (id) => nodeById.get(id)?.title || nodeById.get(id)?.label || id;
       const relationLabel = { spawn: 'запустил', result: 'вернул результат', failover: 'перенос после сбоя' };
-      detail.append(el('div', { class: 'graph-detail-kind', text: selectedNode.type === 'chat' ? 'Чат' : selectedNode.type === 'task' ? 'Задача' : 'Агент' }),
+      detail.append(...[el('div', { class: 'graph-detail-kind', text: selectedNode.type === 'chat' ? 'Чат' : 'Задача' }),
         el('h3', { text: name }),
         el('dl', null,
           el('dt', { text: 'Статус' }), el('dd', { text: STATUS_LABEL[selectedNode.status] || selectedNode.status || 'ожидает' }),
           el('dt', { text: 'Исполнитель' }), el('dd', { text: selectedNode.agentLabel || selectedNode.label || S.agents.get(selectedNode.agentId)?.label || selectedNode.agentId || '—' }),
           el('dt', { text: 'Профиль' }), el('dd', { text: selectedNode.profile || '—' }),
           selectedNode.role ? el('dt', { text: 'Роль' }) : null, selectedNode.role ? el('dd', { text: selectedNode.role }) : null),
+        recent.length ? el('h4', { text: 'Последние сообщения' }) : null,
+        recent.length ? el('div', { class: 'graph-messages' }, ...recent.map(m => el('details', null,
+          el('summary', { text: `${m.role || 'сообщение'}: ${trunc(oneLine(m.text || ''), 70)}` }),
+          el('p', { text: m.text || '' })))) : null,
         related.length ? el('h4', { text: 'Взаимодействия' }) : null,
-        related.length ? el('ul', { class: 'graph-relations' }, ...related.map((l) => el('li', { text: `${relationName(l.from)} → ${relationName(l.to)}: ${relationLabel[l.kind] || l.kind}` }))) : null);
+        related.length ? el('ul', { class: 'graph-relations' }, ...related.map((l) => el('li', { text: `${relationName(l.from)} → ${relationName(l.to)}: ${relationLabel[l.kind] || l.kind}` }))) : null].filter(Boolean));
       const chatId = selectedNode.type === 'chat' ? selectedNode.id : selectedNode.chatId || taskById.get(selectedNode.taskId)?.chatId;
       if (chatId && S.chats.has(chatId)) detail.append(el('button', { type: 'button', text: 'Открыть чат', onclick: async () => { if (await selectChat(chatId)) show('chat'); } }));
     } else detail.append(el('p', { class: 'muted', text: 'Выберите узел графа.' }));
@@ -734,7 +744,6 @@
       const p = svgEl('path', { d: edgePath(a, b, l.kind), class: 'edge ' + kind, 'marker-end': `url(#ar-${kind})` });
       p.append(svgEl('title', {}, `${l.from} → ${l.to} (${l.kind})`));
       root.append(p);
-      if (['spawn', 'result', 'failover'].includes(l.kind)) root.append(svgEl('text', { class: 'edge-label', x: l.kind === 'result' ? Math.max(a.x, b.x) + NODE.w + 2 : (a.x + b.x) / 2 + NODE.w / 2 + 5, y: (a.y + b.y) / 2 + NODE.h / 2 - 7 }, { spawn: 'запуск', result: 'результат', failover: 'перенос' }[l.kind]));
     }
     for (const a of nodes) {
       const p = pos.get(a.id); if (!p) continue;
@@ -749,10 +758,10 @@
       g.append(svgEl('circle', { class: 'led', cx: 16, cy: 19, r: 4.5 }));
       g.append(svgEl('text', { class: 'kind', x: 30, y: 22 }, kindLabel));
       g.append(svgEl('text', { class: 'state', x: NODE.w - 12, y: 23, 'text-anchor': 'end' }, STATUS_LABEL[st] || st));
-      const cut = title.length > 27 ? Math.max(title.lastIndexOf(' ', 27), 15) : title.length;
-      g.append(svgEl('text', { class: 'title', x: 14, y: 45 }, trunc(title.slice(0, cut), 27)));
-      g.append(svgEl('text', { class: 'title', x: 14, y: 62 }, trunc(title.slice(cut).trim(), 27)));
-      g.append(svgEl('text', { class: 'sub', x: 14, y: 79 }, trunc([a.profile, a.type === 'agent' ? a.role || logicalAgent : a.agentLabel || a.agentId].filter(Boolean).join(' · '), 34)));
+      const cut = title.length > 23 ? Math.max(title.lastIndexOf(' ', 23), 12) : title.length;
+      g.append(svgEl('text', { class: 'title', x: 14, y: 45 }, trunc(title.slice(0, cut), 23)));
+      g.append(svgEl('text', { class: 'title', x: 14, y: 62 }, trunc(title.slice(cut).trim(), 23)));
+      g.append(svgEl('text', { class: 'sub', x: 14, y: 79 }, trunc([a.profile, a.agentLabel || a.agentId].filter(Boolean).join(' · '), 30)));
       g.append(svgEl('title', {}, `${kindLabel}: ${title} [${STATUS_LABEL[st] || st}]\n${task}`));
       const go = () => { graph.selectedId = a.id; renderGraph(); };
       g.addEventListener('click', go);
@@ -770,13 +779,13 @@
   function fitGraph() {
     const r = $('graph').getBoundingClientRect();
     if (!r.width || !graph.w) return;
-    graph.k = Math.max(0.35, Math.min(1, (r.width - 24) / graph.w, (r.height - 24) / graph.h));
+    graph.k = Math.max(0.15, Math.min(1, (r.width - 24) / graph.w, (r.height - 24) / graph.h));
     graph.x = (r.width - graph.w * graph.k) / 2;
     graph.y = 16;
     graph.fitted = true; graph.manual = false; applyView();
   }
   function zoomAt(f, cx, cy) {
-    const k = Math.max(0.25, Math.min(2.5, graph.k * f)), r = k / graph.k;
+    const k = Math.max(0.15, Math.min(2.5, graph.k * f)), r = k / graph.k;
     graph.x = cx - (cx - graph.x) * r; graph.y = cy - (cy - graph.y) * r; graph.k = k;
     graph.fitted = true; graph.manual = true; applyView();
   }
@@ -806,7 +815,7 @@
   }
   function renderLegend() {
     const lg = $('legend');
-    lg.append(el('span', null, el('i', { class: 'shape chat' }), 'чат'), el('span', null, el('i', { class: 'shape task' }), 'задача'), el('span', null, el('i', { class: 'shape agent' }), 'агент'));
+    lg.append(el('span', null, el('i', { class: 'shape chat' }), 'чат'), el('span', null, el('i', { class: 'shape task' }), 'задача'));
     lg.append(el('i', { class: 'sep' }));
     for (const k of ['running', 'waiting', 'done', 'error', 'failover', 'stopped']) lg.append(el('span', null, el('i', { class: 'dot st st-' + k }), STATUS_LABEL[k]));
     lg.append(el('i', { class: 'sep' }));
@@ -814,6 +823,55 @@
       const s = svgEl('svg', { viewBox: '0 0 26 8', 'aria-hidden': 'true' }); s.append(svgEl('line', { x1: 0, y1: 4, x2: 26, y2: 4, class: 'edge ' + k }));
       lg.append(el('span', null, s, t));
     }
+  }
+
+  // ===== isolated screenshot browser =====
+  let browserBusy = false;
+  async function browserCommand(command) {
+    if (browserBusy) return;
+    browserBusy = true;
+    const status = $('test-browser-status');
+    status.textContent = 'Обновление снимка…';
+    document.querySelectorAll('#view-browser button, #view-browser input').forEach(node => { node.disabled = true; });
+    try {
+      const result = await api('POST', '/api/test-browser', command);
+      const image = $('test-browser-image');
+      image.src = result.image;
+      image.hidden = false;
+      $('test-browser-placeholder').hidden = true;
+      $('test-browser-url').value = result.url === 'about:blank' ? '' : result.url;
+      status.textContent = result.title || result.url;
+    } catch (error) { status.textContent = error.message; toast(error.message, 'bad'); }
+    finally {
+      browserBusy = false;
+      document.querySelectorAll('#view-browser button, #view-browser input').forEach(node => { node.disabled = false; });
+    }
+  }
+  function wireTestBrowser() {
+    $('test-browser-nav').addEventListener('submit', event => {
+      event.preventDefault();
+      browserCommand({ action: 'navigate', url: $('test-browser-url').value.trim() });
+    });
+    $('test-browser-input').addEventListener('submit', event => {
+      event.preventDefault();
+      const input = $('test-browser-text');
+      if (input.value) browserCommand({ action: 'type', text: input.value });
+    });
+    document.querySelectorAll('[data-browser-action]').forEach(button => button.addEventListener('click', () => browserCommand({ action: button.dataset.browserAction, ...(button.dataset.dy && { dy: Number(button.dataset.dy) }) })));
+    document.querySelectorAll('[data-browser-key]').forEach(button => button.addEventListener('click', () => browserCommand({ action: 'key', key: button.dataset.browserKey })));
+    const image = $('test-browser-image');
+    image.addEventListener('click', event => {
+      const rect = image.getBoundingClientRect();
+      browserCommand({ action: 'click', x: Math.floor((event.clientX - rect.left) * image.naturalWidth / rect.width), y: Math.floor((event.clientY - rect.top) * image.naturalHeight / rect.height) });
+    });
+    image.addEventListener('keydown', event => {
+      const key = event.key === ' ' ? 'Space' : event.key;
+      if (['Enter', 'Backspace', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(key)) {
+        event.preventDefault(); browserCommand({ action: 'key', key });
+      } else if (key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault(); browserCommand({ action: 'type', text: key });
+      }
+    });
   }
 
   // ===== settings =====
@@ -1408,6 +1466,7 @@
     window.addEventListener('beforeunload', (e) => { if (form.dirty) e.preventDefault(); });
     document.querySelectorAll('#nav > button').forEach((b) => b.addEventListener('click', () => show(b.dataset.view)));
     initGraphInput();
+    wireTestBrowser();
   }
 
   wire(); renderLegend(); renderStatus(); renderAgentChips(); renderTodos(); renderMessages(); renderSettings(); autoGrow();
