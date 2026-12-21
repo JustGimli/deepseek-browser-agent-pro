@@ -28,7 +28,7 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
       return new Promise(resolve => { finishRun = () => { this.busy = false; resolve('done'); }; });
     },
     queue: text => calls.push(['queue', text]), stop() {}, continue: async () => {}, newChat: async () => {},
-    resume: async () => {}, getHistory: () => [], restartBrowser: async () => {}, setWorkingDir: async d => d,
+    resume: async ref => { calls.push(['resume', ref.id]); setStatus({ chatId: ref.id }); }, getHistory: () => [], restartBrowser: async () => {}, setWorkingDir: async d => d,
     browserStates: () => Object.fromEntries([...openProfiles].map(name => [name, true])),
     startProfile(name) { openProfiles.add(name); this.publishStatus(); return Promise.resolve(); },
     async closeProfile(name) { openProfiles.delete(name); this.publishStatus(); },
@@ -202,6 +202,8 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true);
   if (process.env.PANEL_UI_MOBILE_SCREENSHOT) await page.screenshot({ path: process.env.PANEL_UI_MOBILE_SCREENSHOT, fullPage: true });
   await page.getByRole('button', { name: 'Чат', exact: true }).click();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true);
+  if (process.env.PANEL_UI_CHAT_MOBILE_SCREENSHOT) await page.screenshot({ path: process.env.PANEL_UI_CHAT_MOBILE_SCREENSHOT, fullPage: true });
   await page.locator('#btn-projects').click();
   assert.equal(await page.locator('#projects-sidebar').isVisible(), true);
   assert.equal(await page.locator('#col').evaluate(node => node.inert), true);
@@ -209,6 +211,32 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   await page.locator('#btn-projects-close').click();
   assert.equal(await page.locator('#col').evaluate(node => node.inert), false);
   await page.locator('#btn-live-chat').click();
+  assert.equal(await page.locator('#input').isDisabled(), false);
+  await page.setViewportSize({ width: 1200, height: 800 });
+  const managedChat = () => page.locator('.project-chat-row').filter({ hasText: 'Separate project chat' });
+  await managedChat().locator('summary').click();
+  if (process.env.PANEL_UI_CHAT_ACTION_SCREENSHOT) await page.screenshot({ path: process.env.PANEL_UI_CHAT_ACTION_SCREENSHOT, fullPage: true });
+  await managedChat().getByRole('button', { name: 'Архивировать' }).click();
+  await page.waitForFunction(() => !document.querySelector('#project-list')?.textContent.includes('Separate project chat'));
+  await page.locator('#btn-show-archived').click();
+  await managedChat().waitFor();
+  await managedChat().locator('summary').click();
+  await managedChat().getByRole('button', { name: 'Восстановить' }).click();
+  await page.locator('#btn-show-archived').click();
+  await managedChat().waitFor();
+  await managedChat().locator('summary').click();
+  await managedChat().getByRole('button', { name: 'Удалить' }).click();
+  assert.match(await page.locator('#confirm-text').textContent(), /DeepSeek не удаляется/);
+  await page.locator('#confirm-ok').click();
+  await page.waitForFunction(() => !document.querySelector('#project-list')?.textContent.includes('Separate project chat'));
+  const deletedProject = (await panel.call('GET', '/api/projects')).projects.find(item => item.path === fs.realpathSync(otherProject));
+  assert.equal(deletedProject.chats.length, 0);
+  emit('chat', { id: 'chat-local-only-ui', title: 'Local only chat', status: 'done' });
+  emit('message', { id: 'local-only-message', chatId: 'chat-local-only-ui', role: 'user', text: 'Previous work' });
+  await page.locator('#project-list .project-chat').filter({ hasText: 'Local only chat' }).click();
+  assert.match(await page.locator('#history-resume-text').textContent(), /новый чат с контекстом локальной переписки/);
+  await page.locator('#btn-resume-chat').click();
+  assert.ok(calls.some(row => row[0] === 'resume' && row[1] === 'chat-local-only-ui'));
   assert.equal(await page.locator('#input').isDisabled(), false);
   await page.setViewportSize({ width: 640, height: 800 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true);

@@ -293,6 +293,7 @@ class DeepSeekAgent {
   async newChat() {
     await this.browser.newChat();
     this.conversation = new ConversationManager(this.config);
+    this._resumeContext = null;
     this.chatId = `chat-${Date.now().toString(36)}-${++chatCounter}`;
     this._taskId = null;
     this._chatTask = null;
@@ -321,16 +322,23 @@ class DeepSeekAgent {
   }
 
   /** Reopen the chat by stable id (or legacy numeric index). */
-  async resume(ref) {
+  async resume(ref, bundle) {
     const history = loadHistory();
     const h = ref && typeof ref === 'object' ? ref : typeof ref === 'string' ? history.find(item => item.id === ref) : history[ref];
     if (!h) throw new Error('No such chat.');
-    await this.browser._navigate(h.url);
+    const localEntries = bundle?.messages?.filter(item => item.type === 'message' && item.role !== 'prompt' && typeof item.text === 'string') || [];
+    if (!h.url && !localEntries.length && !bundle?.tasks?.length) throw new Error('This chat has no saved URL or local conversation to continue.');
+    if (h.url) await this.browser._navigate(h.url); else await this.browser.newChat();
     this.conversation = new ConversationManager(this.config);
+    // shortcut: the last 12,000 characters are carried into a new DeepSeek chat; summarize longer histories if needed.
+    this._resumeContext = h.url ? null : [
+      ...(bundle.tasks || []).map(task => `Task (${task.status}): ${task.title || task.id}`),
+      ...localEntries.map(item => `${item.role || 'message'}: ${item.text}`),
+    ].join('\n\n').slice(-12_000);
     this.chatId = h.id || `chat-${Date.now().toString(36)}-${++chatCounter}`;
     this._taskId = null;
-    this.conversation.primed    = true;
-    this.conversation.baseChars = h.chars || 0;
+    this.conversation.primed    = !!h.url;
+    this.conversation.baseChars = h.url ? h.chars || 0 : 0;
     this._chatTask = h.title;
     this._inbox.length = 0;
     if (h.dir && fs.existsSync(h.dir) && fs.statSync(h.dir).isDirectory()) {
@@ -381,9 +389,10 @@ class DeepSeekAgent {
     // ── 1. Build and send first message (or follow-up in an existing chat) ─
     logger.header(`Task: ${task.slice(0, 80)}${task.length > 80 ? '…' : ''}`);
 
+    const initialTask = this._resumeContext ? `LOCAL HISTORY OF THIS CHAT:\n${this._resumeContext}\n\nNEW USER MESSAGE:\n${task}` : task;
     const firstMsg = this.conversation.primed
       ? this.conversation.buildFollowUpMessage(task)
-      : this.conversation.buildFirstMessage(task, this._getWorkingDirListing(), this.options.subagentInfo);
+      : this.conversation.buildFirstMessage(initialTask, this._getWorkingDirListing(), this.options.subagentInfo);
     this._chatTask = this._chatTask || task; // first task of this chat: history title + rollover context
 
     if (this.config.DEBUG) {
@@ -393,6 +402,7 @@ class DeepSeekAgent {
 
     logger.info('Sending task to DeepSeek...');
     await this._send(firstMsg);
+    this._resumeContext = null;
 
     // ── 2. Agent loop ──────────────────────────────────────────────────────
     for (let iter = 1; iter <= maxIter; iter++) {

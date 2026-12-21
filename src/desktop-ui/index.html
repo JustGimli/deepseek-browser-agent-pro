@@ -49,7 +49,7 @@
   </nav>
 
   <aside id="projects-sidebar" aria-label="Локальные проекты и чаты">
-    <div class="projects-head"><h2>Проекты</h2><button id="btn-projects-close" class="ghost icon-only" type="button" aria-label="Закрыть проекты"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+    <div class="projects-head"><h2>Проекты</h2><button id="btn-show-archived" class="ghost" type="button" aria-pressed="false">Архив</button><button id="btn-projects-close" class="ghost icon-only" type="button" aria-label="Закрыть проекты"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
     <div id="project-list"></div>
   </aside>
   <div id="projects-backdrop" hidden></div>
@@ -88,7 +88,6 @@
           <span class="spacer"></span>
           <button id="btn-todos" class="ghost" aria-pressed="false" aria-label="Список задач агента" title="Список задач агента"><svg class="ico" aria-hidden="true"><use href="#i-list"/></svg><span>Задачи</span><b id="todo-count"></b></button>
           <button id="btn-continue" class="ghost" aria-label="Продолжить прерванную работу" title="Продолжить прерванную работу"><svg class="ico" aria-hidden="true"><use href="#i-play"/></svg><span>Продолжить</span></button>
-          <button id="btn-resume-chat" class="ghost" type="button" hidden>Продолжить этот чат</button>
           <button id="btn-new" class="ghost" aria-label="Начать новый чат" title="Начать новый чат"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg><span>Новый чат</span></button>
         </div>
         <div class="chat-body">
@@ -100,7 +99,8 @@
         </div>
         <form id="composer">
           <div class="composer-meta"><button type="button" id="btn-dir" class="ghost dir-chip" title="Рабочая папка чата"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg><span id="dir-text">—</span></button></div>
-          <div class="composer-box">
+          <div id="history-resume" class="history-resume" hidden><span id="history-resume-text"></span><button id="btn-resume-chat" class="primary" type="button">Продолжить этот чат</button></div>
+          <div id="composer-box" class="composer-box">
             <textarea id="input" name="message" rows="1" aria-label="Задача или сообщение" placeholder="Опишите задачу…" autocomplete="off"></textarea>
             <button id="btn-stop" class="danger" type="button" aria-label="Остановить работу" title="Остановить (Esc)" hidden><svg class="ico" aria-hidden="true"><use href="#i-stop"/></svg><span>Стоп</span></button>
             <button id="btn-send" class="primary" type="submit" aria-label="Отправить сообщение" disabled><svg class="ico" aria-hidden="true"><use href="#i-send"/></svg><span id="send-label">Отправить</span></button>

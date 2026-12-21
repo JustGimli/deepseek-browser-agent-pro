@@ -257,6 +257,25 @@ async function start(agent, opts = {}) {
       if (!bundle) throw new HttpError(404, 'No such project chat.');
       return sendJson(200, bundle);
     }
+    if (pcm && (m === 'PATCH' || m === 'DELETE')) {
+      if (m === 'PATCH' && typeof body.archived !== 'boolean') throw new HttpError(400, 'archived must be a boolean');
+      const bundle = projectStore.chatBundleForProject(pcm[1], pcm[2]);
+      if (!bundle) throw new HttpError(404, 'No such project chat.');
+      if ((agent.busy && bundle.tasks.some(task => !FINISHED.has(task.status))) || bundle.projectTasks.some(task => task.status === 'running' || task.status === 'stopping')) {
+        throw new HttpError(409, 'Wait for the chat tasks to finish.');
+      }
+      const current = pcm[1] === currentProjectId() && pcm[2] === getStatus().chatId;
+      if (current) {
+        idleOnly();
+        await resetThen(() => exclusive(() => agent.newChat()));
+      }
+      if (m === 'PATCH') {
+        projectStore.setChatArchived(bundle.project.path, pcm[2], body.archived);
+      } else projectStore.deleteChat(bundle.project.path, pcm[2]);
+      if (pcm[1] === currentProjectId()) resetState();
+      else broadcast({ type: 'projects', projects: projectsView() });
+      return sendJson(200, { ok: true });
+    }
 
     const cm = pathname.match(/^\/api\/chats\/([\w-]+)(\/resume)?$/);
     if (cm && m === 'GET' && !cm[2]) {
@@ -268,7 +287,8 @@ async function start(agent, opts = {}) {
       idleOnly();
       const chat = projectStore.getChat(config.WORKING_DIR, cm[1]);
       if (!chat) throw new HttpError(404, 'No such chat.');
-      if (!chat.url) throw new HttpError(409, 'This recorded chat has no resumable DeepSeek URL.');
+      const bundle = projectStore.chatBundle(config.WORKING_DIR, cm[1]);
+      if (!chat.url && !bundle.messages.some(item => item.type === 'message' && item.role !== 'prompt') && !bundle.tasks.length) throw new HttpError(409, 'This chat has no saved URL or local conversation to continue.');
       if (chat.profile && !profiles.list().profiles.some(profile => profile.name === chat.profile)) throw new HttpError(409, `The recorded profile ${chat.profile} no longer exists.`);
       await resetThen(() => exclusive(async () => {
         if (chat.profile && chat.profile !== profiles.activeName()) {
@@ -276,8 +296,9 @@ async function start(agent, opts = {}) {
           await agent.restartBrowser();
           profilesChanged();
         }
-        await agent.resume(chat);
+        await agent.resume(chat, bundle);
       }));
+      if (chat.archivedAt) { projectStore.setChatArchived(config.WORKING_DIR, chat.id, false); resetState(); }
       return sendJson(200, { ok: true, id: chat.id });
     }
 

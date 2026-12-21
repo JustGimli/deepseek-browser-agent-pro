@@ -82,7 +82,7 @@
   const S = {
     agents: new Map(), chats: new Map(), tasks: new Map(), links: [], messages: [], todos: new Map(), asks: new Map(),
     projectTasks: new Map(), project: null, projects: [], status: {}, settings: null, profiles: null,
-    filter: '', taskFilter: '', selectedChatId: null, archive: null, expandedProjects: null, selectionSeq: 0, todosOpen: null,
+    filter: '', taskFilter: '', selectedChatId: null, archive: null, showArchived: false, expandedProjects: null, selectionSeq: 0, todosOpen: null,
   };
   const MAX_MSGS = 2000, MAX_NODES = 1500;
   const ACTIVE = new Set(['running', 'waiting']);
@@ -95,13 +95,15 @@
   function renderProjects() {
     const list = $('project-list'), scroll = list.scrollTop;
     list.textContent = '';
+    $('btn-show-archived').setAttribute('aria-pressed', String(S.showArchived));
     const projects = S.projects.slice();
     if (S.project && !projects.some(project => project.id === S.project.id)) projects.unshift({ ...S.project, chats: [] });
     S.expandedProjects ||= new Set(S.project ? [S.project.id] : []);
     for (const project of projects) {
       const chatsById = new Map((project.chats || []).map(chat => [chat.id, chat]));
       if (project.id === S.project?.id) for (const chat of S.chats.values()) chatsById.set(chat.id, { ...chatsById.get(chat.id), ...chat });
-      const chats = [...chatsById.values()].sort((a, b) => String(b.updatedAt || b.ts || '').localeCompare(String(a.updatedAt || a.ts || '')));
+      const chats = [...chatsById.values()].filter(chat => S.showArchived || !chat.archivedAt)
+        .sort((a, b) => String(b.updatedAt || b.ts || '').localeCompare(String(a.updatedAt || a.ts || '')));
       const expanded = S.expandedProjects.has(project.id);
       const group = el('section', { class: 'project-group' });
       const heading = el('button', { type: 'button', class: 'project-heading', 'data-project': project.id, 'aria-expanded': String(expanded), title: project.path, onclick: () => {
@@ -111,14 +113,21 @@
       } }, icon('folder'), el('span', { text: project.name || project.path }));
       group.append(heading);
       if (expanded) {
-        if (!chats.length) group.append(el('div', { class: 'project-empty', text: 'Чатов пока нет' }));
+        if (!chats.length) group.append(el('div', { class: 'project-empty', text: [...chatsById.values()].some(chat => chat.archivedAt) ? 'Чаты в архиве' : 'Чатов пока нет' }));
         for (const chat of chats) {
           const current = project.id === S.project?.id && !S.archive && chat.id === S.status.chatId;
           const selected = S.archive?.project.id === project.id && S.archive.chat.id === chat.id;
           const stale = chat.status === 'running' && !current;
           const state = current && S.status.busy ? 'running' : stale ? 'idle' : chat.status || 'idle';
-          group.append(el('button', { type: 'button', class: 'project-chat', 'aria-current': selected || current ? 'page' : null, title: chat.title || chat.id, onclick: async () => { if (await selectProjectChat(project.id, chat.id)) { closeProjects(); show('chat'); } } },
-            el('span', { text: chat.title || 'Новый чат' }), el('i', { class: 'dot st st-' + state, 'aria-hidden': 'true' }), el('span', { class: 'visually-hidden', text: stale ? 'последняя запись: работал' : STATUS_LABEL[state] || state })));
+          const title = chat.title || 'Новый чат';
+          group.append(el('div', { class: 'project-chat-row' + (chat.archivedAt ? ' archived' : '') },
+            el('button', { type: 'button', class: 'project-chat', 'aria-current': selected || current ? 'page' : null, title: chat.title || chat.id, onclick: async () => { if (await selectProjectChat(project.id, chat.id)) { closeProjects(); show('chat'); } } },
+              el('span', { text: title }), chat.archivedAt ? el('small', { text: 'архив' }) : el('i', { class: 'dot st st-' + state, 'aria-hidden': 'true' }), el('span', { class: 'visually-hidden', text: stale ? 'последняя запись: работал' : STATUS_LABEL[state] || state })),
+            el('details', { class: 'project-chat-actions' },
+              el('summary', { 'aria-label': 'Действия с чатом: ' + title, title: 'Действия с чатом' }, '⋯'),
+              el('div', { class: 'project-chat-menu' },
+                el('button', { type: 'button', text: chat.archivedAt ? 'Восстановить' : 'Архивировать', onclick: () => changeChatArchive(project.id, chat) }),
+                el('button', { type: 'button', class: 'danger-text', text: 'Удалить', onclick: () => deleteProjectChat(project.id, chat) })))));
         }
       }
       list.append(group);
@@ -1163,20 +1172,36 @@
       $('confirm-cancel').focus();
     });
   }
+  const projectChatPath = (projectId, id) => `/api/projects/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(id)}`;
+  async function changeChatArchive(projectId, chat) {
+    const archived = !chat.archivedAt;
+    if (!await act('PATCH', projectChatPath(projectId, chat.id), { archived }, archived ? 'Чат в архиве' : 'Чат восстановлен')) return;
+    if (S.archive?.project.id === projectId && S.archive.chat.id === chat.id) showLiveChat();
+  }
+  async function deleteProjectChat(projectId, chat) {
+    if (!await confirmDialog('Удалить чат?', `Локальная переписка «${chat.title || 'Новый чат'}» и её история задач будут удалены без возможности восстановления. Чат в DeepSeek не удаляется.`, 'Удалить')) return;
+    if (!await act('DELETE', projectChatPath(projectId, chat.id), undefined, 'Локальный чат удалён')) return;
+    if (S.archive?.project.id === projectId && S.archive.chat.id === chat.id) showLiveChat();
+  }
   function renderChatContext() {
     const selected = S.archive?.chat;
     const context = $('chat-context'), live = $('btn-live-chat'), input = $('input');
     context.hidden = !selected; live.hidden = !selected;
-    $('btn-resume-chat').hidden = !selected?.url;
+    $('history-resume').hidden = !selected;
+    $('composer-box').hidden = !!selected;
+    const canResume = !!(selected?.url || S.archive?.messages?.some(item => item.type === 'message' && item.role !== 'prompt') || S.archive?.tasks?.length);
+    $('btn-resume-chat').hidden = !canResume;
     $('btn-resume-chat').disabled = !!S.status.busy;
-    if (selected) context.textContent = `Локальный архив: ${selected.title || selected.id}`;
+    $('btn-resume-chat').textContent = selected?.url ? 'Продолжить этот чат' : 'Продолжить по локальной истории';
+    $('history-resume-text').textContent = selected?.url ? 'Продолжите сохранённый чат DeepSeek.' : canResume ? 'Адрес чата DeepSeek не сохранился. Будет открыт новый чат с контекстом локальной переписки.' : 'У этого чата нет сохранённого адреса или переписки для продолжения.';
+    if (selected) context.textContent = `${selected.archivedAt ? 'Архивный чат' : 'Локальный чат'}: ${selected.title || selected.id}`;
     input.disabled = !!selected;
-    input.placeholder = selected ? 'Архивный чат доступен только для чтения' : 'Опишите задачу…';
+    input.placeholder = 'Опишите задачу…';
     renderStatus();
     if (selected) {
       $('btn-continue').disabled = true;
-      $('composer-hint').textContent = 'Просмотр локального архива. Для отправки сообщения вернитесь к текущему чату или продолжите этот.';
-    }
+      $('composer-hint').textContent = canResume ? 'После продолжения здесь можно будет отправлять сообщения.' : 'Выберите другой чат или начните новый.';
+    } else $('composer-hint').textContent = 'Enter — отправить · Shift+Enter — новая строка · Esc — стоп';
     autoGrow();
   }
   async function selectProjectChat(projectId, id) {
@@ -1198,7 +1223,7 @@
   }
   async function resumeSelectedChat() {
     const archive = S.archive;
-    if (!archive?.chat.url) return;
+    if (!archive) return;
     if (archive.project.id !== S.project?.id && !await act('POST', '/api/workdir', { path: archive.project.path })) return;
     if (await act('POST', '/api/chats/' + encodeURIComponent(archive.chat.id) + '/resume', undefined, 'Чат восстановлен')) showLiveChat();
   }
@@ -1341,6 +1366,7 @@
     $('btn-resume-chat').addEventListener('click', resumeSelectedChat);
     document.addEventListener('click', (event) => { if (!event.target.closest('#chat-status-details')) $('chat-status-details').open = false; });
     $('btn-projects').addEventListener('click', openProjects);
+    $('btn-show-archived').addEventListener('click', () => { S.showArchived = !S.showArchived; renderProjects(); });
     $('btn-projects-close').addEventListener('click', () => { closeProjects(); $('btn-projects').focus(); });
     $('projects-backdrop').addEventListener('click', () => { closeProjects(); $('btn-projects').focus(); });
     window.addEventListener('resize', () => { if (window.innerWidth > 720 && $('projects-sidebar').classList.contains('open')) closeProjects(); });

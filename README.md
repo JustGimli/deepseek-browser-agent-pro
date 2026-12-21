@@ -125,7 +125,7 @@ dsa --dir ~/projects/my-app
 
 Everything the terminal UI used to do lives in the panel (vanilla JS, no CDN, no build step). Tabs:
 
-- **Chat** — an empty chat shows only a heading; the working-folder chip sits above the input. Pick All / `main` / `sub-n`, watch thoughts, tool calls (collapsible, with results) and final answers. Send a task with Enter (Shift+Enter = new line); text sent while the agent works is delivered with its next step. Buttons: **Stop**, **Continue** (after the step limit), **New chat**, **History** (reopen a saved chat — resume; each entry shows its folder).
+- **Chat** — the project sidebar holds locally saved chats. Open an older chat to read its prompts, responses and tasks; use **Continue this chat** to return to its DeepSeek URL. If no URL was saved, **Continue from local history** opens a fresh DeepSeek chat with the latest locally saved context. The chat menu can archive, restore or delete the local record; deleting it does not delete the DeepSeek chat. Send a task with Enter (Shift+Enter = new line); text sent while the agent works is delivered with its next step. **Continue** resumes work stopped at the step limit.
 - **Graph** — chats, tasks and agents as linked nodes, including the assigned profile, status and failover/result edges; click a node to filter the corresponding agent chat.
 - **Settings** — a form for the settings below (HEADLESS, MAX_ITERATIONS, subagents, PROXY, EXTRA_INSTRUCTIONS, mcpServers, ...). Saved into the active profile. Changing HEADLESS or PROXY relaunches the browser and is refused while the agent is busy.
 - **Profiles** — create, edit, activate and delete profiles, see [Profiles](#-profiles).
@@ -327,7 +327,7 @@ Everything lives in `~/.deepseek-agent/` in your home directory:
 ├── panel.sock      ← Running desktop instance (mode 0600)
 ├── state.json      ← Last and recent working folders
 ├── logs/           ← Session logs, background command output (bg-*.log), screenshots
-├── history.json    ← Chats for History / resume in the panel
+├── history.json    ← Legacy DeepSeek chat URLs for resume
 └── config.json     ← Your global settings (optional)
 ```
 

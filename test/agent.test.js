@@ -8,6 +8,27 @@ const { TOOLS, registerTool } = require('../src/tools');
 const { SubagentPool } = require('../src/subagents');
 const { RateLimiter } = require('../src/rateLimiter');
 
+test('a chat without a DeepSeek URL continues from its local messages in a fresh browser chat', async () => {
+  const agent = new Agent();
+  const sent = [];
+  let newChats = 0;
+  agent.browser = {
+    newChat: async () => { newChats++; },
+    sendMessage: async text => sent.push(text),
+    waitForResponse: async () => 'Continued.',
+    page: { url: () => '' },
+  };
+  await agent.resume({ id: 'chat-local', title: 'Local work' }, {
+    messages: [{ type: 'message', role: 'user', text: 'Previous request' }, { type: 'message', role: 'final', text: 'Previous result' }],
+    tasks: [],
+  });
+  assert.equal(newChats, 1);
+  assert.equal(agent.chatId, 'chat-local');
+  assert.equal(await agent.run('Continue the work'), 'Continued.');
+  assert.match(sent[0], /Previous request.*Previous result.*Continue the work/s);
+  assert.equal(agent._resumeContext, null);
+});
+
 test('stop during a tool prevents feedback and further tool execution', async t => {
   const agent = new Agent();
   const sent = [];

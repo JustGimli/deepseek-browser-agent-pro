@@ -51,14 +51,15 @@ class ProjectStore {
       schemaVersion: SCHEMA_VERSION,
       revision: 0,
       project: { id: this.projectId(canonical), path: canonical, name: path.basename(canonical) || canonical, createdAt: stamp, updatedAt: stamp },
-      chats: [], tasks: [], agents: [], links: [], messages: [], todos: [], projectTasks: [],
+      chats: [], tasks: [], agents: [], links: [], messages: [], todos: [], projectTasks: [], deletedChats: [],
     };
   }
 
   _validate(data, file) {
     if (!data || data.schemaVersion !== SCHEMA_VERSION || !data.project || !Array.isArray(data.chats) ||
         !Array.isArray(data.tasks) || !Array.isArray(data.agents) || !Array.isArray(data.links) ||
-        !Array.isArray(data.messages) || !Array.isArray(data.todos) || !Array.isArray(data.projectTasks)) {
+        !Array.isArray(data.messages) || !Array.isArray(data.todos) || !Array.isArray(data.projectTasks) ||
+        (data.deletedChats != null && !Array.isArray(data.deletedChats))) {
       throw new Error(`Project store is corrupt or unsupported: ${file}`);
     }
     return data;
@@ -103,7 +104,7 @@ class ProjectStore {
     const durableUrls = new Set(data.chats.filter(chat => !chat.legacy && chat.url).map(chat => chat.url));
     const withoutDuplicateLegacy = data.chats.filter(chat => !chat.legacy || !durableUrls.has(chat.url));
     if (withoutDuplicateLegacy.length !== data.chats.length) { data.chats = withoutDuplicateLegacy; changed = true; }
-    const known = new Set(data.chats.map(chat => chat.id));
+    const known = new Set([...data.chats.map(chat => chat.id), ...(data.deletedChats || [])]);
     for (const chat of this._legacyEntries(canonical)) {
       if (!known.has(chat.id) && !durableUrls.has(chat.url)) { data.chats.push(chat); known.add(chat.id); changed = true; }
     }
@@ -164,7 +165,7 @@ class ProjectStore {
         const data = this._validate(JSON.parse(fs.readFileSync(file, 'utf8')), file);
         return { ...data.project, chats: data.chats.map(chat => ({
           id: chat.id, title: chat.title, status: chat.status, profile: chat.profile,
-          agentId: chat.agentId, legacy: chat.legacy, updatedAt: chat.updatedAt,
+          agentId: chat.agentId, legacy: chat.legacy, archivedAt: chat.archivedAt, updatedAt: chat.updatedAt,
         })).sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))) };
       }
       catch { return null; }
@@ -180,6 +181,7 @@ class ProjectStore {
     if (!event || typeof event !== 'object') return;
     const data = clone(this._load(dir));
     const ev = clone(event);
+    if ((ev.id && ev.type === 'chat' && data.deletedChats?.includes(ev.id)) || (ev.chatId && data.deletedChats?.includes(ev.chatId))) return;
     const stamp = ev.ts ? new Date(ev.ts).toISOString() : now();
     if (ev.type === 'chat' && ev.id) {
       const old = data.chats.find(x => x.id === ev.id);
@@ -215,6 +217,44 @@ class ProjectStore {
   }
 
   getChat(dir, id) { return clone(this._load(dir).chats.find(chat => chat.id === id) || null); }
+
+  setChatArchived(dir, id, archived) {
+    const data = clone(this._load(dir));
+    const chat = data.chats.find(item => item.id === id);
+    if (!chat) return null;
+    if (archived) chat.archivedAt = now(); else delete chat.archivedAt;
+    this._write(data); this.cache.set(data.project.id, data);
+    return clone(chat);
+  }
+
+  deleteChat(dir, id) {
+    const data = clone(this._load(dir));
+    const chat = data.chats.find(item => item.id === id);
+    if (!chat) return false;
+    let history;
+    try { history = JSON.parse(fs.readFileSync(this.historyFile, 'utf8')); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (Array.isArray(history)) {
+      const remaining = history.filter(item => item?.id !== id && !(chat.url && item?.url === chat.url && item.dir && this.canonical(item.dir) === data.project.path));
+      if (remaining.length !== history.length) {
+        const tmp = `${this.historyFile}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+        try { fs.writeFileSync(tmp, JSON.stringify(remaining, null, 2), { mode: 0o600 }); fs.renameSync(tmp, this.historyFile); }
+        catch (error) { try { fs.unlinkSync(tmp); } catch {} throw error; }
+      }
+    }
+    const taskIds = new Set(data.tasks.filter(task => task.chatId === id).map(task => task.id));
+    data.deletedChats ||= [];
+    data.deletedChats.push(id);
+    data.chats = data.chats.filter(item => item.id !== id);
+    data.tasks = data.tasks.filter(item => item.chatId !== id);
+    data.agents = data.agents.filter(item => item.chatId !== id);
+    data.links = data.links.filter(item => !taskIds.has(item.from) && !taskIds.has(item.to));
+    data.messages = data.messages.filter(item => item.chatId !== id);
+    data.todos = data.todos.filter(item => item.chatId !== id);
+    for (const task of data.projectTasks) if (task.chatId === id) { task.chatId = null; task.attemptTaskId = null; }
+    this._write(data); this.cache.set(data.project.id, data);
+    return true;
+  }
 
   chatBundleForProject(projectId, chatId) {
     const project = this.listProjects().find(item => item.id === projectId);

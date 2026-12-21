@@ -21,7 +21,7 @@ function fakeAgent() {
   return {
     calls, busy: false, ready: true, starting: false,
     run: async text => calls.push(['run', text]), queue: text => calls.push(['queue', text]), stop() {},
-    continue: async () => {}, newChat: async () => {}, resume: async ref => calls.push(['resume', ref]), getHistory: () => [],
+    continue: async () => {}, newChat: async () => {}, resume: async (ref, bundle) => calls.push(['resume', ref, bundle?.messages.length]), getHistory: () => [],
     restartBrowser: async () => {}, publishStatus() {}, setWorkingDir: async dir => { config.WORKING_DIR = dir; return dir; },
     runProjectTask: async task => {
       calls.push(['runProjectTask', task.id, task.role, task.profile]);
@@ -75,6 +75,52 @@ test('desktop restores a project chat timeline and graph after restart', async t
   const resumed = await call(second, 'POST', '/api/chats/chat-persisted/resume', {});
   assert.equal(resumed.ok, true);
   assert.equal(secondAgent.calls.find(row => row[0] === 'resume')[1].url, 'https://chat.deepseek.com/a/chat/s/persisted');
+});
+
+test('chat API archives, restores and deletes local history across projects', async t => {
+  const agent = fakeAgent();
+  const panel = await server.start(agent);
+  t.after(() => panel.close());
+  const other = path.join(home, 'archive-project');
+  fs.mkdirSync(other, { recursive: true });
+  emit('chat', { id: 'chat-manage', projectDir: other, title: 'Manage me', status: 'done' });
+  emit('message', { id: 'message-manage', projectDir: other, chatId: 'chat-manage', role: 'user', text: 'Local history' });
+  const id = (await call(panel, 'GET', '/api/projects')).value.projects.find(item => item.path === fs.realpathSync(other)).id;
+  const url = `/api/projects/${id}/chats/chat-manage`;
+  emit('task', { id: 'task-manage', projectDir: other, chatId: 'chat-manage', status: 'running' });
+  agent.busy = true;
+  assert.equal((await call(panel, 'DELETE', url)).status, 409);
+  agent.busy = false;
+  emit('task', { id: 'task-manage', projectDir: other, chatId: 'chat-manage', status: 'done' });
+  assert.equal((await call(panel, 'PATCH', url, { archived: 'yes' })).status, 400);
+  assert.equal((await call(panel, 'PATCH', url, { archived: true })).ok, true);
+  assert.ok((await call(panel, 'GET', '/api/projects')).value.projects.find(item => item.id === id).chats[0].archivedAt);
+  assert.equal((await call(panel, 'PATCH', url, { archived: false })).ok, true);
+  assert.equal((await call(panel, 'GET', '/api/projects')).value.projects.find(item => item.id === id).chats[0].archivedAt, undefined);
+  assert.equal((await call(panel, 'DELETE', url)).ok, true);
+  assert.equal((await call(panel, 'GET', url)).status, 404);
+  assert.equal(config.WORKING_DIR, project);
+  assert.equal((await call(panel, 'DELETE', url)).status, 404);
+
+  emit('chat', { id: 'chat-local-only', title: 'Local only', status: 'done' });
+  emit('message', { id: 'message-local-only', chatId: 'chat-local-only', role: 'user', text: 'Saved locally' });
+  const activeProjectId = (await call(panel, 'GET', '/api/projects')).value.current;
+  assert.equal((await call(panel, 'PATCH', `/api/projects/${activeProjectId}/chats/chat-local-only`, { archived: true })).ok, true);
+  assert.equal((await call(panel, 'POST', '/api/chats/chat-local-only/resume', {})).ok, true);
+  assert.equal(agent.calls.at(-1)[0], 'resume');
+  assert.equal(agent.calls.at(-1)[1].id, 'chat-local-only');
+  assert.equal(agent.calls.at(-1)[2], 1);
+  assert.equal((await call(panel, 'GET', '/api/chats/chat-local-only')).value.chat.archivedAt, undefined);
+
+  setStatus({ chatId: 'chat-current' });
+  emit('chat', { id: 'chat-current', title: 'Current', status: 'done' });
+  agent.newChat = async () => { agent.calls.push(['newChat']); setStatus({ chatId: 'chat-fresh' }); };
+  const currentId = (await call(panel, 'GET', '/api/projects')).value.current;
+  agent.busy = true;
+  assert.equal((await call(panel, 'DELETE', `/api/projects/${currentId}/chats/chat-current`)).status, 409);
+  agent.busy = false;
+  assert.equal((await call(panel, 'DELETE', `/api/projects/${currentId}/chats/chat-current`)).ok, true);
+  assert.ok(agent.calls.some(row => row[0] === 'newChat'));
 });
 
 test('project task API creates, assigns and runs a role on a named profile', async t => {

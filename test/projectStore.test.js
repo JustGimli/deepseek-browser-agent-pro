@@ -70,6 +70,41 @@ test('legacy history is imported once as metadata without inventing a profile or
   assert.deepEqual(migrated.chats.map(chat => chat.id), ['chat-modern'], 'modern durable chat replaces its imported legacy duplicate');
 });
 
+test('archiving preserves a chat; deleting removes its local timeline without reimporting legacy history', t => {
+  const f = fixture(); t.after(f.clean);
+  const root = path.join(f.home, '.deepseek-agent');
+  fs.mkdirSync(root, { recursive: true });
+  fs.writeFileSync(path.join(root, 'history.json'), JSON.stringify([
+    { url: 'https://chat.deepseek.com/old', title: 'Old', dir: f.a },
+  ]));
+  const store = new ProjectStore({ home: f.home });
+  const legacy = store.snapshot(f.a).chats[0];
+  store.recordEvent(f.a, { type: 'chat', id: 'chat-delete', title: 'Delete me', status: 'done' });
+  store.recordEvent(f.a, { type: 'task', id: 'task-delete', chatId: 'chat-delete', status: 'done' });
+  store.recordEvent(f.a, { type: 'message', chatId: 'chat-delete', text: 'Private prompt' });
+  store.recordEvent(f.a, { type: 'todo', chatId: 'chat-delete', agentId: 'main', taskId: 'task-delete', items: [{ content: 'Private todo' }] });
+  store.recordEvent(f.a, { type: 'link', from: 'task-delete', to: 'task-other', kind: 'spawn' });
+  const projectTask = store.createTask(f.a, { title: 'Keep project task' });
+  const claimed = store.claimTask(f.a, projectTask.id, { chatId: 'chat-delete', attemptTaskId: 'task-delete' });
+  store.finishTask(f.a, projectTask.id, { status: 'completed', expectedRunToken: claimed.runToken });
+  assert.ok(store.setChatArchived(f.a, 'chat-delete', true).archivedAt);
+  assert.ok(store.listProjects()[0].chats.find(chat => chat.id === 'chat-delete').archivedAt);
+  assert.equal(store.setChatArchived(f.a, 'chat-delete', false).archivedAt, undefined);
+  assert.equal(store.deleteChat(f.a, 'chat-delete'), true);
+  assert.equal(store.deleteChat(f.a, legacy.id), true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'history.json'), 'utf8')), []);
+  const restored = new ProjectStore({ home: f.home }).snapshot(f.a);
+  assert.deepEqual(restored.chats, []);
+  assert.deepEqual(restored.tasks, []);
+  assert.deepEqual(restored.messages, []);
+  assert.deepEqual(restored.todos, []);
+  assert.deepEqual(restored.links, []);
+  assert.equal(restored.projectTasks[0].title, 'Keep project task');
+  assert.equal(restored.projectTasks[0].chatId, null);
+  store.recordEvent(f.a, { type: 'chat', id: 'chat-delete', title: 'Late event' });
+  assert.equal(store.getChat(f.a, 'chat-delete'), null);
+});
+
 test('project tasks validate revisions and dependency cycles before becoming runnable', t => {
   const f = fixture(); t.after(f.clean);
   const store = new ProjectStore({ home: f.home });
