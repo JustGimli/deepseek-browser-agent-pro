@@ -424,7 +424,7 @@ class DeepSeekBrowser {
     this._checkAbort(signal);
 
     // Find input element
-    const { el, isTextarea } = await this._findInput(signal);
+    const { el } = await this._findInput(signal);
     this._checkAbort(signal);
 
     // Click to focus
@@ -433,24 +433,13 @@ class DeepSeekBrowser {
 
     // Clear existing content
     await this.page.keyboard.press('Control+a');
-    await this.page.waitForTimeout(100);
+    await this.page.keyboard.press('Backspace');
     this._checkAbort(signal);
-
-    if (isTextarea) {
-      // Standard textarea — use fill() which is reliable
-      await el.fill(text);
-    } else {
-      // contenteditable div — needs execCommand
-      await this.page.evaluate(({ element, content }) => {
-        element.focus();
-        // Select all and delete
-        document.execCommand('selectAll', false, null);
-        document.execCommand('delete',    false, null);
-        // Insert text (fires proper input events)
-        document.execCommand('insertText', false, content);
-        // Belt-and-suspenders: fire input event manually
-        element.dispatchEvent(new InputEvent('input', { bubbles: true, data: content }));
-      }, { element: el, content: text });
+    const lines = text.replace(/\r\n/g, '\n').split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      this._checkAbort(signal);
+      if (i) await this.page.keyboard.press('Shift+Enter');
+      if (lines[i]) await this.page.keyboard.type(lines[i], { delay: text.length > 1000 ? 1 : 15 });
     }
 
     await this.page.waitForTimeout(this.config.SEND_DELAY);
@@ -478,9 +467,7 @@ class DeepSeekBrowser {
       try {
         const el = await this.page.waitForSelector(sel, { timeout: 4_000, state: 'visible' });
         if (!el) continue;
-        const tagName          = await el.evaluate(e => e.tagName.toLowerCase());
-        const isContentEditable = await el.evaluate(e => e.isContentEditable);
-        return { el, isTextarea: tagName === 'textarea' && !isContentEditable };
+        return { el };
       } catch {}
     }
     return null;
@@ -555,12 +542,25 @@ class DeepSeekBrowser {
     const timeout = this.config.RESPONSE_TIMEOUT;
     if (!this._sent) throw new Error('No message has been sent in this chat.');
     let deadline = Date.now() + timeout;
-    let lastText = '', stableStart = null, busyRetries = 0;
+    let lastText = '', stableStart = null, busyRetries = 0, continuations = 0;
     // Replies present before submit carry data-dsa-seen; re-reads work because marks are only set on send.
     let appeared = !expectNew;
     try {
-      while (Date.now() < deadline) {
+      while (true) {
         this._checkAbort(signal);
+        if (Date.now() >= deadline) {
+          if (continuations === 0 && !await this._isGenerating()) {
+            continuations++;
+            logger.warn('DeepSeek response stopped — asking it to continue in the same chat...');
+            await this.sendMessage('Please continue from where you stopped. Do not repeat completed steps.', { signal });
+            deadline = Date.now() + timeout;
+            lastText = '';
+            stableStart = null;
+            appeared = false;
+            continue;
+          }
+          throw Object.assign(new Error(`DeepSeek response timed out after ${timeout} ms (${appeared ? 'response unfinished' : 'no new response'}).`), { code: 'RESPONSE_TIMEOUT' });
+        }
         if (await this._handleServerBusy(signal)) {
           if (++busyRetries > this.config.BUSY_MAX_RETRIES) {
             throw new Error(`DeepSeek server still unavailable after ${this.config.BUSY_MAX_RETRIES} retries.`);
@@ -587,6 +587,7 @@ class DeepSeekBrowser {
         if (text !== lastText) {
           lastText = text;
           stableStart = Date.now();
+          deadline = Date.now() + timeout;
         } else if (text.length > 0 && stableStart != null &&
                    Date.now() - stableStart >= this.config.STABLE_DELAY) {
           const generating = await this._isGenerating();
@@ -595,8 +596,6 @@ class DeepSeekBrowser {
         }
         await this.page.waitForTimeout(500);
       }
-      this._checkAbort(signal);
-      throw new Error(`DeepSeek response timed out after ${timeout} ms (${appeared ? 'response unfinished' : 'no new response'}).`);
     } catch (err) {
       if (this.abort || signal?.aborted) await this._clickStop();
       throw err;

@@ -15,7 +15,7 @@ const defaults = {
   HEADLESS       : false,
 
   // Timing
-  RESPONSE_TIMEOUT : 180_000,
+  RESPONSE_TIMEOUT : 180_000, // inactivity timeout; resets when response text grows
   STABLE_DELAY     : 2_500,
   SEND_DELAY       : 400,
   BUSY_MAX_RETRIES : 20,

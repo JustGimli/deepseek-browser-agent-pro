@@ -9,6 +9,7 @@ const { TOOLS, registerTool } = require('../src/tools');
 const { bus } = require('../src/events');
 
 const rateLimit = () => Object.assign(new Error('DeepSeek rate limit'), { code: 'RATE_LIMIT' });
+const responseTimeout = () => Object.assign(new Error('DeepSeek response timed out after 180000 ms (no new response).'), { code: 'RESPONSE_TIMEOUT' });
 
 function setup(t, retries = 2) {
   const old = { SUBAGENT_RETRIES: config.SUBAGENT_RETRIES, SUBAGENT_RETRY_DELAY: config.SUBAGENT_RETRY_DELAY };
@@ -166,6 +167,38 @@ test('main agent moves to a new chat with a local summary after a rate limit', a
   assert.ok(new Set(events.filter(e => e.type === 'chat').map(e => e.id)).size >= 2);
   assert.ok(new Set(events.filter(e => e.type === 'task').map(e => e.id)).size >= 2);
   assert.ok(events.some(e => e.type === 'link' && e.kind === 'failover'));
+});
+
+test('main agent resumes in a new chat when a response still times out', async t => {
+  setup(t, 1);
+  const agent = new Agent({ runtimeConfig: { ...config, MAX_ITERATIONS: 1 } });
+  const sent = [];
+  let chats = 0, reads = 0;
+  agent.browser = {
+    sendMessage: async msg => sent.push(msg),
+    waitForResponse: async () => ++reads === 1 ? Promise.reject(responseTimeout()) : 'Completed after recovery.',
+    newChat: async () => { chats++; },
+    page: { url: () => '' },
+  };
+  assert.equal(await agent.run('main task'), 'Completed after recovery.');
+  assert.equal(chats, 1);
+  assert.match(sent.at(-1), /PROGRESS SO FAR \(previous attempt failed: DeepSeek response timed out/);
+});
+
+test('main agent does not replay a task after an unsafe tool and timeout', async t => {
+  setup(t, 1);
+  registerTool('unsafe_main_action', { parameters: {}, execute: async () => 'changed state' });
+  t.after(() => delete TOOLS.unsafe_main_action);
+  const agent = new Agent();
+  let chats = 0, reads = 0;
+  agent.browser = {
+    sendMessage: async () => {},
+    waitForResponse: async () => ++reads === 1 ? 'tool_call\n{"name":"unsafe_main_action","args":{}}' : Promise.reject(responseTimeout()),
+    newChat: async () => { chats++; },
+    page: { url: () => '' },
+  };
+  await assert.rejects(agent.run('mutating task'), { code: 'RESPONSE_TIMEOUT' });
+  assert.equal(chats, 0);
 });
 
 test('main agent surfaces the rate limit once retries are used up', async t => {

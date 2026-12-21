@@ -24,8 +24,27 @@ function fakeBrowser(t, { count = 0, text = 'Old response with tool instructions
 
 test('no new reply times out without returning the old tool call', async t => {
   const b = fakeBrowser(t);
+  b.sendMessage = async () => {};
   b._extractLastMessage = async () => { assert.fail('must not read an old reply'); };
-  await assert.rejects(b.waitForResponse(), /no new response/);
+  await assert.rejects(b.waitForResponse(), err => err.code === 'RESPONSE_TIMEOUT' && /no new response/.test(err.message));
+});
+
+test('a stopped turn gets one typed continuation and can then receive a reply', async t => {
+  const b = fakeBrowser(t);
+  let count = 0;
+  const sent = [];
+  b._getMessageCount = async () => count;
+  b.sendMessage = async text => { sent.push(text); count = 1; };
+  assert.equal(await b.waitForResponse(), 'Old response with tool instructions');
+  assert.deepEqual(sent, ['Please continue from where you stopped. Do not repeat completed steps.']);
+});
+
+test('a still generating turn is not interrupted by a follow-up', async t => {
+  const b = fakeBrowser(t, { generating: true });
+  let sends = 0;
+  b.sendMessage = async () => { sends++; };
+  await assert.rejects(b.waitForResponse(), { code: 'RESPONSE_TIMEOUT' });
+  assert.equal(sends, 0);
 });
 
 test('an immediate reply is accepted even if its text equals the previous reply', async t => {
@@ -39,8 +58,17 @@ test('response must finish, even when its text is stable', async t => {
   await assert.rejects(b.waitForResponse(), /response unfinished/);
 });
 
+test('response timeout measures inactivity while text is still arriving', async t => {
+  const b = fakeBrowser(t, { count: 1 });
+  let reads = 0;
+  b._extractLastMessage = async () => 'x'.repeat(Math.min(++reads, 5));
+  b._isGenerating = async () => reads < 5;
+  assert.equal(await b.waitForResponse(), 'xxxxx');
+});
+
 test('incomplete tool JSON is never returned on timeout', async t => {
   const b = fakeBrowser(t, { count: 2, text: 'tool_call\n{"name":"write_file","args":{"content":"partial' });
+  b.sendMessage = async () => {};
   await assert.rejects(b.waitForResponse(), /response unfinished/);
 });
 
@@ -50,8 +78,8 @@ test('send captures the reply baseline before submit, not after a fast reply', a
   const calls = [];
   b._markSeen = async () => { calls.push(count); };
   b._getMessageCount = async () => count;
-  b._findInput = async () => ({ el: { click: async () => {}, fill: async () => {} }, isTextarea: true });
-  b.page.keyboard = { press: async () => {} };
+  b._findInput = async () => ({ el: { click: async () => {} }, isTextarea: true });
+  b.page.keyboard = { press: async () => {}, type: async () => {} };
   b._clickSendButton = async () => { count++; return true; };
   await b.sendMessage('hello');
   assert.deepEqual(calls, [0], 'replies are marked before submit');
@@ -61,8 +89,8 @@ test('send captures the reply baseline before submit, not after a fast reply', a
 test('cancel during input preparation prevents submission', async t => {
   const b = fakeBrowser(t);
   const controller = new AbortController();
-  b._findInput = async () => ({ el: { click: async () => {}, fill: async () => controller.abort() }, isTextarea: true });
-  b.page.keyboard = { press: async () => {} };
+  b._findInput = async () => ({ el: { click: async () => {} }, isTextarea: true });
+  b.page.keyboard = { press: async () => {}, type: async () => controller.abort() };
   b._clickSendButton = async () => assert.fail('must not submit after stop');
   await assert.rejects(b.sendMessage('hello', { signal: controller.signal }), { name: 'AbortError' });
 });

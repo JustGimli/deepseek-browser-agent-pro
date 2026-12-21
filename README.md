@@ -160,7 +160,7 @@ Effective settings = built-in defaults, then global `config.json`, then project 
 
 - **Rate-limit detection** — banners such as "too many requests", "rate limit", "reached the daily/usage limit", "try again later" are detected while waiting for a reply and raise a rate-limit error instead of a vague timeout.
 - **Failover on the assigned profile** — on a transient failure (rate limit, timeout, browser/page crash — not a user stop), the worker waits `SUBAGENT_RETRY_DELAY` (doubled each attempt), then restarts the same assigned profile in a fresh chat with a local summary. To prevent duplicate side effects, automatic retry is disabled as soon as the attempt has called a mutating or unknown tool. Up to `SUBAGENT_RETRIES` safe attempts; the graph shows the failover link.
-- **Main agent** — on a rate limit it uses the same guarded backoff and continues in a new chat with a local progress summary and the system prompt, up to `SUBAGENT_RETRIES` safe attempts.
+- **Main agent** — on a rate limit or response timeout it uses the same guarded backoff and continues in a new chat with a local progress summary and the system prompt, up to `SUBAGENT_RETRIES` safe attempts. A stopped response first gets one typed continuation in the same chat.
 
 Failover stays on the task's assigned profile so a retry never silently changes identity, login or proxy.
 
@@ -209,7 +209,7 @@ be positive integers. Waiting for a send slot can be cancelled with Stop in the 
 | `DEEPSEEK_URL` | `https://chat.deepseek.com` | Chat page to automate |
 | `HEADLESS` | `false` | Hide the browser window |
 | `MAX_ITERATIONS` | `300` | Max agent steps per task before stopping |
-| `RESPONSE_TIMEOUT` | `180000` | Max ms to wait for a response (3 min) |
+| `RESPONSE_TIMEOUT` | `180000` | Max ms without new response text (3 min); a stopped response gets one continuation |
 | `STABLE_DELAY` | `2500` | Ms of silence that means DeepSeek is done |
 | `SEND_DELAY` | `400` | Ms between typing and pressing Enter |
 | `BUSY_MAX_RETRIES` | `20` | Auto-clicks of Continue on "server unavailable" before failing |

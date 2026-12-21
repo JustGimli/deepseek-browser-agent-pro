@@ -288,7 +288,7 @@ class DeepSeekAgent {
     let formatRetries = 0; // "looks like a tool call" re-asks in a row — capped so a final answer can't loop
     let incompleteRetries = 0; // mid-stream re-reads in a row — capped so a truly broken read can't loop
     let expectNew = true;      // false after an incomplete read: re-read the same message, don't wait for a new one
-    let limitRetries = 0;      // rate-limit failovers in a row
+    let limitRetries = 0;      // transient failovers in a row
 
     // ── 1. Build and send first message (or follow-up in an existing chat) ─
     logger.header(`Task: ${task.slice(0, 80)}${task.length > 80 ? '…' : ''}`);
@@ -318,9 +318,10 @@ class DeepSeekAgent {
         rawResponse = await this.browser.waitForResponse(expectNew, { signal: this._ctrl.signal });
       } catch (err) {
         // Subagents are failed over by the pool; the main agent moves to a fresh chat itself
-        if (err.code !== 'RATE_LIMIT' || this.options.subagentInfo || this._unsafeToolAttempted || ++limitRetries > this.config.SUBAGENT_RETRIES) throw err;
+        if (!['RATE_LIMIT', 'RESPONSE_TIMEOUT'].includes(err.code) || this.options.subagentInfo || this._unsafeToolAttempted || ++limitRetries > this.config.SUBAGENT_RETRIES) throw err;
         await this._recoverFromLimit(err, limitRetries);
         expectNew = true;
+        iter--; // a failed wait did not complete an agent step
         continue;
       }
       limitRetries = 0;

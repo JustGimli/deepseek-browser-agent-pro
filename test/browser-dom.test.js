@@ -25,9 +25,19 @@ test('Chromium sends through textarea and contenteditable and sees immediate rep
     const agentBrowser = new Browser();
     agentBrowser.page = page;
     const message = 'Unicode: привет 🌍\n"quoted",} and <tags>';
+    await page.locator('#chat-input').evaluate(el => {
+      if ('value' in el) el.value = 'old draft';
+      else el.textContent = 'old draft';
+    });
+    await page.locator('#chat-input').evaluate(el => {
+      el.dataset.keydowns = '0';
+      el.addEventListener('keydown', () => { el.dataset.keydowns = String(Number(el.dataset.keydowns) + 1); });
+    });
     await agentBrowser.sendMessage(message);
     const value = await page.locator('#chat-input').evaluate(el => el.value ?? el.innerText);
     assert.equal(value, message);
+    assert.ok(Number(await page.locator('#chat-input').getAttribute('data-keydowns')) >= 20,
+      'ASCII characters must arrive as keyboard events, not a bulk insert');
     assert.equal(await agentBrowser.waitForResponse(), 'Identical answer');
     await page.evaluate(() => {
       const user = document.createElement('div');

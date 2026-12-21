@@ -12,7 +12,7 @@ const config = require('./config');
 const SCHEMA = [
   ['HEADLESS',            'boolean', 'Headless browser',       'Run Chromium without a window (needs a prior login). Relaunches the browser.'],
   ['MAX_ITERATIONS',      'number',  'Max steps per task',     'Tool-call steps before the agent stops and waits for "continue".'],
-  ['RESPONSE_TIMEOUT',    'number',  'Response timeout (ms)',  'How long to wait for one DeepSeek reply.'],
+  ['RESPONSE_TIMEOUT',    'number',  'Response timeout (ms)',  'How long to wait without new DeepSeek reply text.'],
   ['STABLE_DELAY',        'number',  'Stable delay (ms)',      'Reply text must stay unchanged this long before it counts as finished.'],
   ['SEND_DELAY',          'number',  'Send delay (ms)',        'Pause between typing a message and sending it.'],
   ['BUSY_MAX_RETRIES',    'number',  'Busy retries',           'Clicks on "Continue" when DeepSeek reports the server is busy.'],
@@ -22,7 +22,7 @@ const SCHEMA = [
   ['SUBAGENTS_ENABLED',   'boolean', 'Subagents enabled',      'Let the main profile assign parallel work to other profiles.'],
   ['MAX_SUBAGENTS',       'number',  'Max subagents',          'Most subagents running at once.'],
   ['SUBAGENT_RATE',       'json',    'Send rate',              '{"perSec": 2, "perMin": 120} — applied separately to each profile context.'],
-  ['SUBAGENT_RETRIES',    'number',  'Failover retries',       'How many times a failed subagent (or the main agent after a rate limit) is restarted in a fresh chat.'],
+  ['SUBAGENT_RETRIES',    'number',  'Failover retries',       'How many times a failed subagent (or the main agent after a rate limit or response timeout) is restarted in a fresh chat.'],
   ['SUBAGENT_RETRY_DELAY','number',  'Failover delay (ms)',    'Wait before the first failover attempt; doubles each attempt.'],
   ['MAX_OUTPUT_LENGTH',   'number',  'Max tool output',        'Characters of a tool result shown to the model.'],
   ['WEB_TIMEOUT',         'number',  'Web tool timeout (ms)',  'Timeout of browser_* tools.'],
