@@ -10,10 +10,13 @@ This project uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Linux desktop panel with local-file UI, in-process commands and a private Unix socket for reopening the running app; existing browser sessions and project paths remain in place
 - Multi-account subagent orchestration: tasks can target named profiles or rotate automatically across available accounts, with a separate Chromium session, proxy, prompt and rate-limit history per profile
 - The Graph panel now keeps chat, task and execution lineage, including profile assignment and spawn, failover and result links
 
 ### Changed
+- Removed the HTTP panel, `--port` and `--browser`; the AppImage opens the desktop window directly
+- Managed session and project directories use private permissions; MCP environment values are masked in panel settings
 - Subagent retries are limited to transient failures and stop after potentially mutating tool calls, preventing accidental duplicate side effects
 - Profile and proxy settings are isolated per runtime; proxy credentials are masked in panel API responses
 

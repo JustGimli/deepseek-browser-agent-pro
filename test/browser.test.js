@@ -109,13 +109,27 @@ test('login wait ends (with an error) when the browser is closed, and resolves v
   } finally { config.HEADLESS = oldHeadless; }
 });
 
+test('suspension message pauses the profile until its stated date', async t => {
+  const profiles = require('../src/profiles');
+  const oldPause = profiles.pause;
+  const paused = [];
+  profiles.pause = (name, until) => paused.push([name, until]);
+  t.after(() => { profiles.pause = oldPause; });
+  const b = new Browser();
+  b.profileName = 'worker-a';
+  b.page = { evaluate: async () => 'Due to violation of user policies, your account has been suspended until December 21, 2099 19:53. If you have any questions, please .' };
+  await assert.rejects(b._checkSuspension(), /paused until/);
+  assert.equal(paused[0][0], 'worker-a');
+  assert.equal(paused[0][1], new Date(2099, 11, 21, 19, 53).toISOString());
+});
+
 test('abort before persistent context launch resolves still closes the eventual context', async () => {
   let finishLaunch;
   let closed = false;
   const context = { close: async () => { closed = true; }, pages: () => [] };
   const chromium = { launchPersistentContext: () => new Promise(resolve => { finishLaunch = () => resolve(context); }) };
   const runtime = { ...config, SESSION_DIR: `/tmp/dsa-launch-abort-${process.pid}-${Date.now()}` };
-  const b = new Browser(runtime, { chromium, publishStatus: false });
+  const b = new Browser(runtime, { chromium, publishStatus: false, profileName: 'test-launch-abort' });
   const ctrl = new AbortController();
   const launch = b.launch({ signal: ctrl.signal });
   await new Promise(resolve => setImmediate(resolve));

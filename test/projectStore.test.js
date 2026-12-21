@@ -19,7 +19,12 @@ function fixture() {
 test('project snapshots persist chat timelines and graph independently per working directory', t => {
   const f = fixture(); t.after(f.clean);
   const store = new ProjectStore({ home: f.home });
+  fs.mkdirSync(store.root, { recursive: true });
+  fs.chmodSync(path.dirname(store.root), 0o755); fs.chmodSync(store.root, 0o755);
   store.recordEvent(f.a, { type: 'chat', id: 'chat-a', title: 'Persistent chat', profile: 'default', status: 'running', ts: 1 });
+  if (process.platform !== 'win32') {
+    for (const dir of [path.dirname(store.root), store.root]) assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+  }
   store.recordEvent(f.a, { type: 'task', id: 'run-a', chatId: 'chat-a', agentId: 'main', title: 'Build it', status: 'done', ts: 2 });
   store.recordEvent(f.a, { type: 'agent', id: 'main', chatId: 'chat-a', taskId: 'run-a', label: 'Main', status: 'done', ts: 3 });
   store.recordEvent(f.a, { type: 'link', from: 'run-a', to: 'run-b', kind: 'spawn', ts: 4 });

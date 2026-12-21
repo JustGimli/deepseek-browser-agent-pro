@@ -11,18 +11,18 @@ Legacy `history.json` entries are imported as metadata only. The application nev
 - Node.js >= 18, CommonJS, built-in `fs`, `path`, `crypto`; no new runtime dependency.
 - Vanilla HTML/CSS/JavaScript panel and Playwright browser tests.
 - Full verification: `npm test`
-- Targeted persistence/API tests: `node --test test/projectStore.test.js test/server.test.js`
+- Targeted persistence/command tests: `node --test test/projectStore.test.js test/server.test.js`
 - Targeted orchestration tests: `node --test test/failover.test.js test/prompt.test.js test/tools.test.js`
 - Panel flow: `node --test test/panel-ui.test.js`
 
 ## Project structure
 
 - `src/projectStore.js`: versioned atomic storage for projects, chat timelines, graph state and project tasks.
-- `src/server.js`: authenticated REST/SSE adapter and durable event recording.
+- `src/desktop.js`: in-process command adapter and durable event recording.
 - `src/agent.js`, `src/logger.js`: stable chat/task attribution and resumable history IDs.
 - `src/tools/projectTasks.js`: agent-facing project backlog tools.
 - `src/subagents.js`, `src/tools/subagents.js`, `src/prompt.js`: role/profile assignment.
-- `src/web/`: Tasks workspace, history/graph selection and structured profile form.
+- `src/desktop-ui/`: Tasks workspace, history/graph selection and structured profile form.
 - `test/`: unit, API and real Chromium regression coverage.
 
 ## Data model and interfaces
@@ -69,7 +69,7 @@ Project tasks use stable IDs and keep execution attempts separate from chat task
 
 Allowed roles are `architect`, `implementer`, `reviewer`, `tester`, and `researcher`. Reviewer and architect are read-only at the tool execution boundary; prompt text alone is not treated as a security control.
 
-REST additions:
+Desktop command identifiers (retained for compatibility with the panel code):
 
 - `GET /api/projects` and `GET /api/project`
 - `GET /api/chats/:id` and `POST /api/chats/:id/resume`
@@ -88,13 +88,13 @@ History selects a stable chat ID. Selecting a chat loads its timeline and makes 
 ## Testing strategy
 
 - Unit: atomic reload, corrupt-file preservation, project isolation, task validation, dependency cycles and status transitions.
-- Integration: server restart restores timelines/graphs; task/profile APIs validate input and never expose proxy credentials.
+- Integration: desktop controller restart restores timelines/graphs; task/profile commands validate input and mask credentials.
 - Orchestration: role/profile reaches prompt and execution context; read-only roles cannot invoke mutating, shell, network or MCP tools.
 - Browser: structured profile/proxy flow, task create/assign/run, history and graph restoration after reload, keyboard operation and 640 px layout without console errors.
 
 ## Boundaries
 
-- Always: validate every API/tool input; preserve old data on failure; bind every durable message to project/chat/task IDs; keep proxy credentials masked in API responses.
+- Always: validate every command/tool input; preserve old data on failure; bind every durable message to project/chat/task IDs; keep credentials masked in panel responses.
 - Ask first: adding a database/runtime dependency, deleting stored history, changing DeepSeek account credentials.
 - Never: infer a legacy profile, auto-retry a task after possible side effects, claim a task completed because the iteration limit was reached, or let a read-only role mutate through shell/MCP/network escape hatches.
 
@@ -103,8 +103,8 @@ History selects a stable chat ID. Selecting a chat loads its timeline and makes 
 1. **Persistent workspace foundation**
    - Add failing store tests, then implement atomic project/chat/graph persistence and legacy metadata import.
    - Verify: `node --test test/projectStore.test.js`.
-2. **Server and history vertical slice**
-   - Persist attributed events, expose project/chat APIs, restore state on restart and fix stale `todo_write` carry-over.
+2. **Desktop controller and history vertical slice**
+   - Persist attributed events, expose project/chat commands, restore state on restart and fix stale `todo_write` carry-over.
    - Verify: `node --test test/projectStore.test.js test/server.test.js`.
 3. **Project backlog vertical slice**
    - Add validated CRUD/assignment/run API and agent tools with dependency checks.

@@ -1,4 +1,4 @@
-// src/logger.js — log lines and agent messages are published on the event bus for the web panel
+// src/logger.js — log lines and agent messages are published on the event bus for the desktop panel
 'use strict';
 
 const { AsyncLocalStorage } = require('async_hooks');

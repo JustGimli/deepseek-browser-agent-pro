@@ -211,6 +211,18 @@ test('profile assignments rotate across inactive accounts and preserve roles and
   assert.throws(() => pool.assignTasks([{ task: 'x', profile: 'worker-a' }], { reservedProfiles: ['worker-a'] }), /another running task/);
 });
 
+test('paused profiles are skipped by rotation and rejected when selected explicitly', async () => {
+  const until = new Date(Date.now() + 60_000).toISOString();
+  const profileStore = {
+    activeName: () => 'main-profile',
+    list: () => ({ profiles: [{ name: 'main-profile' }, { name: 'paused', pauseUntil: until }, { name: 'free' }] }),
+  };
+  const pool = new SubagentPool({ rateLimiter: null }, { profileStore });
+  assert.equal(pool.assignTasks(['task'])[0].profile, 'free');
+  assert.throws(() => pool.assignTasks([{ task: 'task', profile: 'paused' }]), /paused/);
+  await assert.rejects(pool.spawn('task', 0, 1, null, 'paused'), /paused/);
+});
+
 test('ordinary and project subagent runs share inactive profile reservations', async () => {
   const profileStore = {
     activeName: () => 'main-profile',

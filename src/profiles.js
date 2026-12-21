@@ -6,6 +6,7 @@
 const fs     = require('fs');
 const os     = require('os');
 const path   = require('path');
+const crypto = require('crypto');
 const config = require('./config');
 
 const SCHEMA = [
@@ -94,10 +95,17 @@ const sessionDirFor = name => path.join(os.homedir(), '.deepseek-agent', 'profil
 function load() {
   try {
     const data = JSON.parse(fs.readFileSync(file(), 'utf8'));
-    if (isObj(data) && isObj(data.profiles) && data.profiles[data.active]) return data;
+    if (!isObj(data) || typeof data.active !== 'string' || !isObj(data.profiles) ||
+        !Object.hasOwn(data.profiles, data.active) || !Object.values(data.profiles).every(p =>
+          isObj(p) && typeof p.sessionDir === 'string' && isObj(p.settings))) {
+      throw new Error('Profiles file is corrupt or unsupported');
+    }
+    return data;
   } catch (err) {
-    // Unreadable (not just missing): keep it for manual recovery instead of overwriting it with defaults.
-    if (err.code !== 'ENOENT') try { fs.renameSync(file(), file() + '.bad'); } catch {}
+    if (err instanceof SyntaxError) {
+      fs.copyFileSync(file(), file() + '.bad', fs.constants.COPYFILE_EXCL);
+      fs.unlinkSync(file());
+    } else if (err.code !== 'ENOENT') throw err;
   }
   const data = { active: 'default', profiles: { default: { sessionDir: baseSessionDir, settings: {} } } };
   save(data);
@@ -106,15 +114,24 @@ function load() {
 
 function save(data) {
   fs.mkdirSync(path.dirname(file()), { recursive: true });
-  const tmp = file() + '.tmp'; // write + rename: never a half-written file; 0600: may hold proxy credentials
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
-  fs.renameSync(tmp, file());
+  const tmp = `${file()}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  let fd;
+  try {
+    fd = fs.openSync(tmp, 'wx', 0o600);
+    fs.writeFileSync(fd, JSON.stringify(data, null, 2));
+    fs.closeSync(fd); fd = undefined;
+    fs.renameSync(tmp, file());
+  } catch (err) {
+    if (fd !== undefined) try { fs.closeSync(fd); } catch {}
+    if (err.code !== 'EEXIST') try { fs.unlinkSync(tmp); } catch {}
+    throw err;
+  }
 }
 
 function view(data) {
   return {
     active: data.active,
-    profiles: Object.entries(data.profiles).map(([name, p]) => ({ name, sessionDir: p.sessionDir, settings: p.settings })),
+    profiles: Object.entries(data.profiles).map(([name, p]) => ({ name, sessionDir: p.sessionDir, settings: p.settings, pauseUntil: Date.parse(p.pauseUntil) > Date.now() ? p.pauseUntil : null })),
   };
 }
 
@@ -138,6 +155,7 @@ function publicList() {
   const data = list();
   for (const p of data.profiles) {
     if (hasProxyCredentials(p.settings.PROXY)) p.settings.PROXY = SECRET_MASK;
+    maskMcpSecrets(p.settings);
   }
   return data;
 }
@@ -145,15 +163,49 @@ function publicList() {
 function publicValues() {
   const out = values();
   if (hasProxyCredentials(out.PROXY)) out.PROXY = SECRET_MASK;
+  maskMcpSecrets(out);
   return out;
+}
+
+function maskMcpSecrets(values) {
+  if (!isObj(values.mcpServers)) return;
+  values.mcpServers = clone(values.mcpServers);
+  for (const server of Object.values(values.mcpServers)) {
+    if (!isObj(server) || !Object.hasOwn(server, 'env')) continue;
+    server.env = isObj(server.env)
+      ? Object.fromEntries(Object.keys(server.env).map(key => [key, SECRET_MASK])) : SECRET_MASK;
+  }
 }
 
 /** Replace the panel's unchanged-secret marker with the stored value before validation. */
 function restoreSecrets(input, name = activeName()) {
-  if (!isObj(input) || input.PROXY !== SECRET_MASK) return input;
+  if (!isObj(input)) return input;
   const p = load().profiles[name];
   if (!p) throw new Error(`no such profile: ${name}`);
-  return { ...input, PROXY: p.settings.PROXY || base.PROXY || '' };
+  const out = { ...input };
+  if (out.PROXY === SECRET_MASK) out.PROXY = p.settings.PROXY || base.PROXY || '';
+  if (Object.hasOwn(out, 'mcpServers')) {
+    const servers = parseJson('mcpServers', out.mcpServers);
+    if (isObj(servers)) {
+      out.mcpServers = clone(servers);
+      const saved = p.settings.mcpServers ?? base.mcpServers;
+      for (const [serverName, server] of Object.entries(out.mcpServers)) {
+        if (!isObj(server) || !Object.hasOwn(server, 'env')) continue;
+        const oldEnv = saved?.[serverName]?.env;
+        if (server.env === SECRET_MASK) {
+          if (oldEnv === undefined) throw new Error('mcpServers: no saved environment');
+          server.env = clone(oldEnv);
+        } else if (isObj(server.env)) {
+          for (const [key, value] of Object.entries(server.env)) {
+            if (value !== SECRET_MASK) continue;
+            if (!isObj(oldEnv) || !Object.hasOwn(oldEnv, key)) throw new Error('mcpServers: no saved environment value');
+            server.env[key] = oldEnv[key];
+          }
+        }
+      }
+    }
+  }
+  return out;
 }
 
 function create(name, settings = {}) {
@@ -171,6 +223,16 @@ function update(name, settings) {
   data.profiles[name].settings = validate(settings);
   save(data);
   if (name === data.active) apply(name); // keep the live config in step with the stored overrides
+  return view(data);
+}
+
+function pause(name, until) {
+  const data = load();
+  if (!data.profiles[name]) throw new Error(`no such profile: ${name}`);
+  if (!Number.isFinite(Date.parse(until))) throw new Error('invalid pause date');
+  if (Date.parse(until) > Date.now()) data.profiles[name].pauseUntil = until;
+  else delete data.profiles[name].pauseUntil;
+  save(data);
   return view(data);
 }
 
@@ -193,13 +255,14 @@ function apply(name) {
     config[key] = JSON.parse(JSON.stringify(v));
   }
   config.SESSION_DIR = p.sessionDir;
-  fs.mkdirSync(config.SESSION_DIR, { recursive: true });
+  config.ensureSessionDir(config.SESSION_DIR);
 }
 
 /** Mark a profile active and apply it */
 function activate(name) {
   const data = load();
   if (!data.profiles[name]) throw new Error(`no such profile: ${name}`);
+  if (Date.parse(data.profiles[name].pauseUntil) > Date.now()) throw new Error(`profile is paused until ${data.profiles[name].pauseUntil}`);
   apply(name);
   data.active = name;
   save(data);
@@ -223,5 +286,5 @@ function saveActive(vals) {
 
 module.exports = {
   SCHEMA, KEYS, SECRET_MASK, validate, list, publicList, publicValues, restoreSecrets, runtime,
-  activeName, create, update, remove, apply, activate, values, saveActive,
+  activeName, create, update, pause, remove, apply, activate, values, saveActive,
 };

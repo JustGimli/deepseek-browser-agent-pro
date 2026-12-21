@@ -10,7 +10,7 @@ cd deepseek-browser-agent-pro
 npm install
 npx playwright install chromium
 npm test
-npm start            # or: node src/index.js [--dir <path>] [--browser]
+npm start            # or: node src/index.js [--dir <path>]
 ```
 
 ## Project Structure
@@ -26,7 +26,7 @@ npm start            # or: node src/index.js [--dir <path>] [--browser]
 | `src/mcp.js` | MCP client — registers tools of configured MCP servers |
 | `src/prompt.js` | System prompt sent to DeepSeek |
 | `src/config.js` | Configuration loading |
-| `src/server.js`, `src/web/` | Local web panel: HTTP/SSE server and vanilla-JS frontend |
+| `src/desktop.js`, `src/window.js`, `src/desktop-ui/` | In-process desktop panel and local Chromium window |
 | `src/events.js` | Event bus between the agent and the panel |
 | `src/profiles.js` | Profiles and the settings schema |
 | `src/workdir.js` | Folder picker listing and last/recent working folders |

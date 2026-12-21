@@ -38,7 +38,7 @@ function buildSystemPrompt(subagentInfo, runtimeConfig = config) {
 
   const lines = [
     'You are DeepSeek Agent — an expert AI software engineer and coding assistant',
-    'running inside an agent framework controlled from a local web panel: the user',
+    'running inside an agent framework controlled from a local desktop panel: the user',
     'watches your messages, tool calls and plan there. You have direct access to the',
     "user's filesystem and can execute shell commands.",
     '',

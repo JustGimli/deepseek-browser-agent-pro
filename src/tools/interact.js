@@ -1,4 +1,4 @@
-// src/tools/interact.js — Talking to the user (web panel) and tracking the plan
+// src/tools/interact.js — Talking to the user (desktop panel) and tracking the plan
 'use strict';
 
 const STATUSES = ['pending', 'in_progress', 'completed'];
@@ -7,7 +7,7 @@ const MARK     = { pending: '[ ]', in_progress: '[~]', completed: '[x]' };
 module.exports.tools = {
 
   ask_user: {
-    description: 'Ask the user a question in the web panel and wait for the answer. Only for decisions that are genuinely theirs or information you cannot find yourself — not for confirmation of routine steps.',
+    description: 'Ask the user a question in the desktop panel and wait for the answer. Only for decisions that are genuinely theirs or information you cannot find yourself — not for confirmation of routine steps.',
     parameters: {
       question: { type: 'string', required: true,  description: 'The question, short and specific' },
       options : { type: 'array',  required: false, description: 'Optional list of answer choices (the user may still type a free answer)' },

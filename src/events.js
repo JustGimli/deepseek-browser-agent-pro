@@ -1,4 +1,4 @@
-// src/events.js — process-wide event bus; the web panel streams everything that passes through it
+// src/events.js — process-wide event bus for the desktop panel
 'use strict';
 
 const { EventEmitter } = require('events');

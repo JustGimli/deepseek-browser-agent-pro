@@ -3,7 +3,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -14,7 +13,7 @@ process.env.HOME = process.env.USERPROFILE = home;
 
 const config = require('../src/config');
 config.WORKING_DIR = project;
-const server = require('../src/server');
+const server = require('../src/desktop');
 const { emit, setStatus } = require('../src/events');
 
 function fakeAgent() {
@@ -31,44 +30,20 @@ function fakeAgent() {
   };
 }
 
-function call(panel, method, url, body) {
-  return new Promise((resolve, reject) => {
-    const raw = body === undefined ? null : JSON.stringify(body);
-    const req = http.request({
-      host: '127.0.0.1', port: panel.port, path: url, method,
-      headers: { Host: `127.0.0.1:${panel.port}`, 'X-Panel-Token': panel.token, ...(raw && { 'Content-Type': 'application/json' }) },
-    }, res => {
-      let text = '';
-      res.on('data', chunk => { text += chunk; });
-      res.on('end', () => resolve({ status: res.statusCode, json: () => JSON.parse(text) }));
-    });
-    req.on('error', reject);
-    if (raw) req.write(raw);
-    req.end();
-  });
+async function call(panel, method, url, body) {
+  try {
+    const value = await panel.call(method, url, body);
+    return { ok: true, value };
+  } catch (error) {
+    return { ok: false, status: error.status };
+  }
 }
 
-function snapshot(panel) {
-  return new Promise((resolve, reject) => {
-    const req = http.get({
-      host: '127.0.0.1', port: panel.port, path: `/api/events?token=${panel.token}`,
-      headers: { Host: `127.0.0.1:${panel.port}` },
-    }, res => {
-      let raw = '';
-      res.on('data', chunk => {
-        raw += chunk;
-        if (!raw.includes('\n\n')) return;
-        req.destroy();
-        resolve(JSON.parse(raw.split('\n\n')[0].replace(/^data: /, '')));
-      });
-    });
-    req.on('error', err => err.code === 'ECONNRESET' ? undefined : reject(err));
-  });
-}
+const snapshot = panel => panel.subscribe(() => {});
 
-test('server restores a project chat timeline and graph after restart', async t => {
+test('desktop restores a project chat timeline and graph after restart', async t => {
   setStatus({ workingDir: project, chatId: 'chat-persisted' });
-  const first = await server.start(fakeAgent(), { port: 20000 + (process.pid % 10000), open: false });
+  const first = await server.start(fakeAgent());
   emit('chat', { id: 'chat-persisted', title: 'Saved chat', profile: 'default', status: 'done', url: 'https://chat.deepseek.com/a/chat/s/persisted' });
   emit('task', { id: 'run-persisted', chatId: 'chat-persisted', agentId: 'main', title: 'Saved task', status: 'done' });
   emit('message', { id: 'message-persisted', chatId: 'chat-persisted', taskId: 'run-persisted', agentId: 'main', role: 'user', text: 'survive restart' });
@@ -76,7 +51,7 @@ test('server restores a project chat timeline and graph after restart', async t 
   await first.close();
 
   const secondAgent = fakeAgent();
-  const second = await server.start(secondAgent, { port: 21000 + (process.pid % 10000), open: false });
+  const second = await server.start(secondAgent);
   t.after(async () => { await second.close(); fs.rmSync(home, { recursive: true, force: true }); });
   const snap = await snapshot(second);
   assert.equal(snap.project.path, fs.realpathSync(project));
@@ -85,29 +60,29 @@ test('server restores a project chat timeline and graph after restart', async t 
   assert.ok(snap.links.some(x => x.kind === 'spawn'));
 
   const bundle = await call(second, 'GET', '/api/chats/chat-persisted');
-  assert.equal(bundle.status, 200);
-  assert.equal(bundle.json().messages[0].text, 'survive restart');
+  assert.equal(bundle.ok, true);
+  assert.equal(bundle.value.messages[0].text, 'survive restart');
   const resumed = await call(second, 'POST', '/api/chats/chat-persisted/resume', {});
-  assert.equal(resumed.status, 200);
+  assert.equal(resumed.ok, true);
   assert.equal(secondAgent.calls.find(row => row[0] === 'resume')[1].url, 'https://chat.deepseek.com/a/chat/s/persisted');
 });
 
 test('project task API creates, assigns and runs a role on a named profile', async t => {
   const agent = fakeAgent();
-  const panel = await server.start(agent, { port: 22000 + (process.pid % 10000), open: false });
+  const panel = await server.start(agent);
   t.after(async () => { await panel.close(); });
 
   const created = await call(panel, 'POST', '/api/project-tasks', {
     title: 'Review the graph', brief: 'Check persisted edges', role: 'reviewer', profile: 'default', dependencies: [],
   });
-  assert.equal(created.status, 201);
-  assert.equal(created.json().task.role, 'reviewer');
+  assert.equal(created.ok, true);
+  assert.equal(created.value.task.role, 'reviewer');
 
-  const run = await call(panel, 'POST', `/api/project-tasks/${created.json().task.id}/run`, {});
-  assert.equal(run.status, 202);
+  const run = await call(panel, 'POST', `/api/project-tasks/${created.value.task.id}/run`, {});
+  assert.equal(run.ok, true);
   await new Promise(resolve => setTimeout(resolve, 30));
   const listed = await call(panel, 'GET', '/api/project-tasks');
-  const task = listed.json().tasks.find(item => item.id === created.json().task.id);
+  const task = listed.value.tasks.find(item => item.id === created.value.task.id);
   assert.equal(task.status, 'completed');
   assert.equal(task.result, 'role completed');
   assert.deepEqual(agent.calls.find(row => row[0] === 'runProjectTask').slice(1), [task.id, 'reviewer', 'default']);
@@ -118,30 +93,30 @@ test('project task API stops a running attempt and ignores its late completion',
   const agent = fakeAgent();
   agent.runProjectTask = task => new Promise(resolve => { release = () => resolve({ result: 'late result', taskId: task.id }); });
   agent.stopProjectTask = () => true;
-  const panel = await server.start(agent, { port: 23000 + (process.pid % 10000), open: false });
+  const panel = await server.start(agent);
   t.after(async () => { await panel.close(); });
 
   const created = await call(panel, 'POST', '/api/project-tasks', { title: 'Long review', role: 'reviewer' });
-  const id = created.json().task.id;
-  assert.equal((await call(panel, 'POST', `/api/project-tasks/${id}/run`, {})).status, 202);
-  assert.equal((await call(panel, 'POST', `/api/project-tasks/${id}/stop`, {})).status, 200);
+  const id = created.value.task.id;
+  assert.equal((await call(panel, 'POST', `/api/project-tasks/${id}/run`, {})).ok, true);
+  assert.equal((await call(panel, 'POST', `/api/project-tasks/${id}/stop`, {})).ok, true);
   release();
   await new Promise(resolve => setTimeout(resolve, 20));
   const listed = await call(panel, 'GET', '/api/project-tasks');
-  assert.equal(listed.json().tasks.find(task => task.id === id).status, 'stopped');
+  assert.equal(listed.value.tasks.find(task => task.id === id).status, 'stopped');
 });
 
 test('project task cannot start during an exclusive chat or profile transition', async t => {
   let release;
   const agent = fakeAgent();
   agent.newChat = () => new Promise(resolve => { release = resolve; });
-  const panel = await server.start(agent, { port: 24000 + (process.pid % 10000), open: false });
+  const panel = await server.start(agent);
   t.after(async () => { await panel.close(); });
   const created = await call(panel, 'POST', '/api/project-tasks', { title: 'Do not cross projects' });
   const transition = call(panel, 'POST', '/api/new-chat', {});
   await new Promise(resolve => setImmediate(resolve));
-  const run = await call(panel, 'POST', `/api/project-tasks/${created.json().task.id}/run`, {});
+  const run = await call(panel, 'POST', `/api/project-tasks/${created.value.task.id}/run`, {});
   assert.equal(run.status, 409);
   release();
-  assert.equal((await transition).status, 200);
+  assert.equal((await transition).ok, true);
 });

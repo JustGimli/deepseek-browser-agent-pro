@@ -23,7 +23,7 @@ const { parseResponse,
         looksLikeToolCall }        = require('./parser');
 const { ConversationManager }      = require('./prompt');
 const { SubagentPool }             = require('./subagents');
-const server                       = require('./server');
+const desktop                      = require('./desktop');
 
 const HISTORY_FILE = path.join(os.homedir(), '.deepseek-agent', 'history.json');
 let chatCounter = 0;
@@ -366,7 +366,7 @@ class DeepSeekAgent {
             taskId: this._taskId,
             role: this.role,
             projectTaskId: this.options.projectTaskId,
-            askUser: (question, options) => server.askUser(this.id, question, options, this._ctrl.signal),
+            askUser: (question, options) => desktop.askUser(this.id, question, options, this._ctrl.signal),
           });
           logger.toolResult(result);
         } catch (err) {
@@ -567,7 +567,7 @@ class DeepSeekAgent {
       entry.updated = new Date().toISOString();
       fs.mkdirSync(path.dirname(HISTORY_FILE), { recursive: true });
       const tmp = HISTORY_FILE + '.tmp'; // write + rename: a crash never leaves a half-written history
-      fs.writeFileSync(tmp, JSON.stringify([entry, ...list.filter(h => h !== entry)].slice(0, 50), null, 2));
+      fs.writeFileSync(tmp, JSON.stringify([entry, ...list.filter(h => h !== entry)].slice(0, 50), null, 2), { mode: 0o600 });
       fs.renameSync(tmp, HISTORY_FILE);
       emit('chat', { id: this.chatId, agentId: this.id, title: entry.title, profile: this.profileName, status: 'running', url, dir: entry.dir, chars: entry.chars, updated: entry.updated });
     } catch {}
@@ -600,7 +600,7 @@ class DeepSeekAgent {
         finalResponse,
       ].join('\n');
 
-      fs.writeFileSync(logFile, content, 'utf8');
+      fs.writeFileSync(logFile, content, { encoding: 'utf8', mode: 0o600 });
       logger.dim(`Conversation saved: ${logFile}`);
     } catch (err) {
       logger.warn(`Could not save log: ${err.message}`);

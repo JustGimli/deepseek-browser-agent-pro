@@ -6,13 +6,13 @@ const { ConversationManager } = require('../src/prompt');
 
 const call = (name, args) => '```tool_call\n' + JSON.stringify({ name, args }) + '\n```';
 
-test('main prompt: web panel, planning, tools, live subagent limits, extra instructions', () => {
+test('main prompt: desktop panel, planning, tools, live subagent limits, extra instructions', () => {
   const save = { m: config.MAX_SUBAGENTS, r: config.SUBAGENT_RATE, e: config.EXTRA_INSTRUCTIONS };
   config.MAX_SUBAGENTS = 7; config.SUBAGENT_RATE = { perSec: 3, perMin: 99 }; config.EXTRA_INSTRUCTIONS = 'ALWAYS SAY MOO';
   try {
     const p = new ConversationManager().buildFirstMessage('task');
     assert.ok(!/terminal-based/.test(p));
-    assert.match(p, /web panel/);
+    assert.match(p, /desktop panel/);
     assert.match(p, /at most 7 workers/);
     assert.match(p, /3\/sec and\s+99\/min/);
     assert.ok(!p.includes('120/min'));

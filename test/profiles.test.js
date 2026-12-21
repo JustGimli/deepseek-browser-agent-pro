@@ -43,6 +43,11 @@ test('activating a profile layers its settings over the base config and swaps th
   assert.equal(config.MAX_ITERATIONS, 7);
   assert.equal(config.PROXY, 'http://u:p@127.0.0.1:3128');
   assert.match(config.SESSION_DIR, /p2/);
+  if (process.platform !== 'win32') {
+    for (const dir of [path.join(home, '.deepseek-agent', 'profiles'), path.dirname(config.SESSION_DIR), config.SESSION_DIR]) {
+      assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+    }
+  }
   profiles.activate('default');
   assert.equal(config.MAX_ITERATIONS, baseIterations);
   assert.equal(config.PROXY, '');
@@ -120,4 +125,43 @@ test('public profile views mask proxy credentials and preserve an unchanged secr
   assert.deepEqual(profiles.restoreSecrets({ PROXY: profiles.SECRET_MASK, DEBUG: false }, 'worker'), {
     PROXY: 'http://user:secret@proxy.local:3128', DEBUG: false,
   });
+});
+
+test('a suspended profile keeps its pause across reloads and expires automatically', () => {
+  const until = new Date(Date.now() + 60_000).toISOString();
+  profiles.pause('worker', until);
+  assert.equal(profiles.list().profiles.find(p => p.name === 'worker').pauseUntil, until);
+  assert.equal(profiles.publicList().profiles.find(p => p.name === 'worker').pauseUntil, until);
+  assert.throws(() => profiles.activate('worker'), /paused/);
+  profiles.pause('worker', new Date(Date.now() - 1_000).toISOString());
+  assert.equal(profiles.list().profiles.find(p => p.name === 'worker').pauseUntil, null);
+});
+
+test('invalid profile structures fail without replacing their contents', () => {
+  const file = path.join(home, '.deepseek-agent', 'profiles.json');
+  const original = fs.readFileSync(file, 'utf8');
+  try {
+    for (const data of [{}, { active: 'default', profiles: { default: {} } }, { active: 'missing', profiles: {} }]) {
+      const raw = JSON.stringify(data);
+      fs.writeFileSync(file, raw);
+      assert.throws(() => profiles.list(), /corrupt or unsupported/);
+      assert.equal(fs.readFileSync(file, 'utf8'), raw);
+    }
+  } finally { fs.writeFileSync(file, original); }
+});
+
+test('MCP environment values are masked and preserved when panel settings are saved', () => {
+  const servers = { one: { command: 'server', env: { TOKEN: 'private-token', OTHER: 'private-other' } } };
+  profiles.update('worker', { mcpServers: servers });
+  const visible = profiles.publicList().profiles.find(p => p.name === 'worker').settings;
+  assert.doesNotMatch(JSON.stringify(visible), /private-token|private-other/);
+  assert.equal(visible.mcpServers.one.env.TOKEN, profiles.SECRET_MASK);
+  visible.mcpServers.one.env.OTHER = 'replacement';
+  const restored = profiles.restoreSecrets({ mcpServers: JSON.stringify(visible.mcpServers) }, 'worker');
+  profiles.update('worker', restored);
+  assert.deepEqual(profiles.runtime('worker').mcpServers.one.env, { TOKEN: 'private-token', OTHER: 'replacement' });
+  profiles.activate('worker');
+  assert.doesNotMatch(JSON.stringify(profiles.publicValues()), /private-token|replacement/);
+  profiles.activate('default');
+  assert.throws(() => profiles.restoreSecrets({ mcpServers: { new: { env: { X: profiles.SECRET_MASK } } } }, 'worker'), /no saved/);
 });

@@ -18,8 +18,8 @@ Allow the main DeepSeek profile to plan work in its own chat and dispatch indepe
 - `src/browser.js`: one persistent Chromium context per runtime profile.
 - `src/subagents.js`, `src/tools/subagents.js`: profile assignment and worker lifecycle.
 - `src/agent.js`, `src/prompt.js`: per-agent runtime config and leader/worker prompts.
-- `src/events.js`, `src/server.js`: chat/task event model and SSE snapshot.
-- `src/web/`: panel rendering and interactions.
+- `src/events.js`, `src/desktop.js`: chat/task event model and desktop snapshot.
+- `src/desktop-ui/`: panel rendering and interactions.
 - `test/`: Node test-runner unit and integration coverage.
 
 ## Compatibility and boundaries
@@ -44,7 +44,7 @@ Allow the main DeepSeek profile to plan work in its own chat and dispatch indepe
 1. A subagent task may be `{ "task": "...", "profile": "name" }`; a plain string still works.
 2. Named inactive profiles launch with their own `SESSION_DIR`, `PROXY` and prompt settings.
 3. Automatic tasks rotate across available inactive profiles without assigning one persistent profile twice concurrently.
-4. SSE snapshots and live events contain chats and tasks; graph nodes show task and profile identity.
+4. Desktop snapshots and live events contain chats and tasks; graph nodes show task and profile identity.
    Every rollover/failover gets new chat/task IDs, and subagent links use immutable task IDs rather than the reusable `main` agent ID.
 5. Double submit cannot duplicate a request or erase text typed while a request is pending.
 6. Switching profiles cannot save stale Settings form values into the newly active profile.

@@ -125,7 +125,13 @@ class ProjectStore {
     data.project.updatedAt = now();
     const raw = JSON.stringify(data, null, 2) + '\n';
     if (Buffer.byteLength(raw) > this.maxBytes) throw new Error(`Project store exceeds ${this.maxBytes} bytes`);
+    const managedRoot = path.dirname(this.root);
+    fs.mkdirSync(managedRoot, { recursive: true, mode: 0o700 });
+    if (fs.lstatSync(managedRoot).isSymbolicLink()) throw new Error('Project store directory is a symbolic link');
+    fs.chmodSync(managedRoot, 0o700);
     fs.mkdirSync(this.root, { recursive: true, mode: 0o700 });
+    if (fs.lstatSync(this.root).isSymbolicLink()) throw new Error('Project store directory is a symbolic link');
+    fs.chmodSync(this.root, 0o700);
     const file = path.join(this.root, data.project.id + '.json');
     const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     let fd;

@@ -7,8 +7,9 @@ const { spawn }    = require('child_process');
 const os           = require('os');
 const path         = require('path');
 const config       = require('./config');
+const profiles     = require('./profiles');
 const logger       = require('./logger');
-const { setStatus } = require('./events');
+const { emit, setStatus } = require('./events');
 const { stripThinkingBlocks, looksIncompleteToolCall } = require('./parser');
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -98,7 +99,7 @@ const BUSY_RE = /server is (temporarily )?(busy|unavailable)|temporarily unavail
 const LIMIT_RE = /too many requests|rate limit|reached the (daily|usage) limit|limit reached|try again later|请求过于频繁|达到上限/i;
 
 /**
- * Download Playwright's Chromium without blocking the event loop (the panel and its SSE stream stay alive).
+ * Download Playwright's Chromium without blocking the event loop (the desktop panel stays alive).
  * Progress is logged on every 10 % step. Rejects with the tail of the output when the installer fails.
  * `cmd` is injectable for tests: [executable, ...args].
  */
@@ -202,6 +203,8 @@ class DeepSeekBrowser {
     signal?.addEventListener('abort', onAbort, { once: true });
 
     try {
+      const paused = profiles.list().profiles.find(p => p.name === this.profileName)?.pauseUntil;
+      if (paused) throw new Error(`Profile "${this.profileName}" is paused until ${paused}.`);
       const sessionDir = path.resolve(this.config.SESSION_DIR);
       assertProfileFree(sessionDir);
 
@@ -245,8 +248,10 @@ class DeepSeekBrowser {
 
       await this._navigate(this.config.DEEPSEEK_URL);
       signal?.throwIfAborted();
+      await this._checkSuspension();
       await this._ensureLoggedIn();
       signal?.throwIfAborted();
+      await this._checkSuspension();
 
       if (this.publishStatus) setStatus({ headless: this.config.HEADLESS });
       logger.success('Browser ready!');
@@ -381,6 +386,20 @@ class DeepSeekBrowser {
     }
   }
 
+  async _checkSuspension() {
+    const text = await this.page.evaluate(() => {
+      const input = document.querySelector('#chat-input, textarea, [contenteditable="true"]');
+      return input?.getClientRects().length ? '' : document.body?.innerText || '';
+    });
+    const match = /due to violation of user policies, your account has been suspended until\s+([A-Za-z]+\s+\d{1,2},\s+\d{4}\s+\d{1,2}:\d{2})/i.exec(text);
+    if (!match) return;
+    const until = new Date(match[1]);
+    if (!Number.isFinite(until.getTime()) || until <= new Date()) return;
+    profiles.pause(this.profileName, until.toISOString());
+    emit('profiles', { profiles: profiles.publicList() });
+    throw new Error(`Profile "${this.profileName}" is paused until ${match[1]}.`);
+  }
+
   // ── Sending Messages ───────────────────────────────────────────────────────
 
   _checkAbort(signal) {
@@ -460,6 +479,7 @@ class DeepSeekBrowser {
   async _findInput(signal) {
     let found = await this._tryFindInput(signal);
     if (found) return found;
+    await this._checkSuspension();
 
     // Recover once: the tab may be stuck after a "server unavailable" stall, or gone.
     logger.warn('Chat input not found — reloading DeepSeek page and retrying...');
@@ -477,6 +497,7 @@ class DeepSeekBrowser {
     }
     found = await this._tryFindInput(signal);
     if (found) return found;
+    await this._checkSuspension();
 
     let where = '';
     try {

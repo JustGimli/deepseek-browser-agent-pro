@@ -42,6 +42,7 @@ test('recent folders: newest first, deduped, capped, missing ones dropped', () =
   assert.equal(r[0], dirs[5]);
   assert.equal(new Set(r).size, r.length);
   assert.equal(workdir.lastDir(), dirs[5]);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(home, '.deepseek-agent', 'state.json')).mode & 0o777, 0o600);
   fs.rmSync(dirs[5], { recursive: true });
   assert.ok(!workdir.recent().includes(dirs[5]));
   assert.equal(workdir.lastDir(), null);

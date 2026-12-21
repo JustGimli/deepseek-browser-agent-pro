@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=DeepSeek Agent
-Comment=DeepSeek coding agent with a local web panel
+Comment=DeepSeek coding agent with a desktop panel
 Exec=AppRun
 Icon=deepseek-agent
 Terminal=false

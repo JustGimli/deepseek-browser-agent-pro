@@ -4,13 +4,15 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { chromium } = require('playwright');
+const browserCache = process.env.PLAYWRIGHT_BROWSERS_PATH || path.join(os.homedir(), '.cache', 'ms-playwright');
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsa-panel-ui-'));
 process.env.HOME = process.env.USERPROFILE = home;
+process.env.PLAYWRIGHT_BROWSERS_PATH = browserCache;
 const profiles = require('../src/profiles');
-const server = require('../src/server');
+const server = require('../src/desktop');
 const { emit, setStatus } = require('../src/events');
+const { createWindow } = require('../src/window');
 
 test('panel prevents duplicate sends, refreshes dirty settings on profile switch and renders chat-task-profile graph', async t => {
   profiles.create('worker-a', { MAX_ITERATIONS: 17, PROXY: 'http://user:secret@proxy.local:3128' });
@@ -30,15 +32,19 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
     publishStatus() { setStatus({ profile: profiles.activeName(), busy: this.busy, headless: false, subagents: true, workingDir: process.cwd() }); },
   };
   agent.publishStatus();
-  const panel = await server.start(agent, { port: 18000 + (process.pid % 20000), open: false });
-  const browser = await chromium.launch({ headless: true });
-  t.after(async () => { await browser.close(); await panel.close(); fs.rmSync(home, { recursive: true, force: true }); });
-  const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+  const panel = await server.start(agent);
+  const call = panel.call;
+  panel.call = async (method, route, body) => {
+    if (route === '/api/task') await new Promise(resolve => setTimeout(resolve, 150));
+    return call(method, route, body);
+  };
+  const window = createWindow(panel, { userDataDir: path.join(home, 'panel-window'), headless: true });
+  t.after(async () => { await window.close(); panel.close(); fs.rmSync(home, { recursive: true, force: true }); });
+  const page = await window.open();
+  await page.setViewportSize({ width: 1200, height: 800 });
   const browserErrors = [];
   page.on('console', msg => { if (msg.type() === 'error') browserErrors.push(msg.text()); });
   page.on('pageerror', err => browserErrors.push(err.message));
-  await page.route('**/api/task', async route => { await new Promise(r => setTimeout(r, 150)); await route.continue(); });
-  await page.goto(panel.url);
   await page.waitForSelector('#conn-chip.ok');
 
   await page.locator('#input').fill('first task');
@@ -57,7 +63,7 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
     status: { profile: profiles.activeName(), busy: false },
   });
   await page.waitForTimeout(20);
-  assert.equal(await page.locator('#set-MAX_ITERATIONS').inputValue(), '999', 'same-profile SSE update must preserve a dirty form');
+  assert.equal(await page.locator('#set-MAX_ITERATIONS').inputValue(), '999', 'same-profile event must preserve a dirty form');
   await page.getByRole('button', { name: 'Профили' }).click();
   const workerCard = page.locator('.profile').filter({ hasText: 'worker-a' });
   await workerCard.getByRole('button', { name: 'Активировать' }).click();
@@ -75,6 +81,17 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   await page.locator('.profile').filter({ hasText: 'proxy-only' }).waitFor();
   assert.equal(JSON.stringify(profiles.publicList()).includes('panel-secret'), false, 'proxy credentials never return to the panel');
   assert.equal((await page.locator('body').textContent()).includes('panel-secret'), false, 'proxy credentials are not retained in rendered DOM');
+
+  const until = new Date(Date.now() + 60_000).toISOString();
+  profiles.pause('worker-a', until);
+  emit('profiles', { profiles: profiles.publicList() });
+  await workerCard.getByText('пауза', { exact: true }).waitFor();
+  assert.match(await workerCard.textContent(), /Пауза до/);
+  assert.equal(await page.locator('#st-profile b').textContent().then(s => s.includes('пауза до')), true);
+  profiles.pause('worker-a', new Date(Date.now() + 1_000).toISOString());
+  emit('profiles', { profiles: profiles.publicList() });
+  await page.waitForFunction(() => !document.querySelector('#st-profile b')?.textContent.includes('пауза до'));
+  assert.equal(await workerCard.getByText('пауза', { exact: true }).count(), 0);
 
   await page.locator('#nav [data-view="tasks"]').click();
   await page.locator('#pt-title').fill('Review persistence');

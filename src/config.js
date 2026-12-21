@@ -31,7 +31,7 @@ const defaults = {
   WEB_TIMEOUT      : 30_000,
 
   // Subagents — rotate over named profiles; overflow tasks use tabs of the active profile.
-  SUBAGENTS_ENABLED : false,       // DeepSeek may call spawn_subagents only when true — toggle in the web panel
+  SUBAGENTS_ENABLED : false,       // DeepSeek may call spawn_subagents only when true — toggle in the desktop panel
   MAX_SUBAGENTS     : 4,
   SUBAGENT_RATE     : { perSec: 2, perMin: 120 }, // one limiter per profile/context
 
@@ -44,8 +44,7 @@ const defaults = {
   MAX_OUTPUT_LENGTH : 8_000,
   DEBUG             : false,
 
-  // Web panel / reliability
-  PANEL_PORT          : 7788,
+  // Browser / reliability
   PROXY               : '',      // http://user:pass@host:port — empty = direct connection
   SUBAGENT_RETRIES    : 2,       // failover attempts per subagent (and for the main agent) after a limit/timeout
   SUBAGENT_RETRY_DELAY: 30_000,  // first wait before a failover attempt; doubles each time
@@ -102,8 +101,27 @@ if (!path.isAbsolute(config.SESSION_DIR)) {
   config.SESSION_DIR = path.resolve(process.cwd(), config.SESSION_DIR);
 }
 
-// Ensure required directories exist
-fs.mkdirSync(config.SESSION_DIR, { recursive: true });
-fs.mkdirSync(path.join(os.homedir(), '.deepseek-agent', 'logs'), { recursive: true });
+// Ensure managed directories are private without changing a custom session directory.
+const managedRoot = path.join(os.homedir(), '.deepseek-agent');
+function ensureSessionDir(dir) {
+  fs.mkdirSync(managedRoot, { recursive: true, mode: 0o700 });
+  if (fs.lstatSync(managedRoot).isSymbolicLink()) throw new Error(`Managed directory is a symbolic link: ${managedRoot}`);
+  fs.chmodSync(managedRoot, 0o700);
+  const relative = path.relative(managedRoot, path.resolve(dir));
+  if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    return;
+  }
+  let current = managedRoot;
+  for (const part of relative.split(path.sep).filter(Boolean)) {
+    current = path.join(current, part);
+    fs.mkdirSync(current, { mode: 0o700, recursive: true });
+    if (fs.lstatSync(current).isSymbolicLink()) throw new Error(`Managed directory is a symbolic link: ${current}`);
+    fs.chmodSync(current, 0o700);
+  }
+}
+ensureSessionDir(config.SESSION_DIR);
+ensureSessionDir(path.join(managedRoot, 'logs'));
+Object.defineProperty(config, 'ensureSessionDir', { value: ensureSessionDir });
 
 module.exports = config;

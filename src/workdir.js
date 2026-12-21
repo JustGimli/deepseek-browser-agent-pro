@@ -57,7 +57,7 @@ function remember(dir) {
   try {
     fs.mkdirSync(path.dirname(stateFile()), { recursive: true });
     const tmp = stateFile() + '.tmp'; // write + rename: never a half-written file
-    fs.writeFileSync(tmp, JSON.stringify(s, null, 2));
+    fs.writeFileSync(tmp, JSON.stringify(s, null, 2), { mode: 0o600 });
     fs.renameSync(tmp, stateFile());
   } catch {}
 }

@@ -52,7 +52,9 @@ class SubagentPool {
   /** Normalize task specs and reserve each inactive persistent profile at most once per batch. */
   assignTasks(tasks, { reservedProfiles = [] } = {}) {
     const active = this.profileStore.activeName();
-    const names = this.profileStore.list().profiles.map(p => p.name);
+    const available = this.profileStore.list().profiles;
+    const names = available.map(p => p.name);
+    const activePaused = available.find(p => p.name === active)?.pauseUntil;
     const known = new Set(names);
     for (const [name, limiter] of this._profileLimiters) {
       if (known.has(name)) continue;
@@ -64,6 +66,7 @@ class SubagentPool {
       throw new Error('tasks must contain non-empty strings or { task, profile } objects.');
     }
     for (const s of specs) if (s.profile != null && !known.has(s.profile)) throw new Error(`unknown profile: ${s.profile}`);
+    for (const s of specs) if (s.profile && available.find(p => p.name === s.profile)?.pauseUntil) throw new Error(`profile is paused: ${s.profile}`);
     for (const s of specs) if (s.role != null && !ROLES.has(s.role)) throw new Error(`unknown role: ${s.role}`);
 
     const reserved = new Set([...this._reservedProfiles, ...reservedProfiles]);
@@ -72,15 +75,16 @@ class SubagentPool {
       if (reserved.has(s.profile)) throw new Error(`profile is already assigned to another running task: ${s.profile}`);
       reserved.add(s.profile);
     }
-    const inactive = names.filter(name => name !== active && !reserved.has(name));
+    const inactive = available.filter(p => p.name !== active && !p.pauseUntil && !reserved.has(p.name)).map(p => p.name);
     if (inactive.length) {
       const shift = this._rotation % inactive.length;
       inactive.push(...inactive.splice(0, shift));
     }
     const assigned = specs.map(s => ({
-      task: s.task.trim(), profile: s.profile || inactive.shift() || active,
+      task: s.task.trim(), profile: s.profile || inactive.shift() || (activePaused ? null : active),
       role: s.role || 'implementer', projectTaskId: s.projectTaskId || null,
     }));
+    if (assigned.some(s => !s.profile)) throw new Error('no available profile: all profiles are paused or reserved');
     this._rotation += assigned.filter(s => s.profile !== active).length;
     return assigned;
   }
@@ -109,6 +113,7 @@ class SubagentPool {
    * local progress summary — up to SUBAGENT_RETRIES times, with doubling backoff.
    */
   async spawn(task, index, total, signal, profileName = this.profileStore.activeName(), parentTaskId = null, role = 'implementer', projectTaskId = null, details = false) {
+    if (this.profileStore.list().profiles.find(p => p.name === profileName)?.pauseUntil) throw new Error(`profile is paused: ${profileName}`);
     const reserved = profileName !== this.profileStore.activeName();
     if (reserved && this._reservedProfiles.has(profileName)) throw new Error(`profile is already assigned to another running task: ${profileName}`);
     if (reserved) this._reservedProfiles.add(profileName);

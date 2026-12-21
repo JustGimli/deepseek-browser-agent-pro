@@ -59,30 +59,8 @@
     return b;
   }
 
-  // ===== token / api / toasts =====
-  // The URL fragment carries a single-use bootstrap code (never the token): swap it for the token once, then forget it
-  const hashCode = /[#&]code=([\w-]+)/.exec(location.hash);
-  if (hashCode) history.replaceState(null, '', location.pathname + location.search);
-  const bootstrap = hashCode
-    ? fetch('/api/bootstrap', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: hashCode[1] }) })
-        .then(r => r.ok ? r.json() : null).then(j => { if (j?.token) sessionStorage.setItem('panelToken', j.token); }).catch(() => {})
-    : Promise.resolve();
-  let TOKEN = sessionStorage.getItem('panelToken') || '';
-
-  async function api(method, path, body) {
-    let res;
-    try {
-      res = await fetch(path, {
-        method,
-        headers: Object.assign({ 'X-Panel-Token': TOKEN }, body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-        body: body !== undefined ? JSON.stringify(body) : undefined,
-      });
-    } catch { throw new Error('Нет связи с панелью'); }
-    let data = null;
-    try { data = await res.json(); } catch { /* empty body */ }
-    if (!res.ok) throw new Error((data && (data.error || data.message)) || 'HTTP ' + res.status);
-    return data || {};
-  }
+  // ===== api / toasts =====
+  const api = (method, path, body) => window.desktopBridge.call(method, path, body);
   /** api() that reports failures as a toast; resolves null on failure so callers can `if (await act(...))` */
   async function act(method, path, body, okMsg) {
     try {
@@ -174,47 +152,37 @@
     }
   }
 
-  // ===== connection (SSE with backoff + overlay) =====
-  const conn = { es: null, attempt: 0, timer: 0, overlayTimer: 0, fatal: false };
+  // ===== desktop connection =====
+  const conn = { attempt: 0, timer: 0, overlayTimer: 0, generation: 0 };
   function setOnline(ok, text) {
     $('conn-chip').className = 'nav-foot ' + (ok ? 'ok' : 'bad');
     $('conn-text').textContent = text || (ok ? 'онлайн' : 'нет связи');
     clearTimeout(conn.overlayTimer);
     if (ok) { $('conn-overlay').hidden = true; return; }
-    conn.overlayTimer = setTimeout(() => { $('conn-overlay').hidden = false; }, conn.fatal ? 0 : 700);
+    conn.overlayTimer = setTimeout(() => { $('conn-overlay').hidden = false; }, 700);
   }
-  function showFatal(msg) {
-    conn.fatal = true;
-    setOnline(false, 'нет доступа');
-    $('conn-title').textContent = 'Нет доступа к панели';
-    $('conn-detail').textContent = msg;
-    $('conn-retry').hidden = true;
-    document.querySelector('.conn-card').classList.add('fatal');
-  }
-  function connect() {
+  async function connect() {
     clearTimeout(conn.timer);
-    if (conn.es) conn.es.close();
-    if (!TOKEN) { showFatal('Нет токена. Откройте панель по ссылке, которую агент напечатал при запуске.'); return; }
-    const es = conn.es = new EventSource('/api/events?token=' + encodeURIComponent(TOKEN));
-    es.onopen = () => { conn.attempt = 0; setOnline(true); };
-    es.onmessage = (e) => {
-      let d; try { d = JSON.parse(e.data); } catch { return; }
-      if (d && d.type) onEvent(d);
-    };
-    es.onerror = () => {
-      es.close();
+    const generation = ++conn.generation;
+    const pending = [];
+    let ready = false;
+    try {
+      const snapshot = await window.desktopBridge.subscribe((event) => {
+        if (generation !== conn.generation || !event?.type) return;
+        if (ready) onEvent(event); else pending.push(event);
+      });
+      if (generation !== conn.generation) return;
+      loadSnapshot(snapshot);
+      ready = true;
+      for (const event of pending) onEvent(event);
+      conn.attempt = 0;
+      setOnline(true);
+    } catch (error) {
+      if (generation !== conn.generation) return;
       setOnline(false, 'переподключение…');
-      $('conn-detail').textContent = 'Переподключаюсь к панели… попытка ' + (conn.attempt + 1);
-      // EventSource hides the status code, so probe: a 401 means the token is stale and retrying is pointless
-      fetch('/api/profiles', { headers: { 'X-Panel-Token': TOKEN } })
-        .then((r) => { if (r.status === 401) showFatal('Токен недействителен (панель была перезапущена). Откройте актуальную ссылку заново.'); else scheduleReconnect(); })
-        .catch(scheduleReconnect);
-    };
-  }
-  function scheduleReconnect() {
-    if (conn.fatal) return;
-    clearTimeout(conn.timer);
-    conn.timer = setTimeout(connect, Math.min(1000 * 2 ** conn.attempt++, 8000));
+      $('conn-detail').textContent = error.message || 'Не удалось подключиться к приложению.';
+      conn.timer = setTimeout(connect, Math.min(1000 * 2 ** conn.attempt++, 8000));
+    }
   }
 
   // ===== markdown (DOM-built, never innerHTML) =====
@@ -553,7 +521,8 @@
   };
   function renderStatus() {
     const s = S.status;
-    $('st-profile').querySelector('b').textContent = s.profile || '—';
+    const activePause = S.profiles?.profiles?.find(p => p.name === s.profile)?.pauseUntil;
+    $('st-profile').querySelector('b').textContent = (s.profile || '—') + (activePause && Date.parse(activePause) > Date.now() ? ' · пауза до ' + new Date(activePause).toLocaleString('ru-RU', { dateStyle: 'medium', timeStyle: 'short' }) : '');
     const busy = !!s.busy;
     const b = $('st-busy'); b.classList.toggle('busy', busy);
     b.lastChild.textContent = busy ? 'работает' + (s.step != null ? ' · шаг ' + s.step : '') : 'ожидает';
@@ -880,6 +849,8 @@
   }
   function profileCard(p, active) {
     const settings = p.settings || {};
+    const paused = p.pauseUntil && Date.parse(p.pauseUntil) > Date.now();
+    const pauseText = paused ? 'Пауза до ' + new Date(p.pauseUntil).toLocaleString('ru-RU', { dateStyle: 'medium', timeStyle: 'short' }) : '';
     const fieldBase = 'profile-' + p.name;
     const advanced = Object.fromEntries(Object.entries(settings).filter(([key]) => !['PROXY', 'EXTRA_INSTRUCTIONS'].includes(key)));
     const ta = el('textarea', { id: fieldBase + '-advanced', name: fieldBase + '-advanced', rows: 5, class: 'mono', spellcheck: 'false', autocomplete: 'off' }); ta.value = JSON.stringify(advanced, null, 2);
@@ -916,7 +887,8 @@
     };
     const locked = active || p.name === 'default';
     return el('article', { class: 'card profile' + (active ? ' active' : '') },
-      el('h3', null, p.name, active ? el('span', { class: 'badge', text: 'активен' }) : null),
+      el('h3', null, p.name, active ? el('span', { class: 'badge', text: 'активен' }) : null, paused ? el('span', { class: 'tag', text: 'пауза' }) : null),
+      paused ? el('p', { class: 'muted', text: pauseText }) : null,
       el('div', { class: 'path', text: p.sessionDir || '', title: 'Папка сессии браузера' }), tags,
       el('details', null, el('summary', { text: 'Настроить профиль' }), el('div', null,
         el('label', { class: 'f', for: fieldBase + '-proxy', text: 'Прокси' }), el('div', { class: 'secret-field' }, proxy, proxyBtn),
@@ -925,7 +897,7 @@
         el('label', { class: 'f', for: fieldBase + '-advanced', text: 'Расширенные настройки (JSON)' }), ta, err,
         el('div', { class: 'row' }, el('button', { type: 'button', text: 'Сохранить настройки', onclick: save })))),
       el('div', { class: 'row' },
-        el('button', { class: 'primary', type: 'button', text: 'Активировать', disabled: active, onclick: activate }),
+        el('button', { class: 'primary', type: 'button', text: 'Активировать', disabled: active || paused, title: paused ? pauseText : null, onclick: activate }),
         el('button', { class: 'danger', type: 'button', text: 'Удалить', disabled: locked, title: active ? 'Активный профиль удалить нельзя' : p.name === 'default' ? 'Профиль default удалить нельзя' : null, onclick: remove })));
   }
   function renderProfiles() {
@@ -933,6 +905,9 @@
     const P = S.profiles;
     if (!P) { list.append(el('p', { class: 'muted', text: 'Загрузка…' })); return; }
     for (const p of P.profiles || []) list.append(profileCard(p, p.name === P.active));
+    clearTimeout(renderProfiles.pauseTimer);
+    const next = P.profiles.map(p => Date.parse(p.pauseUntil)).filter(time => time > Date.now()).sort((a, b) => a - b)[0];
+    if (next) renderProfiles.pauseTimer = setTimeout(() => { renderProfiles(); renderStatus(); }, Math.min(next - Date.now() + 100, 2_147_483_647));
   }
   async function createProfile(e) {
     e.preventDefault();
@@ -1287,5 +1262,5 @@
   }
 
   wire(); renderLegend(); renderStatus(); renderAgentChips(); renderTodos(); renderMessages(); renderSettings(); autoGrow();
-  bootstrap.then(() => { TOKEN = sessionStorage.getItem('panelToken') || ''; connect(); });
+  connect();
 })();

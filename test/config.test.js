@@ -16,6 +16,8 @@ function loadConfig(globalConfig, projectConfig) {
       existsSync: () => true,
       readFileSync: file => JSON.stringify(file.includes('.deepseek-agent') ? globalConfig : projectConfig),
       mkdirSync: () => {},
+      chmodSync: () => {},
+      lstatSync: () => ({ isSymbolicLink: () => false }),
     } : name === 'os' ? { homedir: () => '/user' } : require(name),
   });
   return module.exports;
@@ -49,7 +51,9 @@ test('CLI --dir selects the project before configuration loads; bad arguments fa
     require('os').homedir = () => ${JSON.stringify(home)};
     Module._load = function(name, parent, ...rest) {
       const fromIndex = parent && parent.filename === ${JSON.stringify(path.join(root, 'src/index.js'))};
-      if (fromIndex && name === './server') return { start: async (agent, o) => { console.log('PORT=' + o.port); return { close: async () => {} }; } };
+      if (fromIndex && name === './instance') return { secureRoot() {}, legacyPanelRunning: () => false, handoff: async () => false, listen: async () => ({ close: async () => {} }) };
+      if (fromIndex && name === './desktop') return { start: async () => ({ close() {} }) };
+      if (fromIndex && name === './window') return { createWindow: () => ({ open: async () => {}, close: async () => {} }) };
       if (fromIndex && name === './agent') return class {
         publishStatus() {}
         async init() { console.log('CONFIG=' + JSON.stringify(require(${JSON.stringify(path.join(root, 'src/config.js'))}))); }
@@ -59,20 +63,36 @@ test('CLI --dir selects the project before configuration loads; bad arguments fa
     };
   `);
   const run = args => spawnSync(process.execPath, ['--require', preload, path.join(root, 'src/index.js'), ...args], { cwd: launch, encoding: 'utf8' });
-  const ok = run(['--dir', target, '--port', '7801']);
+  const ok = run(['--dir', target]);
   assert.equal(ok.status, 0, ok.stderr + ok.stdout);
   const loaded = JSON.parse(ok.stdout.match(/^CONFIG=(.*)$/m)[1]);
   assert.equal(loaded.MAX_ITERATIONS, 99);
   assert.equal(loaded.MAX_OUTPUT_LENGTH, 777);
   assert.equal(loaded.WORKING_DIR, target);
-  assert.match(ok.stdout, /^PORT=7801$/m);
   assert.match(run(['--dir', preload]).stderr, /not a directory/);
   assert.match(run(['--dir']).stderr, /requires a directory/);
-  assert.match(run(['--port', 'x']).stderr, /requires a port/);
+  assert.match(run(['--port', '7801']).stderr, /Unknown argument/);
   assert.match(run(['--headless']).stderr, /Unknown argument/);
 });
 
-test('new reliability and panel defaults exist', () => {
+test('new reliability defaults exist', () => {
   const c = loadConfig({}, {});
-  assert.deepEqual([c.PANEL_PORT, c.PROXY, c.SUBAGENT_RETRIES, c.SUBAGENT_RETRY_DELAY, c.EXTRA_INSTRUCTIONS], [7788, '', 2, 30000, '']);
+  assert.deepEqual([c.PROXY, c.SUBAGENT_RETRIES, c.SUBAGENT_RETRY_DELAY, c.EXTRA_INSTRUCTIONS], ['', 2, 30000, '']);
+});
+
+test('managed directories are private without changing an existing custom session directory', t => {
+  if (process.platform === 'win32') return t.skip('POSIX permissions required');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsa-permissions-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const managed = path.join(tmp, '.deepseek-agent'), custom = path.join(tmp, 'custom');
+  fs.mkdirSync(path.join(managed, 'logs'), { recursive: true });
+  fs.mkdirSync(custom);
+  fs.chmodSync(managed, 0o755); fs.chmodSync(path.join(managed, 'logs'), 0o755); fs.chmodSync(custom, 0o755);
+  fs.writeFileSync(path.join(managed, 'config.json'), JSON.stringify({ SESSION_DIR: custom }));
+  const result = spawnSync(process.execPath, ['-e', `require(${JSON.stringify(path.join(root, 'src/config.js'))})`], {
+    cwd: tmp, env: { ...process.env, HOME: tmp, USERPROFILE: tmp }, encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  for (const dir of [managed, path.join(managed, 'logs')]) assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+  assert.equal(fs.statSync(custom).mode & 0o777, 0o755);
 });
