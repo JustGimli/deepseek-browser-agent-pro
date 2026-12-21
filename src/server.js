@@ -154,14 +154,29 @@ function openUrl(url) {
   } catch {}
 }
 
+function clearStaleChromiumLocks(dir) {
+  let pid;
+  try { pid = Number(fs.readlinkSync(path.join(dir, 'SingletonLock')).split('-').pop()); }
+  catch { return false; }
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return false; }
+  catch (err) { if (err.code === 'EPERM') return false; }
+  for (const name of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) {
+    try { fs.unlinkSync(path.join(dir, name)); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+  }
+  return true;
+}
+
 /** Open the panel in a Chromium app window (the one Playwright manages). Returns true if it started. */
 function openAppWindow(getUrl, onExit, { reopen = false } = {}) {
   try {
     const url = getUrl();
     const exe = require('playwright').chromium.executablePath();
     if (!exe || !fs.existsSync(exe)) return false;
+    const panelDir = path.join(os.homedir(), '.deepseek-agent', 'panel-window');
+    clearStaleChromiumLocks(panelDir);
     const child = spawn(exe, [
-      `--app=${url}`, `--user-data-dir=${path.join(os.homedir(), '.deepseek-agent', 'panel-window')}`,
+      `--app=${url}`, `--user-data-dir=${panelDir}`,
       '--no-first-run', '--no-default-browser-check', '--window-size=1280,860',
     ], { stdio: 'ignore', detached: false });
     let failed = false;
@@ -614,4 +629,4 @@ async function start(agent, opts = {}) {
   };
 }
 
-module.exports = { start, askUser, collect, newState };
+module.exports = { start, askUser, collect, newState, clearStaleChromiumLocks };

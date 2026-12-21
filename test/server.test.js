@@ -13,6 +13,18 @@ const server = require('../src/server');
 const { emit } = require('../src/events');
 const snapshot = { ...config };
 
+test('stale Chromium panel locks are removed without touching a live instance', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsa-panel-lock-'));
+  for (const name of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) fs.symlinkSync(name === 'SingletonLock' ? 'jg-99999999' : 'stale', path.join(dir, name));
+  assert.equal(server.clearStaleChromiumLocks(dir), true);
+  for (const name of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) assert.throws(() => fs.readlinkSync(path.join(dir, name)), /ENOENT/);
+
+  fs.symlinkSync(`jg-${process.pid}`, path.join(dir, 'SingletonLock'));
+  assert.equal(server.clearStaleChromiumLocks(dir), false);
+  assert.equal(fs.readlinkSync(path.join(dir, 'SingletonLock')), `jg-${process.pid}`);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 function fakeAgent() {
   const calls = [];
   return {
