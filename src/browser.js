@@ -188,6 +188,7 @@ class DeepSeekBrowser {
     this.publishStatus = options.publishStatus !== false;
     this.context     = null;
     this.page        = null;
+    this.onStateChange = options.onStateChange || null;
     this._closed     = false;
     this.abort       = false; // set by the agent to cut waitForResponse short
     this.rateLimiter = null;  // shared RateLimiter; set when subagent tabs are in play
@@ -234,6 +235,14 @@ class DeepSeekBrowser {
         signal?.throwIfAborted();
         this.context = await this.chromium.launchPersistentContext(sessionDir, launchOpts);
       }
+      const context = this.context;
+      context.on?.('close', () => {
+        if (this.context !== context) return;
+        this.context = null;
+        this._closed = true;
+        this.onStateChange?.(false);
+      });
+      this.onStateChange?.(true);
       signal?.throwIfAborted();
 
       // Grab existing page or open a new one
@@ -271,6 +280,7 @@ class DeepSeekBrowser {
     this._closed = true;
     const context = this.context;
     this.context = null;
+    if (context) this.onStateChange?.(false);
     try { await context?.close(); } catch {}
   }
 

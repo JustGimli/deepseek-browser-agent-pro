@@ -139,6 +139,27 @@ test('abort before persistent context launch resolves still closes the eventual 
   assert.equal(closed, true);
 });
 
+test('browser close clears the live session and reports that it stopped', async () => {
+  const { EventEmitter } = require('node:events');
+  const page = { addInitScript: async () => {} };
+  const context = new EventEmitter();
+  context.pages = () => [page];
+  context.close = async () => context.emit('close');
+  const browser = new Browser({ ...config, SESSION_DIR: `/tmp/dsa-close-${process.pid}-${Date.now()}` }, {
+    chromium: { launchPersistentContext: async () => context }, publishStatus: false, profileName: 'test-live-close',
+  });
+  const changes = [];
+  browser.onStateChange = running => changes.push(running);
+  browser._navigate = async () => {};
+  browser._checkSuspension = async () => {};
+  browser._ensureLoggedIn = async () => {};
+  await browser.launch();
+  assert.deepEqual(changes, [true]);
+  context.emit('close');
+  assert.equal(browser.context, null);
+  assert.deepEqual(changes, [true, false]);
+});
+
 test('a limit banner next to an already finished reply does not fail the turn', async t => {
   const b = fakeBrowser(t, { count: 1, text: 'done answer' });
   b._hitLimit = async () => true;

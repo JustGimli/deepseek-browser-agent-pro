@@ -146,7 +146,7 @@
       case 'todo': S.todos.set(ev.agentId, ev.items || []); renderTodos(); return;
       case 'ask': S.asks.set(ev.id, ev); syncAsks(); return;
       case 'ask_done': S.asks.delete(ev.id); syncAsks(); return;
-      case 'status': S.status = ev; renderStatus(); renderChatContext(); return;
+      case 'status': S.status = ev; renderStatus(); renderChatContext(); syncProfileRuntime(); return;
       case 'storage_error': toast('Не удалось сохранить проект: ' + (ev.error || 'неизвестная ошибка'), 'bad'); return;
       default:
     }
@@ -525,7 +525,11 @@
     $('st-profile').querySelector('b').textContent = (s.profile || '—') + (activePause && Date.parse(activePause) > Date.now() ? ' · пауза до ' + new Date(activePause).toLocaleString('ru-RU', { dateStyle: 'medium', timeStyle: 'short' }) : '');
     const busy = !!s.busy;
     const b = $('st-busy'); b.classList.toggle('busy', busy);
-    b.lastChild.textContent = busy ? 'работает' + (s.step != null ? ' · шаг ' + s.step : '') : 'ожидает';
+    b.lastChild.textContent = s.loginRequired && s.browserRunning && (!s.loginProfile || s.loginProfile === s.profile) ? 'нужен вход'
+      : s.browserStarting ? 'запускается'
+      : !s.browserRunning ? 'браузер закрыт'
+      : !s.browserReady ? 'не готов'
+      : busy ? 'работает' + (s.step != null ? ' · шаг ' + s.step : '') : 'ожидает';
     const ctx = parseCtx(s.ctx), c = $('st-ctx');
     c.querySelector('.bar i').style.width = (ctx || 0) + '%';
     c.querySelector('b').textContent = ctx == null ? '—' : ctx + '%';
@@ -847,9 +851,29 @@
     try { const u = new URL(value); return ['http:', 'https:', 'socks5:'].includes(u.protocol) && !!u.hostname; }
     catch { return false; }
   }
+  function profileRuntime() {
+    const s = S.status;
+    const login = s.loginRequired && (!s.loginProfile || s.loginProfile === S.profiles?.active);
+    if (s.browserRunning && login) return { label: 'требуется вход', action: 'Открыт', disabled: true };
+    if (s.browserStarting) return { label: 'запускается', action: 'Запускается…', disabled: true };
+    if (!s.browserRunning) return { label: 'не запущен', action: 'Запустить', disabled: false };
+    if (!s.browserReady) return { label: 'не готов', action: 'Перезапустить', disabled: false };
+    return { label: 'запущен', action: 'Запущен', disabled: true };
+  }
+  function syncProfileRuntime() {
+    const card = document.querySelector('#profiles-list .profile.active');
+    if (!card) return;
+    const runtime = profileRuntime();
+    const paused = S.profiles?.profiles?.find(p => p.name === S.profiles.active)?.pauseUntil;
+    card.querySelector('.profile-runtime').textContent = runtime.label;
+    const button = card.querySelector('.profile-activate');
+    button.textContent = runtime.action;
+    button.disabled = runtime.disabled || !!(paused && Date.parse(paused) > Date.now());
+  }
   function profileCard(p, active) {
     const settings = p.settings || {};
     const paused = p.pauseUntil && Date.parse(p.pauseUntil) > Date.now();
+    const runtime = active ? profileRuntime() : null;
     const pauseText = paused ? 'Пауза до ' + new Date(p.pauseUntil).toLocaleString('ru-RU', { dateStyle: 'medium', timeStyle: 'short' }) : '';
     const fieldBase = 'profile-' + p.name;
     const advanced = Object.fromEntries(Object.entries(settings).filter(([key]) => !['PROXY', 'EXTRA_INSTRUCTIONS'].includes(key)));
@@ -887,7 +911,7 @@
     };
     const locked = active || p.name === 'default';
     return el('article', { class: 'card profile' + (active ? ' active' : '') },
-      el('h3', null, p.name, active ? el('span', { class: 'badge', text: 'активен' }) : null, paused ? el('span', { class: 'tag', text: 'пауза' }) : null),
+      el('h3', null, p.name, active ? el('span', { class: 'badge', text: 'выбран' }) : null, active ? el('span', { class: 'tag profile-runtime', role: 'status', text: runtime.label }) : null, paused ? el('span', { class: 'tag', text: 'пауза' }) : null),
       paused ? el('p', { class: 'muted', text: pauseText }) : null,
       el('div', { class: 'path', text: p.sessionDir || '', title: 'Папка сессии браузера' }), tags,
       el('details', null, el('summary', { text: 'Настроить профиль' }), el('div', null,
@@ -897,7 +921,7 @@
         el('label', { class: 'f', for: fieldBase + '-advanced', text: 'Расширенные настройки (JSON)' }), ta, err,
         el('div', { class: 'row' }, el('button', { type: 'button', text: 'Сохранить настройки', onclick: save })))),
       el('div', { class: 'row' },
-        el('button', { class: 'primary', type: 'button', text: 'Активировать', disabled: active || paused, title: paused ? pauseText : null, onclick: activate }),
+        el('button', { class: 'primary profile-activate', type: 'button', text: active ? runtime.action : 'Активировать', disabled: paused || (active && runtime.disabled), title: paused ? pauseText : null, onclick: activate }),
         el('button', { class: 'danger', type: 'button', text: 'Удалить', disabled: locked, title: active ? 'Активный профиль удалить нельзя' : p.name === 'default' ? 'Профиль default удалить нельзя' : null, onclick: remove })));
   }
   function renderProfiles() {

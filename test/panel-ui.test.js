@@ -17,11 +17,14 @@ const { createWindow } = require('../src/window');
 test('panel prevents duplicate sends, refreshes dirty settings on profile switch and renders chat-task-profile graph', async t => {
   profiles.create('worker-a', { MAX_ITERATIONS: 17, PROXY: 'http://user:secret@proxy.local:3128' });
   const calls = [];
+  let finishRun;
+  let runStarted;
+  const firstRun = new Promise(resolve => { runStarted = resolve; });
   const agent = {
     busy: false, ready: true, starting: false,
     run(text) {
-      calls.push(['run', text]); this.busy = true;
-      return new Promise(resolve => setTimeout(() => { this.busy = false; resolve('done'); }, 250));
+      calls.push(['run', text]); this.busy = true; runStarted();
+      return new Promise(resolve => { finishRun = () => { this.busy = false; resolve('done'); }; });
     },
     queue: text => calls.push(['queue', text]), stop() {}, continue: async () => {}, newChat: async () => {},
     resume: async () => {}, getHistory: () => [], restartBrowser: async () => {}, setWorkingDir: async d => d,
@@ -51,9 +54,10 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   await page.locator('#input').press('Enter');
   await page.locator('#input').fill('draft typed during send');
   await page.locator('#input').press('Enter');
-  await page.waitForTimeout(250);
+  await firstRun;
   assert.deepEqual(calls, [['run', 'first task']]);
   assert.equal(await page.locator('#input').inputValue(), 'draft typed during send');
+  finishRun();
 
   await page.getByRole('button', { name: 'Настройки' }).click();
   await page.locator('#set-MAX_ITERATIONS').fill('999');
@@ -65,6 +69,20 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   await page.waitForTimeout(20);
   assert.equal(await page.locator('#set-MAX_ITERATIONS').inputValue(), '999', 'same-profile event must preserve a dirty form');
   await page.getByRole('button', { name: 'Профили' }).click();
+  const defaultCard = page.locator('.profile').filter({ hasText: 'default' });
+  assert.equal(await defaultCard.getByText('выбран', { exact: true }).count(), 1);
+  assert.equal(await defaultCard.getByText('не запущен', { exact: true }).count(), 1);
+  assert.equal(await defaultCard.getByRole('button', { name: 'Запустить' }).isEnabled(), true);
+  setStatus({ browserRunning: true, browserReady: false, browserStarting: false, loginRequired: true, loginProfile: 'default' });
+  await defaultCard.getByText('требуется вход', { exact: true }).waitFor();
+  assert.equal(await defaultCard.getByRole('button', { name: 'Открыт' }).isDisabled(), true);
+  setStatus({ loginRequired: false, loginProfile: null });
+  await defaultCard.getByText('не готов', { exact: true }).waitFor();
+  assert.equal(await defaultCard.getByRole('button', { name: 'Перезапустить' }).isEnabled(), true);
+  setStatus({ browserStarting: true });
+  await defaultCard.getByText('запускается', { exact: true }).waitFor();
+  setStatus({ browserStarting: false, browserReady: true });
+  await defaultCard.getByText('запущен', { exact: true }).waitFor();
   const workerCard = page.locator('.profile').filter({ hasText: 'worker-a' });
   await workerCard.getByRole('button', { name: 'Активировать' }).click();
   await page.waitForFunction(() => document.querySelector('#st-profile b')?.textContent === 'worker-a');

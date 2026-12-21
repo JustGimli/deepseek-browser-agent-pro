@@ -14,6 +14,7 @@ function emit(type, payload = {}) {
 const statusState = {
   busy: false, step: null, ctx: '0%', profile: 'default', headless: false,
   subagents: false, workingDir: '', loginRequired: false,
+  browserRunning: false, browserReady: false, browserStarting: false,
 };
 
 function setStatus(patch = {}) {

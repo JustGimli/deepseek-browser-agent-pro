@@ -55,6 +55,10 @@ class DeepSeekAgent {
     this._projectRuns = new Map();
     this.ready        = true;    // false while the browser is (re)starting or after it failed to start
     this.starting    = false;   // true during init() / restartBrowser()
+    this.browser.onStateChange = running => {
+      if (!running) this.ready = false;
+      if (!this.options.subagentInfo) this.publishStatus();
+    };
   }
 
   // ── Public API ──────────────────────────────────────────────────────────────
@@ -63,6 +67,7 @@ class DeepSeekAgent {
   async init({ mcp = true } = {}) {
     this.ready = false;
     this.starting = true;
+    if (!this.options.subagentInfo) this.publishStatus();
     // Bound before launching: if the launch fails (login, locked profile), restartBrowser() can recover later.
     web.bind(this.browser);
     this._subagentPool = new SubagentPool(this.browser);
@@ -81,6 +86,7 @@ class DeepSeekAgent {
   async restartBrowser() {
     this.ready = false;
     this.starting = true;
+    if (!this.options.subagentInfo) this.publishStatus();
     try {
       await web.closeWeb();
       this.profileName = profiles.activeName();
@@ -254,7 +260,7 @@ class DeepSeekAgent {
   publishStatus() {
     this.profileName = profiles.activeName();
     this._subagentPool?._syncLimits();
-    this._pub({ profile: this.profileName, headless: this.config.HEADLESS, subagents: this.config.SUBAGENTS_ENABLED, workingDir: this.config.WORKING_DIR, recentDirs: workdir.recent() });
+    this._pub({ profile: this.profileName, headless: this.config.HEADLESS, subagents: this.config.SUBAGENTS_ENABLED, workingDir: this.config.WORKING_DIR, recentDirs: workdir.recent(), browserRunning: !!this.browser.context, browserReady: this.ready && !!this.browser.context, browserStarting: this.starting });
   }
 
   /** Status bar belongs to the main agent only */
