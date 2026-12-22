@@ -194,6 +194,7 @@ class DeepSeekBrowser {
     this.abort       = false; // set by the agent to cut waitForResponse short
     this.rateLimiter = null;  // shared RateLimiter; set when subagent tabs are in play
     this.chatPages   = new Set(); // subagent DeepSeek chat tabs — hidden from the browser_* tools
+    this.chatUrl     = null;
   }
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
@@ -265,7 +266,7 @@ class DeepSeekBrowser {
       await this._navigate(this.config.DEEPSEEK_URL);
       signal?.throwIfAborted();
       await this._checkSuspension();
-      await this._ensureLoggedIn();
+      await this._ensureLoggedIn(signal);
       signal?.throwIfAborted();
       await this._checkSuspension();
 
@@ -319,6 +320,7 @@ class DeepSeekBrowser {
     tab.abort       = false;
     tab.rateLimiter = this.rateLimiter;
     tab.chatPages   = this.chatPages;
+    tab.chatUrl     = null;
     this.chatPages.add(page);
     page.once('close', () => this.chatPages.delete(page));
 
@@ -340,12 +342,14 @@ class DeepSeekBrowser {
     try {
       await this.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
       await this.page.waitForTimeout(1_500);
+      this._rememberChatUrl();
     } catch (err) {
       logger.warn(`Navigation warning: ${err.message}`);
     }
   }
 
   async newChat() {
+    this.chatUrl = null;
     // Try clicking the "New Chat" button in the sidebar
     for (const sel of SEL.newChat) {
       try {
@@ -366,8 +370,10 @@ class DeepSeekBrowser {
 
   // ── Login handling ─────────────────────────────────────────────────────────
 
-  async _ensureLoggedIn() {
+  async _ensureLoggedIn(signal) {
+    signal?.throwIfAborted();
     await this.page.waitForTimeout(2_000);
+    signal?.throwIfAborted();
 
     const needsLogin = await this.page.evaluate(() => {
       const url = window.location.href;
@@ -381,26 +387,64 @@ class DeepSeekBrowser {
         !!document.querySelector('input[type="password"]')
       );
     });
+    signal?.throwIfAborted();
 
     if (needsLogin) {
       if (this.config.HEADLESS) {
         throw new Error('Login required — turn Headless off in Settings, log in once, then switch it back (the session is saved).');
       }
       logger.warn('Login required: log in to DeepSeek in the browser window, then click "I\'m logged in" in the panel.');
-      const closed = new Promise((_, reject) =>
-        this.context.once('close', () => reject(new Error('The browser was closed before login finished.'))));
+      let onClose;
+      const closed = new Promise((_, reject) => {
+        onClose = () => reject(new Error('The browser was closed before login finished.'));
+        this.context.once('close', onClose);
+      });
       const login = new Promise(resolve => {
         loginWaiters.set(this.profileName, resolve);
         syncLoginStatus();
       });
+      let onAbort;
+      const aborted = signal && new Promise((_, reject) => {
+        onAbort = () => reject(signal.reason || Object.assign(new Error('Stopped by user.'), { name: 'AbortError' }));
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
       try {
-        await Promise.race([login, closed]);
+        await Promise.race([login, closed, ...(aborted ? [aborted] : [])]);
       } finally {
+        this.context.off?.('close', onClose);
+        if (onAbort) signal.removeEventListener('abort', onAbort);
         loginWaiters.delete(this.profileName);
         syncLoginStatus();
       }
+      signal?.throwIfAborted();
       await this.page.waitForTimeout(2_000);
     }
+  }
+
+  _rememberChatUrl() {
+    const url = this.page?.url?.();
+    if (!url) return;
+    try {
+      const current = new URL(url);
+      if (current.origin === new URL(this.config.DEEPSEEK_URL).origin && /^\/a\/chat\/s\/[^/]+/.test(current.pathname)) this.chatUrl = url;
+    } catch {}
+  }
+
+  async _restoreChat(signal) {
+    if (!this.chatUrl || !this.page || this.page.isClosed?.()) return false;
+    const current = this.page.url();
+    if (current === this.chatUrl) return true;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await this._ensureLoggedIn(signal);
+      this._checkAbort(signal);
+      await this._navigate(this.chatUrl);
+      this._checkAbort(signal);
+      if (this.page.url() === this.chatUrl) {
+        logger.dim('Reopened previous DeepSeek chat');
+        return true;
+      }
+    }
+    throw new Error('Could not reopen the previous DeepSeek chat after login.');
   }
 
   async _checkSuspension() {
@@ -454,6 +498,7 @@ class DeepSeekBrowser {
     logger.prompt(text);
 
     await this.page.waitForTimeout(500);
+    this._rememberChatUrl();
     this._checkAbort(signal);
   }
 
@@ -470,15 +515,16 @@ class DeepSeekBrowser {
   }
 
   async _findInput(signal) {
+    await this._restoreChat(signal);
     let found = await this._tryFindInput(signal);
     if (found) return found;
-    await this._checkSuspension();
+    if (this.page && !this.page.isClosed?.()) await this._checkSuspension();
 
     // Recover once: the tab may be stuck after a "server unavailable" stall, or gone.
     logger.warn('Chat input not found — reloading DeepSeek page and retrying...');
     try {
       if (!this.page || this.page.isClosed()) {
-        const url = this.page?.url() || '';
+        const url = this.chatUrl || this.page?.url() || '';
         this.page = await this.context.newPage();
         await this._navigate(url.startsWith('http') ? url : this.config.DEEPSEEK_URL);
       } else {
@@ -488,6 +534,7 @@ class DeepSeekBrowser {
     } catch (err) {
       logger.warn(`Reload failed: ${err.message}`);
     }
+    await this._restoreChat(signal);
     found = await this._tryFindInput(signal);
     if (found) return found;
     await this._checkSuspension();
@@ -544,6 +591,7 @@ class DeepSeekBrowser {
     try {
       while (true) {
         this._checkAbort(signal);
+        this._rememberChatUrl();
         if (Date.now() >= deadline) {
           if (continuations === 0 && !await this._isGenerating()) {
             continuations++;

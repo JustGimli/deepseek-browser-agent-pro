@@ -149,6 +149,7 @@ class DeepSeekAgent {
     try {
       await web.closeWeb();
       const name = profiles.activeName();
+      const sameProfile = name === this.profileName;
       if (name !== this.profileName) {
         let next = this._browsers.get(name);
         if (!next) {
@@ -168,8 +169,10 @@ class DeepSeekAgent {
       } else {
         this.browser.config = profiles.runtime(name);
         await this.browser.relaunch();
+        this.browser.abort = false;
       }
-      await this.newChat();
+      if (sameProfile && this.browser.chatUrl) await this.browser._restoreChat();
+      else await this.newChat();
       this.ready = true;
     } finally {
       this.starting = false;

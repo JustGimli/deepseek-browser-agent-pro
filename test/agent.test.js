@@ -135,6 +135,23 @@ test('new chat drops messages queued for the old one', async () => {
   assert.deepEqual(agent._inbox, []);
 });
 
+test('restarting the same profile reopens its chat without resetting the conversation', async () => {
+  const agent = new Agent();
+  const chatId = agent.chatId;
+  const chatUrl = 'https://chat.deepseek.com/a/chat/s/existing';
+  const opened = [];
+  agent.browser = {
+    chatUrl, abort: true, context: {}, page: { url: () => chatUrl },
+    relaunch: async () => opened.push('relaunch'),
+    _restoreChat: async () => { assert.equal(agent.browser.abort, false); opened.push(chatUrl); },
+    newChat: async () => assert.fail('must not create a new chat'),
+  };
+  await agent.restartBrowser();
+  assert.deepEqual(opened, ['relaunch', chatUrl]);
+  assert.equal(agent.chatId, chatId);
+  assert.equal(agent.browser.chatUrl, chatUrl);
+});
+
 test('project runs reserve profiles, count as busy, and block working-directory switches', async () => {
   const agent = new Agent();
   let release;

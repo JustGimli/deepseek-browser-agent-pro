@@ -84,11 +84,13 @@ test('send captures the reply baseline before submit, not after a fast reply', a
   const calls = [];
   b._markSeen = async () => { calls.push(count); };
   b._getMessageCount = async () => count;
+  b.page.url = () => 'https://chat.deepseek.com/a/chat/s/existing';
   b._findInput = async () => ({ el: { fill: async () => {} }, isTextarea: true });
   b.page.keyboard = { press: async () => {} };
   b._clickSendButton = async () => { count++; return true; };
   await logger.withContext({ chatId: 'chat-local', taskId: 'task-local' }, () => b.sendMessage('hello'));
   assert.deepEqual(calls, [0], 'replies are marked before submit');
+  assert.equal(b.chatUrl, b.page.url(), 'the active chat URL is remembered for login recovery');
   assert.deepEqual(prompts.map(({ chatId, taskId, text }) => [chatId, taskId, text]), [['chat-local', 'task-local', 'hello']]);
   assert.equal(await b.waitForResponse(), 'Old response with tool instructions');
 });
@@ -100,6 +102,46 @@ test('cancel during input preparation prevents submission', async t => {
   b.page.keyboard = { press: async () => {} };
   b._clickSendButton = async () => assert.fail('must not submit after stop');
   await assert.rejects(b.sendMessage('hello', { signal: controller.signal }), { name: 'AbortError' });
+});
+
+test('a prompt after login returns to the remembered chat instead of using the home input', async () => {
+  const b = new Browser();
+  const chatUrl = 'https://chat.deepseek.com/a/chat/s/existing';
+  let url = 'https://chat.deepseek.com/auth/login';
+  let loginChecks = 0;
+  b.chatUrl = chatUrl;
+  b.page = { url: () => url, isClosed: () => false };
+  b._ensureLoggedIn = async () => { loginChecks++; url = 'https://chat.deepseek.com/'; };
+  b._navigate = async target => { url = target; };
+  b._tryFindInput = async () => ({ el: {} }); // home also has a visible input
+  await b._findInput();
+  assert.equal(loginChecks, 1);
+  assert.equal(url, chatUrl);
+});
+
+test('a stopped login wait does not send a prompt', async () => {
+  const b = new Browser();
+  const controller = new AbortController();
+  b.chatUrl = 'https://chat.deepseek.com/a/chat/s/existing';
+  b.page = { url: () => 'https://chat.deepseek.com/auth/login', isClosed: () => false };
+  b._ensureLoggedIn = async () => controller.abort();
+  b._navigate = async () => assert.fail('must not navigate after stop');
+  b._tryFindInput = async () => assert.fail('must not find input after stop');
+  await assert.rejects(b._findInput(controller.signal), { name: 'AbortError' });
+});
+
+test('a closed chat tab reopens the remembered URL before looking for input', async () => {
+  const b = new Browser();
+  const chatUrl = 'https://chat.deepseek.com/a/chat/s/existing';
+  b.chatUrl = chatUrl;
+  const reopened = { url: () => chatUrl, isClosed: () => false };
+  b.page = { url: () => 'about:blank', isClosed: () => true };
+  b.context = { newPage: async () => reopened };
+  b._tryFindInput = async () => b.page === reopened ? { el: {} } : null;
+  b._checkSuspension = async () => assert.fail('closed tab cannot be inspected');
+  b._navigate = async url => assert.equal(url, chatUrl);
+  await b._findInput();
+  assert.equal(b.page, reopened);
 });
 
 test('cancel while waiting stops generation without returning any response', async t => {
@@ -142,6 +184,20 @@ test('login wait ends (with an error) when the browser is closed, and resolves v
     await q;
     assert.equal(require('../src/events').getStatus().loginRequired, false);
   } finally { config.HEADLESS = oldHeadless; }
+});
+
+test('login wait is cancelled by Stop and leaves no pending confirmation', async () => {
+  const { EventEmitter } = require('node:events');
+  const controller = new AbortController();
+  const b = new Browser();
+  b.context = new EventEmitter();
+  b.page = { waitForTimeout: async () => {}, evaluate: async () => true };
+  const waiting = b._ensureLoggedIn(controller.signal);
+  await new Promise(resolve => setImmediate(resolve));
+  controller.abort();
+  await assert.rejects(waiting, { name: 'AbortError' });
+  assert.equal(Browser.resolveLogin(), false);
+  assert.equal(b.context.listenerCount('close'), 0);
 });
 
 test('suspension message pauses the profile until its stated date', async t => {
