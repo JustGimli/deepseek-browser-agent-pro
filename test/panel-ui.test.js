@@ -112,6 +112,8 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   setStatus({ loginRequired: true, loginProfile: 'worker-a' });
   await workerCard.getByText('требуется вход', { exact: true }).waitFor();
   assert.match(await page.locator('#login-banner').textContent(), /worker-a/);
+  await page.locator('#btn-login').click();
+  await page.getByText('Ожидание входа уже завершилось. Обновите состояние профиля.').waitFor();
   setStatus({ loginRequired: false, loginProfile: null });
   await workerCard.getByRole('button', { name: 'Запустить профиль worker-a' }).click();
   await workerCard.getByText('запущен', { exact: true }).waitFor();
@@ -153,6 +155,13 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   await page.locator('.profile').filter({ hasText: 'proxy-only' }).waitFor();
   assert.equal(JSON.stringify(profiles.publicList()).includes('panel-secret'), false, 'proxy credentials never return to the panel');
   assert.equal((await page.locator('body').textContent()).includes('panel-secret'), false, 'proxy credentials are not retained in rendered DOM');
+  await page.locator('#pc-name').fill('other@example.com');
+  await page.locator('#pc-proxy').fill('http://another:password@proxy.example:8080');
+  await page.getByRole('button', { name: 'Создать профиль' }).click();
+  await page.locator('#pc-name-err').getByText(/already used by profile/).waitFor();
+  await page.locator('#pc-proxy').fill('http://proxy-other.example:8080');
+  await page.getByRole('button', { name: 'Создать профиль' }).click();
+  await page.locator('.profile').filter({ hasText: 'other@example.com' }).waitFor();
 
   const until = new Date(Date.now() + 60_000).toISOString();
   profiles.pause('worker-a', until);

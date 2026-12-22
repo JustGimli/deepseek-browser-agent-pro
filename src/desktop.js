@@ -398,9 +398,10 @@ async function start(agent, opts = {}) {
       profilesChanged();
       return sendJson(201, profiles.publicList());
     }
-    const pm = pathname.match(/^\/api\/profiles\/([\w-]{1,40})(\/(?:activate|start|stop))?$/);
+    const pm = pathname.match(/^\/api\/profiles\/([^/]+)(\/(?:activate|start|stop))?$/);
     if (pm) {
-      const name = pm[1];
+      let name;
+      try { name = decodeURIComponent(pm[1]); } catch { throw new HttpError(400, 'Invalid profile name'); }
       const known = profiles.list().profiles.some(p => p.name === name);
       if (!known) throw new HttpError(404, `no such profile: ${name}`);
       if (pm[2] === '/start' && m === 'POST') {
@@ -453,7 +454,10 @@ async function start(agent, opts = {}) {
       ask.resolve(body.answer);
       return sendJson(200, { ok: true });
     }
-    if (route('POST', '/api/login-done')) return sendJson(200, { ok: browser.resolveLogin(body.profile) });
+    if (route('POST', '/api/login-done')) {
+      if (!browser.resolveLogin(body.profile)) throw new HttpError(409, 'Ожидание входа уже завершилось. Обновите состояние профиля.');
+      return sendJson(200, { ok: true });
+    }
 
     throw new HttpError(404, 'Not found');
   }

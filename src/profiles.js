@@ -41,7 +41,7 @@ const base = JSON.parse(JSON.stringify(Object.fromEntries(KEYS.map(k => [k, conf
 const baseSessionDir = config.SESSION_DIR;
 
 const MIN = { MAX_ITERATIONS: 1, MAX_SUBAGENTS: 1, RESPONSE_TIMEOUT: 1, CONTEXT_LIMIT: 1, MAX_OUTPUT_LENGTH: 1 };
-const NAME_RE = /^[\w-]{1,40}$/;
+const NAME_RE = /^(?:[\w-]{1,40}|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})$/;
 const SECRET_MASK = '__DSA_SECRET__';
 const isObj = v => v && typeof v === 'object' && !Array.isArray(v);
 const clone = value => JSON.parse(JSON.stringify(value));
@@ -211,11 +211,26 @@ function restoreSecrets(input, name = activeName()) {
   return out;
 }
 
+function assertUniqueProxy(data, name, settings) {
+  const proxy = settings.PROXY ?? base.PROXY;
+  if (!proxy) return;
+  const endpoint = new URL(proxy).host.toLowerCase();
+  for (const [otherName, other] of Object.entries(data.profiles)) {
+    if (otherName === name) continue;
+    const otherProxy = other.settings.PROXY ?? base.PROXY;
+    if (otherProxy && new URL(otherProxy).host.toLowerCase() === endpoint) {
+      throw new Error(`PROXY: already used by profile "${otherName}"`);
+    }
+  }
+}
+
 function create(name, settings = {}) {
-  if (typeof name !== 'string' || !NAME_RE.test(name)) throw new Error('name must match ^[\\w-]{1,40}$');
+  if (typeof name !== 'string' || name.length > 254 || !NAME_RE.test(name)) throw new Error('name must be 1–40 letters, digits, _ or -, or an email address');
   const data = load();
   if (data.profiles[name]) throw new Error(`profile "${name}" already exists`);
-  data.profiles[name] = { sessionDir: sessionDirFor(name), settings: validate(settings) };
+  const clean = validate(settings);
+  assertUniqueProxy(data, name, clean);
+  data.profiles[name] = { sessionDir: sessionDirFor(name), settings: clean };
   save(data);
   return view(data);
 }
@@ -223,7 +238,9 @@ function create(name, settings = {}) {
 function update(name, settings) {
   const data = load();
   if (!data.profiles[name]) throw new Error(`no such profile: ${name}`);
-  data.profiles[name].settings = validate(settings);
+  const clean = validate(settings);
+  assertUniqueProxy(data, name, clean);
+  data.profiles[name].settings = clean;
   save(data);
   if (name === data.active) apply(name); // keep the live config in step with the stored overrides
   return view(data);
@@ -277,9 +294,14 @@ const values = () => Object.fromEntries(KEYS.map(k => [k, config[k]]));
 /** Apply validated values to the live config and store the ones that differ from the base into the active profile */
 function saveActive(vals) {
   const clean = validate(vals);
-  Object.assign(config, clean);
   const data = load();
   const settings = data.profiles[data.active].settings;
+  const next = { ...settings };
+  for (const [k, v] of Object.entries(clean)) {
+    if (JSON.stringify(v) === JSON.stringify(base[k])) delete next[k]; else next[k] = v;
+  }
+  assertUniqueProxy(data, data.active, next);
+  Object.assign(config, clean);
   for (const [k, v] of Object.entries(clean)) {
     if (JSON.stringify(v) === JSON.stringify(base[k])) delete settings[k]; else settings[k] = v;
   }

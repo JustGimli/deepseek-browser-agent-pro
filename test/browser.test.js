@@ -164,7 +164,8 @@ test('login wait ends (with an error) when the browser is closed, and resolves v
     const make = () => {
       const b = new Browser();
       b.context = new EventEmitter();
-      b.page = Object.assign(new EventEmitter(), { waitForTimeout: async () => {}, evaluate: async () => true });
+      b.loggedIn = false;
+      b.page = Object.assign(new EventEmitter(), { waitForTimeout: async () => {}, evaluate: async () => !b.loggedIn });
       return b;
     };
     const closing = make();
@@ -192,8 +193,24 @@ test('login wait ends (with an error) when the browser is closed, and resolves v
     await new Promise(r => setImmediate(r));
     assert.equal(require('../src/events').getStatus().loginProfile, 'worker-a');
     assert.equal(Browser.resolveLogin('worker-a'), true);
+    await new Promise(r => setImmediate(r));
+    assert.equal(require('../src/events').getStatus().loginRequired, true, 'login page keeps the waiter after confirmation');
+    ok.loggedIn = true;
+    assert.equal(Browser.resolveLogin('worker-a'), true);
     await q;
     assert.equal(require('../src/events').getStatus().loginRequired, false);
+
+    const first = make(), second = make();
+    first.profileName = second.profileName = 'shared';
+    for (const b of [first, second]) {
+      let firstCheck = true;
+      b.page.evaluate = async () => { const needsLogin = firstCheck; firstCheck = false; return needsLogin; };
+    }
+    const waits = [first._ensureLoggedIn(), second._ensureLoggedIn()];
+    await new Promise(r => setImmediate(r));
+    assert.equal(Browser.resolveLogin('shared'), true);
+    await Promise.all(waits);
+    assert.equal(Browser.resolveLogin('shared'), false);
   } finally { config.HEADLESS = oldHeadless; }
 });
 

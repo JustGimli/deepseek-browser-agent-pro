@@ -137,9 +137,9 @@ function syncLoginStatus() {
   setStatus({ loginRequired: !!profileName, loginProfile: profileName });
 }
 function resolveLogin(profileName) {
-  const waiter = profileName ? loginWaiters.get(profileName) : loginWaiters.values().next().value;
-  if (!waiter) return false;
-  waiter();
+  const waiters = profileName ? loginWaiters.get(profileName) : loginWaiters.values().next().value;
+  if (!waiters?.size) return false;
+  for (const resolve of waiters) resolve();
   return true;
 }
 
@@ -375,7 +375,7 @@ class DeepSeekBrowser {
     await this.page.waitForTimeout(2_000);
     signal?.throwIfAborted();
 
-    const needsLogin = await this.page.evaluate(() => {
+    const needsLogin = () => this.page.evaluate(() => {
       const url = window.location.href;
       const bodyText = document.body?.innerText || '';
       return (
@@ -389,7 +389,7 @@ class DeepSeekBrowser {
     });
     signal?.throwIfAborted();
 
-    if (needsLogin) {
+    if (await needsLogin()) {
       if (this.config.HEADLESS) {
         throw new Error(`Login required for profile "${this.profileName}" — turn Headless off in Settings, log in once, then switch it back (the session is saved).`);
       }
@@ -402,26 +402,36 @@ class DeepSeekBrowser {
         context.once('close', onClose);
         page.once?.('close', onClose);
       });
-      const login = new Promise(resolve => {
-        loginWaiters.set(this.profileName, resolve);
-        syncLoginStatus();
-      });
       let onAbort;
       const aborted = signal && new Promise((_, reject) => {
         onAbort = () => reject(signal.reason || Object.assign(new Error('Stopped by user.'), { name: 'AbortError' }));
         signal.addEventListener('abort', onAbort, { once: true });
       });
       try {
-        await Promise.race([login, closed, ...(aborted ? [aborted] : [])]);
+        while (true) {
+          let resolveLoginWait;
+          const login = new Promise(resolve => { resolveLoginWait = resolve; });
+          if (!loginWaiters.has(this.profileName)) loginWaiters.set(this.profileName, new Set());
+          loginWaiters.get(this.profileName).add(resolveLoginWait);
+          syncLoginStatus();
+          try {
+            await Promise.race([login, closed, ...(aborted ? [aborted] : [])]);
+            signal?.throwIfAborted();
+            await page.waitForTimeout(2_000);
+            if (!await needsLogin()) break;
+            logger.warn(`Login is still required for profile "${this.profileName}". Finish signing in, then click "I'm logged in" again.`);
+          } finally {
+            const waiters = loginWaiters.get(this.profileName);
+            waiters?.delete(resolveLoginWait);
+            if (waiters?.size === 0) loginWaiters.delete(this.profileName);
+            syncLoginStatus();
+          }
+        }
       } finally {
         context.off?.('close', onClose);
         page.off?.('close', onClose);
         if (onAbort) signal.removeEventListener('abort', onAbort);
-        loginWaiters.delete(this.profileName);
-        syncLoginStatus();
       }
-      signal?.throwIfAborted();
-      await this.page.waitForTimeout(2_000);
     }
   }
 

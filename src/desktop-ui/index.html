@@ -182,8 +182,8 @@
           <form id="profile-create" class="card dashed" aria-labelledby="profile-create-title">
             <h3 id="profile-create-title">Новый профиль</h3>
             <label class="f" for="pc-name">Имя <span aria-hidden="true">*</span></label>
-            <input id="pc-name" name="profile-name" maxlength="40" pattern="[A-Za-z0-9_\-]{1,40}" required placeholder="work-2" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="pc-name-help pc-name-err">
-            <span id="pc-name-help" class="muted">Латиница, цифры, дефис или подчёркивание.</span><span class="e" id="pc-name-err"></span>
+            <input id="pc-name" name="profile-name" maxlength="254" pattern="[A-Za-z0-9_\-]{1,40}|[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}" required placeholder="name@example.com" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="pc-name-help pc-name-err">
+            <span id="pc-name-help" class="muted">Имя до 40 символов или адрес электронной почты.</span><span class="e" id="pc-name-err"></span>
             <label class="f" for="pc-proxy">Прокси профиля</label>
             <span id="pc-proxy-help" class="muted">Например, http://user:password@host:port. Значение хранится локально и не возвращается в панель.</span>
             <div class="secret-field"><input id="pc-proxy" name="proxy" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="http://user:password@host:port…" aria-describedby="pc-proxy-help pc-proxy-err"><button id="pc-proxy-toggle" class="ghost" type="button" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-eye"/></svg><span>Показать</span></button></div>

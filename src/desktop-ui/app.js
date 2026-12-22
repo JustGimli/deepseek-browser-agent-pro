@@ -1056,7 +1056,7 @@
     const nameErr = $('pc-name-err'), proxyErr = $('pc-proxy-err'), setErr = $('pc-settings-err');
     nameErr.textContent = ''; proxyErr.textContent = ''; setErr.textContent = '';
     const name = $('pc-name').value.trim(); let settings = {};
-    if (!/^[\w-]{1,40}$/.test(name)) { nameErr.textContent = 'Имя: латиница, цифры, _ и -, до 40 символов'; $('pc-name').focus(); return; }
+    if (!/^(?:[\w-]{1,40}|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})$/.test(name) || name.length > 254) { nameErr.textContent = 'Укажите имя до 40 символов или адрес электронной почты'; $('pc-name').focus(); return; }
     const t = $('pc-settings').value.trim();
     if (t) { try { settings = JSON.parse(t); } catch (x) { setErr.textContent = 'Некорректный JSON: ' + x.message; $('pc-settings').focus(); return; } }
     if (!settings || typeof settings !== 'object' || Array.isArray(settings)) { setErr.textContent = 'Расширенные настройки должны быть JSON-объектом.'; return; }
@@ -1393,7 +1393,7 @@
     $('dir-show-hidden').addEventListener('change', (e) => { dir.hidden = e.target.checked; renderDirList(); });
     $('confirm-ok').addEventListener('click', () => $('confirm-dialog').close('ok'));
     $('confirm-cancel').addEventListener('click', () => $('confirm-dialog').close('cancel'));
-    $('btn-login').addEventListener('click', () => act('POST', '/api/login-done', { profile: S.status.loginProfile }));
+    $('btn-login').addEventListener('click', () => act('POST', '/api/login-done', { profile: S.status.loginProfile }, 'Проверяю вход…'));
     $('btn-todos').addEventListener('click', () => { S.todosOpen = $('todos').hidden; renderTodos(); });
     $('jump').addEventListener('click', scrollEnd);
     $('conn-retry').addEventListener('click', () => { conn.attempt = 0; connect(); });

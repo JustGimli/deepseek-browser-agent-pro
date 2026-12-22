@@ -107,6 +107,15 @@ test('another profile browser can start and stop while the main agent is busy', 
   await call('DELETE', '/api/profiles/parallel');
 });
 
+test('email profile can be edited and removed through its encoded route', async () => {
+  const name = 'name@example.com';
+  const route = `/api/profiles/${encodeURIComponent(name)}`;
+  assert.equal((await call('POST', '/api/profiles', { body: { name } })).ok, true);
+  assert.equal((await call('PUT', route, { body: { settings: { DEBUG: true } } })).ok, true);
+  assert.equal((await call('GET', '/api/profiles')).value.profiles.find(p => p.name === name).settings.DEBUG, true);
+  assert.equal((await call('DELETE', route)).ok, true);
+});
+
 test('ask_user: pending ask is answered via POST /api/ask/:id and rejects on abort', async () => {
   const seen = [];
   const { bus } = require('../src/events');
@@ -137,8 +146,8 @@ test('subscription returns a snapshot and delivers live events', () => {
   assert.equal(events.at(-1).text, 'hello-desktop');
 });
 
-test('login-done reports whether a login was pending', async () => {
-  assert.deepEqual((await call('POST', '/api/login-done')).value, { ok: false });
+test('login-done reports a stale confirmation', async () => {
+  assert.equal((await call('POST', '/api/login-done')).status, 409);
 });
 
 test('a reloaded panel gets earlier log lines (capped) in the snapshot, in time order', async () => {

@@ -24,7 +24,7 @@ test('profile CRUD: names, duplicates, session dirs, active/default are protecte
   const work = created.profiles.find(p => p.name === 'work-1');
   assert.equal(work.sessionDir, path.join(home, '.deepseek-agent', 'profiles', 'work-1', 'session'));
   assert.deepEqual(work.settings, { MAX_ITERATIONS: 5 });
-  for (const bad of ['', 'a b', '../x', 'x'.repeat(41), null]) assert.throws(() => profiles.create(bad), /name must match/);
+  for (const bad of ['', 'a b', '../x', 'x'.repeat(41), 'bad@example', null]) assert.throws(() => profiles.create(bad), /name must/);
   assert.throws(() => profiles.create('work-1'), /already exists/);
   assert.throws(() => profiles.create('bad-settings', { NOPE: 1 }), /unknown setting/);
   assert.deepEqual(profiles.update('work-1', { HEADLESS: true }).profiles[1].settings, { HEADLESS: true });
@@ -34,6 +34,21 @@ test('profile CRUD: names, duplicates, session dirs, active/default are protecte
   profiles.activate('default');
   assert.equal(profiles.remove('work-1').profiles.length, 1);
   assert.throws(() => profiles.update('ghost', {}), /no such profile/);
+});
+
+test('email profile names have separate sessions and proxy endpoints are unique', () => {
+  const email = 'alex@example.com';
+  const proxy = 'http://user:secret@proxy.example:3128';
+  const created = profiles.create(email, { PROXY: proxy });
+  assert.match(created.profiles.find(p => p.name === email).sessionDir, /alex@example\.com/);
+  assert.throws(() => profiles.create('duplicate', { PROXY: 'http://other:pass@proxy.example:3128' }), /already used by profile/);
+  profiles.create('direct');
+  assert.throws(() => profiles.update('direct', { PROXY: 'http://proxy.example:3128' }), /already used by profile/);
+  assert.deepEqual(profiles.list().profiles.find(p => p.name === 'direct').settings, {});
+  assert.throws(() => profiles.saveActive({ PROXY: 'http://proxy.example:3128' }), /already used by profile/);
+  assert.notEqual(config.PROXY, 'http://proxy.example:3128');
+  profiles.remove('direct');
+  profiles.remove(email);
 });
 
 test('activating a profile layers its settings over the base config and swaps the session dir', () => {
