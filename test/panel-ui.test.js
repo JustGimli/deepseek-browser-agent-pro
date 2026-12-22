@@ -158,7 +158,7 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   await page.locator('#pc-name').fill('other@example.com');
   await page.locator('#pc-proxy').fill('http://another:password@proxy.example:8080');
   await page.getByRole('button', { name: 'Создать профиль' }).click();
-  await page.locator('#pc-name-err').getByText(/already used by profile/).waitFor();
+  await page.locator('#pc-proxy-err').getByText(/already used by profile/).waitFor();
   await page.locator('#pc-proxy').fill('http://proxy-other.example:8080');
   await page.getByRole('button', { name: 'Создать профиль' }).click();
   await page.locator('.profile').filter({ hasText: 'other@example.com' }).waitFor();

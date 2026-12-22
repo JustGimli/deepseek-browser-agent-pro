@@ -1070,7 +1070,11 @@
       await api('POST', '/api/profiles', { name, settings });
       toast('Профиль создан', 'ok');
       $('profile-create').reset(); reloadProfiles();
-    } catch (x) { nameErr.textContent = x.message; $('pc-name').focus(); }
+    } catch (x) {
+      const field = x.message.startsWith('PROXY:') ? $('pc-proxy') : $('pc-name');
+      (field === $('pc-proxy') ? proxyErr : nameErr).textContent = x.message;
+      field.focus();
+    }
   }
 
   // ===== durable project tasks =====
