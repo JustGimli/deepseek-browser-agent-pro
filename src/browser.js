@@ -395,9 +395,12 @@ class DeepSeekBrowser {
       }
       logger.warn(`Login required for profile "${this.profileName}": log in to DeepSeek in the browser window, then click "I'm logged in" in the panel.`);
       let onClose;
+      const context = this.context;
+      const page = this.page;
       const closed = new Promise((_, reject) => {
         onClose = () => reject(new Error('The browser was closed before login finished.'));
-        this.context.once('close', onClose);
+        context.once('close', onClose);
+        page.once?.('close', onClose);
       });
       const login = new Promise(resolve => {
         loginWaiters.set(this.profileName, resolve);
@@ -411,7 +414,8 @@ class DeepSeekBrowser {
       try {
         await Promise.race([login, closed, ...(aborted ? [aborted] : [])]);
       } finally {
-        this.context.off?.('close', onClose);
+        context.off?.('close', onClose);
+        page.off?.('close', onClose);
         if (onAbort) signal.removeEventListener('abort', onAbort);
         loginWaiters.delete(this.profileName);
         syncLoginStatus();

@@ -164,15 +164,26 @@ test('login wait ends (with an error) when the browser is closed, and resolves v
     const make = () => {
       const b = new Browser();
       b.context = new EventEmitter();
-      b.page = { waitForTimeout: async () => {}, evaluate: async () => true };
+      b.page = Object.assign(new EventEmitter(), { waitForTimeout: async () => {}, evaluate: async () => true });
       return b;
     };
     const closing = make();
+    closing.context.on('close', () => { closing.context = null; });
     const p = closing._ensureLoggedIn();
     await new Promise(r => setImmediate(r));
-    closing.context.emit('close');
+    const context = closing.context;
+    context.emit('close');
     await assert.rejects(p, /closed before login/);
     assert.equal(Browser.resolveLogin(), false, 'no stale waiter is left behind');
+    assert.equal(require('../src/events').getStatus().loginRequired, false);
+
+    const pageClosing = make();
+    const pageWait = pageClosing._ensureLoggedIn();
+    await new Promise(r => setImmediate(r));
+    pageClosing.page.emit('close');
+    await assert.rejects(pageWait, /closed before login/);
+    assert.equal(Browser.resolveLogin(), false, 'closing only the page also clears the waiter');
+    assert.equal(require('../src/events').getStatus().loginRequired, false);
 
     const ok = make();
     ok.profileName = 'worker-a';
