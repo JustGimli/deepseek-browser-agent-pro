@@ -201,6 +201,8 @@ Relative session paths are resolved from the selected project directory.
 project settings. For example, `"SUBAGENT_RATE": { "perSec": 1 }` keeps the default
 120-per-minute cap unless the global config sets another value. Both limits must
 be positive integers. Waiting for a send slot can be cancelled with Stop in the panel.
+In the desktop panel, activate a profile and set **Промптов в минуту** in Settings
+to change its `perMin` cap; `perSec` retains its configured value.
 
 ### All settings
 

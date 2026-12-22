@@ -434,20 +434,8 @@ class DeepSeekBrowser {
     const { el } = await this._findInput(signal);
     this._checkAbort(signal);
 
-    // Click to focus
-    await el.click({ force: true });
-    await this.page.waitForTimeout(200);
-
-    // Clear existing content
-    await this.page.keyboard.press('Control+a');
-    await this.page.keyboard.press('Backspace');
+    await el.fill(text.replace(/\r\n/g, '\n'));
     this._checkAbort(signal);
-    const lines = text.replace(/\r\n/g, '\n').split('\n');
-    for (let i = 0; i < lines.length; i++) {
-      this._checkAbort(signal);
-      if (i) await this.page.keyboard.press('Shift+Enter');
-      if (lines[i]) await this.page.keyboard.type(lines[i], { delay: text.length > 1000 ? 1 : 15 });
-    }
 
     await this.page.waitForTimeout(this.config.SEND_DELAY);
     this._checkAbort(signal);

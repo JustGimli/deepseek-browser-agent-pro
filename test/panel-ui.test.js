@@ -125,6 +125,20 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   await page.waitForSelector('#set-MAX_ITERATIONS');
   assert.equal(await page.locator('#set-MAX_ITERATIONS').inputValue(), '17');
   assert.equal(await page.locator('#nav-settings-dot').isHidden(), true);
+  const rate = page.locator('#set-SUBAGENT_RATE');
+  assert.equal(await rate.inputValue(), '120');
+  if (process.env.PANEL_UI_SETTINGS_SCREENSHOT) {
+    await rate.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: process.env.PANEL_UI_SETTINGS_SCREENSHOT });
+  }
+  await rate.fill('0');
+  assert.equal(await page.locator('#btn-save').isDisabled(), true);
+  assert.equal(await rate.getAttribute('aria-invalid'), 'true');
+  await rate.fill('7');
+  await page.locator('#btn-save').click();
+  await page.waitForFunction(() => document.querySelector('#set-SUBAGENT_RATE')?.value === '7' && document.querySelector('#nav-settings-dot')?.hidden);
+  assert.deepEqual(profiles.runtime('worker-a').SUBAGENT_RATE, { perSec: 2, perMin: 7 });
+  assert.equal(profiles.runtime('default').SUBAGENT_RATE.perMin, 120);
 
   await page.getByRole('button', { name: 'Профили' }).click();
   await page.locator('#pc-name').fill('proxy-only');

@@ -891,6 +891,7 @@
     const f = { key: s.key, type: s.type, orig: normalize(s.type, v), err: '', value: null };
     let input;
     if (s.type === 'boolean') { input = el('input', { type: 'checkbox', id, name: s.key }); input.checked = f.orig; }
+    else if (s.key === 'SUBAGENT_RATE') input = el('input', { type: 'number', id, name: s.key, min: 1, step: 1, value: f.orig.perMin, autocomplete: 'off' });
     else if (s.type === 'number') input = el('input', { type: 'number', id, name: s.key, step: 'any', value: f.orig == null ? '' : f.orig });
     else if (s.type === 'json') { input = el('textarea', { id, name: s.key, rows: 5, spellcheck: 'false', class: 'mono', autocomplete: 'off' }); input.value = f.orig == null ? '' : JSON.stringify(f.orig, null, 2); }
     else if (s.key === 'EXTRA_INSTRUCTIONS') { input = el('textarea', { id, name: s.key, rows: 4, autocomplete: 'off' }); input.value = f.orig; }
@@ -910,11 +911,16 @@
   function markField(f) {
     f.node.classList.toggle('invalid', !!f.err);
     f.node.classList.toggle('dirty', !f.err && !same(f.value, f.orig));
+    if (f.key === 'SUBAGENT_RATE') f.input.setAttribute('aria-invalid', String(!!f.err));
     f.errNode.textContent = f.err;
   }
   function readField(f) {
     const i = f.input; f.err = '';
-    if (f.type === 'boolean') f.value = i.checked;
+    if (f.key === 'SUBAGENT_RATE') {
+      const perMin = Number(i.value);
+      if (!Number.isSafeInteger(perMin) || perMin < 1 || i.value.trim() === '') f.err = 'Укажите целое число больше нуля';
+      else f.value = { ...f.orig, perMin };
+    } else if (f.type === 'boolean') f.value = i.checked;
     else if (f.type === 'number') {
       if (i.value.trim() === '') { if (f.orig == null) f.value = null; else f.err = 'Нужно число'; }
       else if (!Number.isFinite(Number(i.value))) f.err = 'Нужно число';

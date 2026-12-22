@@ -21,7 +21,7 @@ const SCHEMA = [
   ['CONTEXT_ROLLOVER',    'number',  'Context rollover',       'Fraction (0-1] of the limit at which the chat is summarized and moved to a new one.'],
   ['SUBAGENTS_ENABLED',   'boolean', 'Subagents enabled',      'Let the main profile assign parallel work to other profiles.'],
   ['MAX_SUBAGENTS',       'number',  'Max subagents',          'Most subagents running at once.'],
-  ['SUBAGENT_RATE',       'json',    'Send rate',              '{"perSec": 2, "perMin": 120} — applied separately to each profile context.'],
+  ['SUBAGENT_RATE',       'json',    'Промптов в минуту',      'Максимум отправок в DeepSeek для активного профиля и всех его вкладок.'],
   ['SUBAGENT_RETRIES',    'number',  'Failover retries',       'How many times a failed subagent (or the main agent after a rate limit or response timeout) is restarted in a fresh chat.'],
   ['SUBAGENT_RETRY_DELAY','number',  'Failover delay (ms)',    'Wait before the first failover attempt; doubles each attempt.'],
   ['MAX_OUTPUT_LENGTH',   'number',  'Max tool output',        'Characters of a tool result shown to the model.'],

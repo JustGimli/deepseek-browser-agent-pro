@@ -84,8 +84,8 @@ test('send captures the reply baseline before submit, not after a fast reply', a
   const calls = [];
   b._markSeen = async () => { calls.push(count); };
   b._getMessageCount = async () => count;
-  b._findInput = async () => ({ el: { click: async () => {} }, isTextarea: true });
-  b.page.keyboard = { press: async () => {}, type: async () => {} };
+  b._findInput = async () => ({ el: { fill: async () => {} }, isTextarea: true });
+  b.page.keyboard = { press: async () => {} };
   b._clickSendButton = async () => { count++; return true; };
   await logger.withContext({ chatId: 'chat-local', taskId: 'task-local' }, () => b.sendMessage('hello'));
   assert.deepEqual(calls, [0], 'replies are marked before submit');
@@ -96,8 +96,8 @@ test('send captures the reply baseline before submit, not after a fast reply', a
 test('cancel during input preparation prevents submission', async t => {
   const b = fakeBrowser(t);
   const controller = new AbortController();
-  b._findInput = async () => ({ el: { click: async () => {} }, isTextarea: true });
-  b.page.keyboard = { press: async () => {}, type: async () => controller.abort() };
+  b._findInput = async () => ({ el: { fill: async () => controller.abort() }, isTextarea: true });
+  b.page.keyboard = { press: async () => {} };
   b._clickSendButton = async () => assert.fail('must not submit after stop');
   await assert.rejects(b.sendMessage('hello', { signal: controller.signal }), { name: 'AbortError' });
 });
