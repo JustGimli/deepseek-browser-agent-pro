@@ -656,16 +656,15 @@
   }
   function edgePath(a, b, kind) {
     const { w, h } = NODE;
-    if (kind === 'result') {
-      const outer = Math.max(a.x, b.x) + w + 18;
-      return `M${a.x + w} ${a.y + h / 2}C${outer} ${a.y + h / 2} ${outer} ${b.y + h / 2} ${b.x + w} ${b.y + h / 2}`;
-    }
     if (a.row === b.row) {
-      if (Math.abs(a.col - b.col) === 1) { const y = a.y + h / 2, left = a.x < b.x; return `M${left ? a.x + w : a.x} ${y}L${left ? b.x : b.x + w} ${y}`; }
+      if (Math.abs(a.col - b.col) === 1) { const y = a.y + h / 2 + (kind === 'result' ? 16 : 0), left = a.x < b.x; return `M${left ? a.x + w : a.x} ${y}L${left ? b.x : b.x + w} ${y}`; }
       const x1 = a.x + w / 2, x2 = b.x + w / 2; // skip over neighbours: arc above the row
       return `M${x1} ${a.y}C${x1} ${a.y - 50} ${x2} ${a.y - 50} ${x2} ${a.y}`;
     }
-    const down = a.y < b.y, x1 = a.x + w / 2, y1 = a.y + (down ? h : 0), x2 = b.x + w / 2, y2 = b.y + (down ? 0 : h), my = (y1 + y2) / 2;
+    const down = a.y < b.y, centerA = a.x + w / 2, centerB = b.x + w / 2;
+    const x1 = centerA + (kind === 'result' ? 20 : Math.max(-w / 4, Math.min(w / 4, (centerB - centerA) / 3)));
+    const x2 = centerB + (kind === 'result' ? 20 : 0);
+    const y1 = a.y + (down ? h : 0), y2 = b.y + (down ? 0 : h), my = (y1 + y2) / 2;
     return `M${x1} ${y1}C${x1} ${my} ${x2} ${my} ${x2} ${y2}`;
   }
   function renderGraph() {

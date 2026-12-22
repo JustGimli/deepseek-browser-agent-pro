@@ -202,6 +202,18 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   assert.match(await page.locator('#graph-list').textContent(), /Audit panel.*worker-a/);
   assert.equal(await page.locator('.edge-label').count(), 0, 'edge labels do not overlap task cards');
   assert.match(await page.locator('#graph-list').textContent(), /spawn:.*result:/s);
+  const resultRoute = await page.locator('#graph .edge.result').evaluate(edge => {
+    const path = edge.getBoundingClientRect();
+    const parent = document.querySelector('.gnode[data-node-id="task-main-current"]').getBoundingClientRect();
+    const child = document.querySelector('.gnode[data-node-id="task-e2e"]').getBoundingClientRect();
+    return { topGap: Math.abs(path.top - parent.bottom), bottomGap: Math.abs(path.bottom - child.top) };
+  });
+  assert.ok(resultRoute.topGap < 6 && resultRoute.bottomGap < 6, 'result arrow runs directly between card edges');
+  const chatStarts = await page.locator('#graph .edge.spawn').evaluateAll(edges => edges
+    .filter(edge => edge.querySelector('title')?.textContent.startsWith('chat-e2e →'))
+    .map(edge => edge.getPointAtLength(0).x));
+  assert.equal(chatStarts.length, 2);
+  assert.notEqual(chatStarts[0], chatStarts[1], 'chat arrows leave at separate points');
   assert.match(await page.locator('.gnode[data-node-id="task-e2e"] .title').allTextContents().then(x => x.join(' ')), /Audit panel/);
   assert.equal(await page.locator('.gnode[data-node-id="chat-sub"]').count(), 0);
   if (process.env.PANEL_UI_SCREENSHOT) await page.screenshot({ path: process.env.PANEL_UI_SCREENSHOT, fullPage: true });
