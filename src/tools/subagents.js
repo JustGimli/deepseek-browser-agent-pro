@@ -32,13 +32,15 @@ module.exports.tools = {
         throw new Error(`Max ${config.MAX_SUBAGENTS} subagents at once (MAX_SUBAGENTS).`);
       }
 
-      const assigned = pool.assignTasks(arr);
+      const assigned = pool.assignTasks(arr, { allowUnavailable: true });
       const results = await Promise.allSettled(
-        assigned.map((spec, i) => pool.spawn(spec.task, i, assigned.length, ctx.signal, spec.profile, ctx.taskId, spec.role, spec.projectTaskId))
+        assigned.map((spec, i) => spec.profile
+          ? pool.spawn(spec.task, i, assigned.length, ctx.signal, spec.profile, ctx.taskId, spec.role, spec.projectTaskId)
+          : Promise.reject(new Error('no available profile: all profiles are paused or reserved')))
       );
 
       return results
-        .map((r, i) => `[${assigned[i].role} ${i + 1} · ${assigned[i].profile}] ` + (r.status === 'fulfilled' ? r.value : `ERROR: ${r.reason?.message || r.reason}`))
+        .map((r, i) => `[${assigned[i].role} ${i + 1} · ${assigned[i].profile || 'без профиля'}] ` + (r.status === 'fulfilled' ? r.value : `ERROR: ${r.reason?.message || r.reason}`))
         .join('\n\n');
     },
   },

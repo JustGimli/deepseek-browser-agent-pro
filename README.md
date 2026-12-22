@@ -264,10 +264,11 @@ The agent can use these tools autonomously to complete your task:
 
 ### 🌐 Browser tools
 
-The agent gets its own tab in the same Chromium that talks to DeepSeek (cookies and logins persist). Every action returns a **snapshot**: page text plus numbered interactive elements, so the model clicks and types by `ref` number instead of guessing CSS selectors. The DeepSeek tab is brought back to the front after each action.
+The agent launches a separate Chromium with a copy of the active DeepSeek profile login. Call `browser_launch` first: it starts the browser and returns the full list of browser commands and parameters. Tabs and login persist until `browser_close`. Every page action returns a **snapshot**: page text plus numbered interactive elements, so the model clicks and types by `ref` number instead of guessing CSS selectors.
 
 | Tool | Description |
 |---|---|
+| `browser_launch` | Start the agent browser and list all browser commands and parameters |
 | `browser_open` | Open a URL (or `back` / `forward`) and return the snapshot |
 | `browser_snapshot` | Snapshot of the current page |
 | `browser_read` | Full page / element text in chunks (`offset`) — for long docs |
@@ -278,7 +279,7 @@ The agent gets its own tab in the same Chromium that talks to DeepSeek (cookies 
 | `browser_eval` | Run JavaScript in the page, return JSON |
 | `browser_tab` | `list` / `switch` / `new` / `close` agent tabs |
 | `browser_connect` | Attach to an external Chromium over CDP (`ws://…` or `http://host:port`), e.g. an AdsPower profile |
-| `browser_close` | Close the agent tab; detach from the external browser (it keeps running) |
+| `browser_close` | Close the agent browser; detach from the external browser (it keeps running) |
 
 ---
 

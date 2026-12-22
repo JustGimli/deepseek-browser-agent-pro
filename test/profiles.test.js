@@ -121,6 +121,7 @@ test('public profile views mask proxy credentials and preserve an unchanged secr
   const visible = profiles.publicList();
   const worker = visible.profiles.find(p => p.name === 'worker');
   assert.equal(worker.settings.PROXY, profiles.SECRET_MASK);
+  assert.equal(worker.proxy, 'http://proxy.local:3128');
   assert.doesNotMatch(JSON.stringify(visible), /user|secret/);
   assert.deepEqual(profiles.restoreSecrets({ PROXY: profiles.SECRET_MASK, DEBUG: false }, 'worker'), {
     PROXY: 'http://user:secret@proxy.local:3128', DEBUG: false,

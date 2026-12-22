@@ -4,7 +4,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const http = require('node:http');
 const browserCache = process.env.PLAYWRIGHT_BROWSERS_PATH || path.join(os.homedir(), '.cache', 'ms-playwright');
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsa-panel-ui-'));
@@ -54,6 +53,7 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   page.on('console', msg => { if (msg.type() === 'error') browserErrors.push(msg.text()); });
   page.on('pageerror', err => browserErrors.push(err.message));
   await page.waitForSelector('#conn-chip.ok');
+  assert.equal(await page.locator('[data-view="browser"]').count(), 0);
   assert.equal(await page.locator('#composer-hint').count(), 0);
   const initialSubagents = await page.locator('#composer-subagents').isChecked();
   await page.locator('.composer-subagents').click();
@@ -108,6 +108,11 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   setStatus({ browserStarting: false, browserReady: true });
   await defaultCard.getByText('запущен', { exact: true }).waitFor();
   const workerCard = page.locator('.profile').filter({ hasText: 'worker-a' });
+  assert.equal(await workerCard.getByText('прокси http://proxy.local:3128').count(), 1);
+  setStatus({ loginRequired: true, loginProfile: 'worker-a' });
+  await workerCard.getByText('требуется вход', { exact: true }).waitFor();
+  assert.match(await page.locator('#login-banner').textContent(), /worker-a/);
+  setStatus({ loginRequired: false, loginProfile: null });
   await workerCard.getByRole('button', { name: 'Запустить профиль worker-a' }).click();
   await workerCard.getByText('запущен', { exact: true }).waitFor();
   assert.equal(await defaultCard.getByText('выбран', { exact: true }).count(), 1, 'starting another browser keeps the main profile');
@@ -278,26 +283,5 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   assert.equal(await page.locator('#input').isDisabled(), false);
   await page.setViewportSize({ width: 640, height: 800 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true);
-  const testPage = http.createServer((_req, res) => {
-    res.setHeader('content-type', 'text/html; charset=utf-8');
-    res.end('<input style="position:absolute;left:20px;top:20px;width:200px;height:30px"><button style="position:absolute;left:20px;top:80px" onclick="document.title=document.querySelector(\'input\').value">Send</button>');
-  });
-  await new Promise(resolve => testPage.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise(resolve => testPage.close(resolve)));
-  await page.locator('[data-view="browser"]').click();
-  await page.locator('#test-browser-url').fill(`http://127.0.0.1:${testPage.address().port}/`);
-  await page.locator('#test-browser-nav').getByRole('button', { name: 'Открыть' }).click();
-  await page.waitForFunction(() => document.querySelector('#test-browser-status').textContent !== 'Обновление снимка…');
-  assert.equal(await page.locator('#test-browser-image').isVisible(), true, await page.locator('#test-browser-status').textContent());
-  const clickScreenshot = async (x, y) => {
-    const box = await page.locator('#test-browser-image').boundingBox();
-    await page.mouse.click(box.x + x * box.width / 1100, box.y + y * box.height / 720);
-  };
-  await clickScreenshot(40, 40);
-  await page.locator('#test-browser-text').fill('Проверка ввода');
-  await page.locator('#test-browser-input').getByRole('button', { name: 'Ввести' }).click();
-  await page.waitForFunction(() => !document.querySelector('#test-browser-status').textContent.includes('Обновление'));
-  await clickScreenshot(40, 95);
-  await page.waitForFunction(() => document.querySelector('#test-browser-status').textContent === 'Проверка ввода');
   assert.deepEqual(browserErrors, []);
 });

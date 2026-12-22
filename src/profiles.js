@@ -154,6 +154,9 @@ const hasProxyCredentials = value => {
 function publicList() {
   const data = list();
   for (const p of data.profiles) {
+    const proxy = p.settings.PROXY ?? base.PROXY;
+    try { const url = proxy ? new URL(proxy) : null; p.proxy = url ? `${url.protocol}//${url.host}` : null; }
+    catch { p.proxy = 'неверный адрес'; }
     if (hasProxyCredentials(p.settings.PROXY)) p.settings.PROXY = SECRET_MASK;
     maskMcpSecrets(p.settings);
   }

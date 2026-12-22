@@ -1,13 +1,14 @@
-// src/tools/browser.js — Agent-controlled browser tab (+ optional attach to an external browser over CDP)
+// src/tools/browser.js — Agent-controlled browser (+ optional attach to an external browser over CDP)
 'use strict';
 
 const config       = require('../config');
 const { truncate, abortable } = require('./util');
 
-// host = the DeepSeekBrowser (its context is read lazily, so /headless relaunch just works)
+// host = the DeepSeekBrowser, used only to copy the active profile's login on launch
+// owned = the agent's separate Chromium process
 // tab  = the page the browser_* tools act on
 // cdp  = external browser attached with browser_connect (AdsPower profile, Chrome with --remote-debugging-port…)
-const web = { host: null, tab: null, cdp: null };
+const web = { host: null, tab: null, cdp: null, owned: null, ownedContext: null };
 
 /** Give the tools access to the DeepSeek browser */
 function bind(host) {
@@ -16,33 +17,29 @@ function bind(host) {
 
 function context() {
   if (web.cdp) return web.cdp.contexts()[0] || null;
-  return web.host?.context || null;
+  return web.ownedContext;
 }
 
-/** Pages the agent may use: everything in the context except the DeepSeek chats (main + subagents) */
+/** Pages in the agent's separate browser */
 function tabs() {
   const ctx = context();
-  return ctx ? ctx.pages().filter(p => p !== web.host?.page && !web.host?.chatPages?.has(p) && !p.isClosed()) : [];
+  return ctx ? ctx.pages().filter(p => !p.isClosed()) : [];
 }
 
 async function page() {
   if (web.tab && !web.tab.isClosed()) return web.tab;
   const ctx = context() || (web.cdp && await web.cdp.newContext());
-  if (!ctx) throw new Error('Browser is not running');
+  if (!ctx) throw new Error('Agent browser is not running. Call browser_launch first.');
   web.tab = await ctx.newPage();
   web.tab.setDefaultTimeout(config.WEB_TIMEOUT);
   return web.tab;
 }
 
-/** Run fn on the agent tab; the DeepSeek tab goes back to front afterwards so its streaming is never backgrounded */
+/** Run fn on the agent tab */
 async function withTab(fn) {
   const p = await page();
   await p.bringToFront().catch(() => {});
-  try {
-    return await fn(p);
-  } finally {
-    if (!web.cdp && web.host?.page) await web.host.page.bringToFront().catch(() => {});
-  }
+  return fn(p);
 }
 
 async function settle(p) {
@@ -141,6 +138,34 @@ const REF = { type: 'number', required: false, description: 'Element number from
 const CSS = { type: 'string', required: false, description: 'CSS selector (if no ref)' };
 
 const tools = {
+
+  browser_launch: {
+    description: 'Launch a separate agent Chromium with a copy of the active DeepSeek profile login. Returns every browser command and its parameters. The agent browser stays open between calls.',
+    parameters: {},
+    async execute() {
+      if (!web.owned && !web.cdp) {
+        if (!web.host?.context) throw new Error('DeepSeek browser is not running');
+        const { chromium } = require('playwright');
+        const { proxyOption } = require('../browser');
+        const browser = await chromium.launch({
+          headless: web.host.config?.HEADLESS ?? config.HEADLESS,
+          proxy: proxyOption(web.host.config?.PROXY ?? config.PROXY),
+        });
+        try {
+          web.ownedContext = await browser.newContext({ storageState: await web.host.context.storageState() });
+          web.owned = browser;
+          browser.on('disconnected', () => {
+            if (web.owned === browser) { web.owned = null; web.ownedContext = null; web.tab = null; }
+          });
+        } catch (err) {
+          await browser.close();
+          throw err;
+        }
+      }
+      const { getToolDescriptions } = require('./index');
+      return 'Agent browser ready. Available commands and parameters:\n\n' + getToolDescriptions('browser_');
+    },
+  },
 
   browser_open: {
     description: 'Open a URL in the agent browser tab (runs JavaScript, keeps cookies). Returns page text + numbered interactive elements.',
@@ -345,20 +370,19 @@ const tools = {
   },
 
   browser_close: {
-    description: 'Close the agent tab. If attached with browser_connect, also detach (the external browser keeps running).',
+    description: 'Close the agent browser and all its tabs. If attached with browser_connect, detach (the external browser keeps running).',
     parameters: {},
     async execute() {
       if (web.tab && !web.tab.isClosed()) await web.tab.close().catch(() => {});
       web.tab = null;
-      if (!web.cdp) return 'Closed the agent tab.';
       await disconnect();
-      return 'Closed the agent tab and detached from the external browser.';
+      return 'Closed the agent browser or detached from the external browser.';
     },
   },
 
 };
 
-// The browser_* tools share ONE tab (and one CDP attachment) per process. Two subagents — or a subagent and
+// The browser_* tools share ONE browser (and one CDP attachment) per process. Two subagents — or a subagent and
 // the main agent — using it would navigate each other's page, so subagents are refused up front.
 // Every call also stops promptly on the user's stop signal.
 for (const tool of Object.values(tools)) {
@@ -371,10 +395,16 @@ for (const tool of Object.values(tools)) {
 
 async function disconnect() {
   const browser = web.cdp;
+  const owned = web.owned;
+  const ownedContext = web.ownedContext;
   web.cdp = null;
+  web.owned = null;
+  web.ownedContext = null;
   web.tab = null;
   if (browser) await browser.close().catch(() => {});
+  if (ownedContext) await ownedContext.close().catch(() => {});
+  if (owned) await owned.close().catch(() => {});
 }
 
-// closeWeb (shutdown): detach from CDP, never kills the external browser; the DeepSeek context closes our own tabs
+// closeWeb (shutdown): close our own browser and detach from CDP without killing the external browser
 module.exports = { tools, bind, closeWeb: disconnect };

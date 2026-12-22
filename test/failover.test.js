@@ -5,6 +5,7 @@ const Agent = require('../src/agent');
 const Browser = require('../src/browser');
 const config = require('../src/config');
 const { SubagentPool } = require('../src/subagents');
+const subagentsTool = require('../src/tools/subagents');
 const { TOOLS, registerTool } = require('../src/tools');
 const { bus } = require('../src/events');
 
@@ -254,6 +255,35 @@ test('paused profiles are skipped by rotation and rejected when selected explici
   assert.equal(pool.assignTasks(['task'])[0].profile, 'free');
   assert.throws(() => pool.assignTasks([{ task: 'task', profile: 'paused' }]), /paused/);
   await assert.rejects(pool.spawn('task', 0, 1, null, 'paused'), /paused/);
+});
+
+test('a free default profile is assigned even when another batch task has no profile', () => {
+  const until = new Date(Date.now() + 60_000).toISOString();
+  const profileStore = {
+    activeName: () => 'paused',
+    list: () => ({ profiles: [{ name: 'default' }, { name: 'paused', pauseUntil: until }] }),
+  };
+  const pool = new SubagentPool({ rateLimiter: null }, { profileStore });
+  assert.throws(() => pool.assignTasks(['first', 'second']), /no available profile/);
+  assert.deepEqual(pool.assignTasks(['first', 'second'], { allowUnavailable: true }).map(x => x.profile), ['default', null]);
+});
+
+test('subagent tool starts assigned work while reporting unavailable tasks', async t => {
+  const old = config.SUBAGENTS_ENABLED;
+  config.SUBAGENTS_ENABLED = true;
+  t.after(() => { config.SUBAGENTS_ENABLED = old; subagentsTool.bind(null); });
+  const until = new Date(Date.now() + 60_000).toISOString();
+  const pool = new SubagentPool({ rateLimiter: null }, { profileStore: {
+    activeName: () => 'paused',
+    list: () => ({ profiles: [{ name: 'default' }, { name: 'paused', pauseUntil: until }] }),
+  } });
+  const started = [];
+  pool.spawn = async (_task, _index, _total, _signal, profile) => { started.push(profile); return 'done'; };
+  subagentsTool.bind(pool);
+  const result = await subagentsTool.tools.spawn_subagents.execute({ tasks: ['first', 'second'] });
+  assert.deepEqual(started, ['default']);
+  assert.match(result, /default\] done/);
+  assert.match(result, /без профиля\] ERROR: no available profile/);
 });
 
 test('ordinary and project subagent runs share inactive profile reservations', async () => {

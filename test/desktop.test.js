@@ -38,6 +38,7 @@ test('desktop commands and events keep project state without a web server', asyn
   assert.equal(events.at(-1).text, 'persisted');
   assert.equal(panel.subscribe(() => {}).messages.at(-1).text, 'persisted');
   await assert.rejects(panel.call('POST', '/api/task', { text: '' }), /text is required/);
+  await assert.rejects(panel.call('POST', '/api/test-browser', {}), /Not found/);
   await assert.rejects(panel.call('GET', '/not-api'), /Not found/);
 });
 

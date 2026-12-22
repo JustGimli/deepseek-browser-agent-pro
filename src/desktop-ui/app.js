@@ -825,55 +825,6 @@
     }
   }
 
-  // ===== isolated screenshot browser =====
-  let browserBusy = false;
-  async function browserCommand(command) {
-    if (browserBusy) return;
-    browserBusy = true;
-    const status = $('test-browser-status');
-    status.textContent = 'Обновление снимка…';
-    document.querySelectorAll('#view-browser button, #view-browser input').forEach(node => { node.disabled = true; });
-    try {
-      const result = await api('POST', '/api/test-browser', command);
-      const image = $('test-browser-image');
-      image.src = result.image;
-      image.hidden = false;
-      $('test-browser-placeholder').hidden = true;
-      $('test-browser-url').value = result.url === 'about:blank' ? '' : result.url;
-      status.textContent = result.title || result.url;
-    } catch (error) { status.textContent = error.message; toast(error.message, 'bad'); }
-    finally {
-      browserBusy = false;
-      document.querySelectorAll('#view-browser button, #view-browser input').forEach(node => { node.disabled = false; });
-    }
-  }
-  function wireTestBrowser() {
-    $('test-browser-nav').addEventListener('submit', event => {
-      event.preventDefault();
-      browserCommand({ action: 'navigate', url: $('test-browser-url').value.trim() });
-    });
-    $('test-browser-input').addEventListener('submit', event => {
-      event.preventDefault();
-      const input = $('test-browser-text');
-      if (input.value) browserCommand({ action: 'type', text: input.value });
-    });
-    document.querySelectorAll('[data-browser-action]').forEach(button => button.addEventListener('click', () => browserCommand({ action: button.dataset.browserAction, ...(button.dataset.dy && { dy: Number(button.dataset.dy) }) })));
-    document.querySelectorAll('[data-browser-key]').forEach(button => button.addEventListener('click', () => browserCommand({ action: 'key', key: button.dataset.browserKey })));
-    const image = $('test-browser-image');
-    image.addEventListener('click', event => {
-      const rect = image.getBoundingClientRect();
-      browserCommand({ action: 'click', x: Math.floor((event.clientX - rect.left) * image.naturalWidth / rect.width), y: Math.floor((event.clientY - rect.top) * image.naturalHeight / rect.height) });
-    });
-    image.addEventListener('keydown', event => {
-      const key = event.key === ' ' ? 'Space' : event.key;
-      if (['Enter', 'Backspace', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(key)) {
-        event.preventDefault(); browserCommand({ action: 'key', key });
-      } else if (key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
-        event.preventDefault(); browserCommand({ action: 'type', text: key });
-      }
-    });
-  }
-
   // ===== settings =====
   const GROUPS = [
     { title: 'Браузер', hint: 'Окно DeepSeek, прокси и ожидание ответа.', keys: ['HEADLESS', 'PROXY', 'RESPONSE_TIMEOUT', 'STABLE_DELAY', 'SEND_DELAY', 'BUSY_MAX_RETRIES', 'BUSY_RETRY_DELAY'] },
@@ -986,7 +937,6 @@
   }
 
   // ===== profiles =====
-  const maskProxy = (v) => { try { return new URL(v).host; } catch { return String(v).replace(/\/\/[^@/]*@/, '//'); } };
   async function reloadProfiles() {
     const p = await act('GET', '/api/profiles');
     if (p) { S.profiles = p; renderProfiles(); renderProjectTasks(); }
@@ -1005,6 +955,7 @@
   function profileRuntime(p, active) {
     const s = S.status;
     const opening = s.profileStarting?.includes(p.name);
+    if (s.loginRequired && s.loginProfile === p.name) return { label: 'требуется вход', action: active ? 'Открыт' : 'Активировать', disabled: !!active || !!opening, secondary: opening ? 'Отменить запуск' : 'Закрыть' };
     if (!active) return s.profileBrowsers?.[p.name]
       ? { label: opening ? 'запускается' : 'запущен', action: 'Активировать', disabled: !!opening, secondary: opening ? 'Отменить запуск' : 'Закрыть' }
       : { label: opening ? 'запускается' : 'не запущен', action: 'Активировать', disabled: !!opening, secondary: opening ? 'Отменить запуск' : 'Запустить' };
@@ -1049,7 +1000,7 @@
     instructions.value = settings.EXTRA_INSTRUCTIONS || '';
     const err = el('div', { class: 'e', role: 'alert' });
     const tags = el('div', { class: 'tags' });
-    if (settings.PROXY) tags.append(el('span', { class: 'tag', title: 'Прокси профиля', text: 'прокси ' + (settings.PROXY === '__DSA_SECRET__' ? 'настроен' : maskProxy(settings.PROXY)) }));
+    tags.append(el('span', { class: 'tag', title: 'Прокси профиля', text: 'прокси ' + (p.proxy || 'напрямую') }));
     const n = Object.keys(settings).length;
     tags.append(el('span', { class: 'tag', text: n ? n + ' ' + plural(n, 'переопределение', 'переопределения', 'переопределений') : 'настройки по умолчанию' }));
     const url = '/api/profiles/' + encodeURIComponent(p.name);
@@ -1472,7 +1423,6 @@
     window.addEventListener('beforeunload', (e) => { if (form.dirty) e.preventDefault(); });
     document.querySelectorAll('#nav > button').forEach((b) => b.addEventListener('click', () => show(b.dataset.view)));
     initGraphInput();
-    wireTestBrowser();
   }
 
   wire(); renderLegend(); renderStatus(); renderAgentChips(); renderTodos(); renderMessages(); renderSettings(); autoGrow();

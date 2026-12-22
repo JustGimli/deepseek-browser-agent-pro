@@ -336,19 +336,6 @@ input:disabled + .switch { opacity: .5; }
 .gnode:focus-visible { outline: none; }
 .gnode:focus-visible .card { stroke: var(--accent); stroke-width: 3; }
 
-/* ===== screenshot browser ===== */
-.test-browser-nav { display: flex; gap: 7px; padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--bg-1); }
-.test-browser-nav input { min-width: 0; flex: 1; font-family: var(--mono); }
-.test-browser-body { display: flex; flex-direction: column; min-height: 0; flex: 1; }
-.test-browser-stage { flex: 1; min-height: 0; overflow: auto; display: grid; place-items: start center; padding: 14px; background: var(--bg); }
-.test-browser-stage img { display: block; width: min(100%, 1100px); height: auto; cursor: crosshair; border: 1px solid var(--line-2); box-shadow: 0 12px 28px #0007; }
-.test-browser-stage p { align-self: center; color: var(--fg-2); text-align: center; padding: 20px; }
-.test-browser-input { display: grid; gap: 8px; padding: 12px 14px; border-top: 1px solid var(--line); background: var(--bg-1); }
-.test-browser-input > div { display: flex; flex-wrap: wrap; gap: 7px; }
-.test-browser-input input { min-width: 180px; flex: 1; }
-.test-browser-input label, #test-browser-status { color: var(--fg-2); font-size: 12px; }
-.test-browser-keys button { min-height: 30px; }
-@media (max-width: 700px) { .test-browser-nav { flex-wrap: wrap; } .test-browser-nav input { flex-basis: calc(100% - 170px); } }
 @media (max-width: 700px) {
   #graph-layout { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) minmax(165px, 30%); }
   #graph-detail { border-left: 0; border-top: 1px solid var(--line); padding: 12px; }
@@ -414,6 +401,7 @@ input:disabled + .switch { opacity: .5; }
 .path { font: 11.5px var(--mono); color: var(--fg-3); overflow-wrap: anywhere; }
 .tags { display: flex; gap: 6px; flex-wrap: wrap; }
 .tag { font: 12px var(--mono); border: 1px solid var(--line-2); background: var(--bg-2); color: var(--fg-2); border-radius: 5px; padding: 1px 7px; }
+.profile .tag { overflow-wrap: anywhere; }
 .profile details summary { cursor: pointer; color: var(--fg-2); font-size: 13px; }
 .profile details > div { display: grid; gap: 8px; margin-top: 8px; }
 

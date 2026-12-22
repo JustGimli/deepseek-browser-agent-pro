@@ -391,9 +391,9 @@ class DeepSeekBrowser {
 
     if (needsLogin) {
       if (this.config.HEADLESS) {
-        throw new Error('Login required — turn Headless off in Settings, log in once, then switch it back (the session is saved).');
+        throw new Error(`Login required for profile "${this.profileName}" — turn Headless off in Settings, log in once, then switch it back (the session is saved).`);
       }
-      logger.warn('Login required: log in to DeepSeek in the browser window, then click "I\'m logged in" in the panel.');
+      logger.warn(`Login required for profile "${this.profileName}": log in to DeepSeek in the browser window, then click "I'm logged in" in the panel.`);
       let onClose;
       const closed = new Promise((_, reject) => {
         onClose = () => reject(new Error('The browser was closed before login finished.'));

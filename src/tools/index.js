@@ -21,8 +21,8 @@ function registerTool(name, def) {
 // ─────────────────────────────────────────────
 //  Generate tool docs for the system prompt
 // ─────────────────────────────────────────────
-function getToolDescriptions() {
-  return Object.entries(TOOLS).map(([name, tool]) => {
+function getToolDescriptions(prefix = '') {
+  return Object.entries(TOOLS).filter(([name]) => name.startsWith(prefix)).map(([name, tool]) => {
     const paramLines = Object.entries(tool.parameters || {}).map(([pName, p]) =>
       `    - ${pName} (${p.type}${p.required ? ', REQUIRED' : ''}): ${p.description || ''}`
     ).join('\n');

@@ -42,7 +42,6 @@
     <div class="brand" aria-hidden="true"><span class="brand-mark">DS</span><span class="brand-name">Agent</span></div>
     <button data-view="chat" aria-current="page"><svg class="ico" aria-hidden="true"><use href="#i-chat"/></svg><span>Чат</span></button>
     <button data-view="graph"><svg class="ico" aria-hidden="true"><use href="#i-graph"/></svg><span>Граф</span></button>
-    <button data-view="browser"><svg class="ico" aria-hidden="true"><use href="#i-eye"/></svg><span>Тестовый браузер</span></button>
     <button data-view="tasks"><svg class="ico" aria-hidden="true"><use href="#i-board"/></svg><span>Задачи</span><b class="nav-count" id="nav-task-count"></b></button>
     <button data-view="settings"><svg class="ico" aria-hidden="true"><use href="#i-settings"/></svg><span>Настройки</span><i class="nav-dot" id="nav-settings-dot" hidden title="Есть несохранённые изменения"></i></button>
     <button data-view="profiles"><svg class="ico" aria-hidden="true"><use href="#i-profiles"/></svg><span>Профили</span></button>
@@ -127,36 +126,6 @@
             <div class="graph-tip">Перетаскивайте для сдвига · колесо — масштаб · выберите узел для подробностей</div>
           </div>
           <aside id="graph-detail" aria-label="Сведения об узле"></aside>
-        </div>
-      </section>
-
-      <section id="view-browser" class="view" aria-label="Тестовый браузер" hidden>
-        <form id="test-browser-nav" class="test-browser-nav">
-          <button type="button" data-browser-action="back" aria-label="Назад">←</button>
-          <button type="button" data-browser-action="forward" aria-label="Вперёд">→</button>
-          <button type="button" data-browser-action="reload" aria-label="Обновить">↻</button>
-          <label class="visually-hidden" for="test-browser-url">Адрес страницы</label>
-          <input id="test-browser-url" name="url" type="url" placeholder="https://example.com" required spellcheck="false">
-          <button type="submit" class="primary">Открыть</button>
-        </form>
-        <div class="test-browser-body">
-          <div class="test-browser-stage" id="test-browser-stage">
-            <img id="test-browser-image" width="1100" height="720" alt="Снимок тестовой страницы" role="button" aria-label="Снимок тестовой страницы: щёлкните по элементу; для клавиатуры используйте кнопки Tab и Enter" tabindex="0" hidden>
-            <p id="test-browser-placeholder">Введите адрес и откройте страницу. Клик по снимку передаёт фокус странице.</p>
-          </div>
-          <form id="test-browser-input" class="test-browser-input">
-            <label for="test-browser-text">Текст для ввода в выбранное поле</label>
-            <div><input id="test-browser-text" name="text" type="text" autocomplete="off" placeholder="Напишите текст…"><button type="submit">Ввести</button></div>
-            <div class="test-browser-keys">
-              <button type="button" data-browser-key="Enter">Enter</button>
-              <button type="button" data-browser-key="Tab">Tab</button>
-              <button type="button" data-browser-key="Backspace">Backspace</button>
-              <button type="button" data-browser-key="Escape">Esc</button>
-              <button type="button" data-browser-action="scroll" data-dy="-560">Прокрутить вверх</button>
-              <button type="button" data-browser-action="scroll" data-dy="560">Прокрутить вниз</button>
-            </div>
-            <p id="test-browser-status" role="status" aria-live="polite">Браузер запускается при первом открытии страницы.</p>
-          </form>
         </div>
       </section>
 
