@@ -1356,7 +1356,7 @@
     sending = true; autoGrow();
     const original = t.value;
     try {
-      const r = await act('POST', '/api/task', { text });
+      const r = await act('POST', '/api/task', { text, agentId: S.filter || undefined });
       if (!r) return;
       if (t.value === original) t.value = '';
       autoGrow(); scrollEnd();
@@ -1378,7 +1378,7 @@
       if (e.key === 'Escape' && S.status.busy && !document.querySelector('dialog[open]')) { e.preventDefault(); act('POST', '/api/stop'); }
     });
     $('btn-stop').addEventListener('click', () => act('POST', '/api/stop'));
-    $('btn-continue').addEventListener('click', () => act('POST', '/api/continue'));
+    $('btn-continue').addEventListener('click', () => act('POST', '/api/continue', { agentId: S.filter || undefined }));
     $('btn-new').addEventListener('click', async () => { if (await act('POST', '/api/new-chat')) showLiveChat(); });
     $('btn-live-chat').addEventListener('click', showLiveChat);
     $('btn-resume-chat').addEventListener('click', resumeSelectedChat);

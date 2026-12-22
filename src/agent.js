@@ -356,7 +356,10 @@ class DeepSeekAgent {
     if (!h) throw new Error('No such chat.');
     const localEntries = bundle?.messages?.filter(item => item.type === 'message' && item.role !== 'prompt' && typeof item.text === 'string') || [];
     if (!h.url && !localEntries.length && !bundle?.tasks?.length) throw new Error('This chat has no saved URL or local conversation to continue.');
-    if (h.url) await this.browser._navigate(h.url); else await this.browser.newChat();
+    if (h.url) {
+      await this.browser._navigate(h.url);
+      if (this.browser.page.url() !== h.url) throw new Error('Could not reopen the saved DeepSeek chat.');
+    } else await this.browser.newChat();
     this.conversation = new ConversationManager(this.config);
     // shortcut: the last 12,000 characters are carried into a new DeepSeek chat; summarize longer histories if needed.
     this._resumeContext = h.url ? null : [
@@ -676,7 +679,9 @@ class DeepSeekAgent {
     ].join('\n');
     const first = this.conversation.buildFirstMessage(task, this._getWorkingDirListing(), this.options.subagentInfo);
     logger.success('New chat started with summary.');
-    return this.browser.sendMessage(first, { signal: this._ctrl.signal });
+    const sent = await this.browser.sendMessage(first, { signal: this._ctrl.signal });
+    if (linkKind === 'continuation') emit('chat_cleanup', { id: previousChatId, projectDir: this.config.WORKING_DIR });
+    return sent;
   }
 
   _showContext(step) {

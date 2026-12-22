@@ -183,9 +183,12 @@ test('editing the active profile relaunches on PROXY change and is refused while
   assert.ok(agent.calls.some(c => c[0] === 'restart'));
 });
 
-test('a browser that failed to start does not block the restart, but tasks get a clear 409', async () => {
+test('a closed main browser restarts before accepting a new task', async () => {
   agent.ready = false;
-  assert.equal((await call('POST', '/api/task', { body: { text: 'x' } })).status, 409);
+  agent.calls.length = 0;
+  assert.equal((await call('POST', '/api/task', { body: { text: 'x' } })).value.starting, true);
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(agent.calls.slice(0, 2), [['restart'], ['run', 'x']]);
   assert.equal((await call('POST', '/api/profiles/default/activate')).ok, true);
   agent.ready = true;
   await new Promise(r => setTimeout(r, 20));
@@ -328,12 +331,12 @@ test('continuing the main chat transfers a paused subagent to a free profile', a
   let complete;
   const completion = new Promise(resolve => { complete = resolve; });
   agent.continueSubagentFromHistory = bundle => { finish({ bundle }); return { profile: 'target-free', completion }; };
-  const result = await call('POST', '/api/task', { body: { text: 'Продолжить' } });
+  const result = await call('POST', '/api/task', { body: { text: 'Продолжить', agentId: 'sub-1' } });
   assert.equal(result.value.profile, 'target-free');
   const { bundle } = await transferred;
   assert.equal(bundle.chat.id, id);
   assert.equal((await call('POST', '/api/task', { body: { text: 'Продолжить' } })).status, 409);
   complete({ chatId: 'chat-target-free' });
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal((await call('GET', `/api/chats/${id}`)).value.chat.transferredTo, 'chat-target-free');
+  assert.equal((await call('GET', `/api/chats/${id}`)).status, 404);
 });

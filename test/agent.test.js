@@ -29,6 +29,12 @@ test('a chat without a DeepSeek URL continues from its local messages in a fresh
   assert.equal(agent._resumeContext, null);
 });
 
+test('resume refuses a saved chat when navigation stayed on another page', async () => {
+  const agent = new Agent();
+  agent.browser = { _navigate: async () => {}, page: { url: () => 'https://chat.deepseek.com/' } };
+  await assert.rejects(agent.resume({ id: 'old', title: 'Old', url: 'https://chat.deepseek.com/a/chat/s/old' }), /Could not reopen/);
+});
+
 test('paused chat handoff sends every saved non-error message in a fresh chat', async () => {
   const agent = new Agent();
   const originalChatId = agent.chatId;
@@ -77,6 +83,22 @@ test('paused subagent handoff keeps its role and parent link on another profile'
   assert.equal(spawnArgs[6], 'implementer');
   assert.match(spawnArgs[0], /Read file A.*File B is next.*last unfinished action/s);
   assert.doesNotMatch(spawnArgs[0], /Error: timeout/);
+});
+
+test('context handoff removes the old chat only after the new prompt is sent', async t => {
+  const { bus } = require('../src/events');
+  const agent = new Agent();
+  agent._ctrl = new AbortController();
+  agent._chatTask = 'Original task';
+  agent._taskId = 'original-step';
+  const oldId = agent.chatId;
+  const cleaned = [];
+  const onEvent = event => { if (event.type === 'chat_cleanup') cleaned.push(event.id); };
+  bus.on('event', onEvent);
+  t.after(() => bus.off('event', onEvent));
+  agent.browser = { newChat: async () => {}, sendMessage: async () => { assert.deepEqual(cleaned, []); } };
+  await agent._newChatWith('Summary of completed work');
+  assert.deepEqual(cleaned, [oldId]);
 });
 
 test('stop during a tool prevents feedback and further tool execution', async t => {

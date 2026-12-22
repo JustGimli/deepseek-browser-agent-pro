@@ -65,3 +65,25 @@ test('local app window connects to the in-process panel', async t => {
   await reopened.waitForSelector('#conn-chip.ok');
   await reopened.getByText('window event').waitFor();
 });
+
+test('completed context rollover leaves only the destination chat', async t => {
+  const { ProjectStore } = require('../src/projectStore');
+  const dir = fs.mkdtempSync(path.join(home, 'rollover-project-'));
+  config.WORKING_DIR = dir;
+  const store = new ProjectStore({ home });
+  store.recordEvent(dir, { type: 'chat', id: 'old', status: 'done' });
+  store.recordEvent(dir, { type: 'chat', id: 'new', status: 'running' });
+  store.recordEvent(dir, { type: 'task', id: 'old-task', chatId: 'old' });
+  store.recordEvent(dir, { type: 'task', id: 'new-task', chatId: 'new' });
+  store.recordEvent(dir, { type: 'link', from: 'old-task', to: 'new-task', kind: 'continuation' });
+  store.recordEvent(dir, { type: 'chat', id: 'transferred-old', status: 'stopped', transferredTo: 'new' });
+  const agent = { getHistory: () => [], publishStatus() {} };
+  const panel = await desktop.start(agent, { projectStore: store });
+  t.after(() => panel.close());
+  assert.equal(store.getChat(dir, 'old'), null, 'startup removes an older completed rollover chat');
+  assert.equal(store.getChat(dir, 'transferred-old'), null, 'startup removes an already transferred chat');
+  assert.ok(store.getChat(dir, 'new'));
+  store.recordEvent(dir, { type: 'chat', id: 'second-old', status: 'done' });
+  emit('chat_cleanup', { id: 'second-old', projectDir: dir });
+  assert.equal(store.getChat(dir, 'second-old'), null, 'successful handoff cleanup removes a chat immediately');
+});

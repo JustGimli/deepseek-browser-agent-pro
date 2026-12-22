@@ -137,6 +137,23 @@ const settingsView = () => ({ values: profiles.publicValues(), schema: profiles.
 /** In-process controller. Persist events before notifying any UI subscriber. */
 async function start(agent, opts = {}) {
   const projectStore = opts.projectStore || new ProjectStore();
+  const cleanupRolledChats = dir => {
+    const data = projectStore.snapshot(dir);
+    const tasks = new Map(data.tasks.map(task => [task.id, task]));
+    for (const chat of data.chats) {
+      if (chat.transferredTo && chat.status !== 'running' && data.chats.some(next => next.id === chat.transferredTo)) projectStore.deleteChat(dir, chat.id);
+    }
+    for (const link of data.links.filter(link => link.kind === 'continuation')) {
+      const old = tasks.get(link.from), next = tasks.get(link.to);
+      if (old?.chatId && next?.chatId && old.chatId !== next.chatId &&
+          data.chats.some(chat => chat.id === old.chatId && chat.status === 'done') &&
+          data.chats.some(chat => chat.id === next.chatId)) projectStore.deleteChat(dir, old.chatId);
+    }
+  };
+  for (const project of projectStore.listProjects()) {
+    try { cleanupRolledChats(project.path); }
+    catch (err) { logger.warn(`Old chat cleanup failed for ${project.name}: ${err.message}`); }
+  }
   let state = newState(projectStore.snapshot(config.WORKING_DIR));
   let switching = false;
   const clients = new Set();
@@ -163,6 +180,15 @@ async function start(agent, opts = {}) {
   const currentProjectId = () => projectStore.projectId(config.WORKING_DIR);
   const onEvent = ev => {
     const dir = ev.projectDir || config.WORKING_DIR;
+    if (ev.type === 'chat_cleanup') {
+      try {
+        if (projectStore.deleteChat(dir, ev.id)) {
+          if (projectStore.projectId(dir) === currentProjectId()) resetState();
+          else broadcast({ type: 'projects', projects: projectsView() });
+        }
+      } catch (err) { broadcast({ type: 'storage_error', error: err.message, ts: Date.now() }); }
+      return;
+    }
     try { projectStore.recordEvent(dir, ev); }
     catch (err) { broadcast({ type: 'storage_error', error: err.message, ts: Date.now() }); return; }
     if (projectStore.projectId(dir) === currentProjectId()) { collect(state, ev); broadcast(ev); }
@@ -210,22 +236,22 @@ async function start(agent, opts = {}) {
 
   const isPaused = name => profiles.list().profiles.some(profile => profile.name === name && Date.parse(profile.pauseUntil) > Date.now());
   const transfers = new Set();
-  const pausedChatForContinue = () => projectStore.listChats(config.WORKING_DIR).find(chat =>
+  const pausedChatForContinue = agentId => projectStore.listChats(config.WORKING_DIR).find(chat =>
     !chat.archivedAt && !chat.transferredTo && !transfers.has(chat.id) && chat.status !== 'done' && isPaused(chat.profile) &&
-    (chat.profile === profiles.activeName() || chat.agentId !== 'main'));
+    (agentId ? chat.agentId === agentId : chat.profile === profiles.activeName() || (chat.agentId && chat.agentId !== 'main')));
   const transferPausedChat = (chat, message) => {
     if (transfers.has(chat.id)) throw new HttpError(409, 'This chat is already being transferred.');
     const bundle = projectStore.chatBundle(config.WORKING_DIR, chat.id);
     if (!bundle?.messages.some(item => item.type === 'message' && item.role !== 'prompt' && !item.isError)) throw new HttpError(409, 'This chat has no messages to transfer.');
-    if (chat.agentId !== 'main') {
+    if (chat.agentId && chat.agentId !== 'main') {
       let handoff;
       try { handoff = agent.continueSubagentFromHistory(bundle); }
       catch (err) { throw new HttpError(409, err.message); }
       transfers.add(chat.id);
-      logger.warn(`Profile "${chat.profile}" is paused. Continuing subagent on "${handoff.profile}".`);
+      logger.warn(`Continuing subagent chat from "${chat.profile}" on "${handoff.profile}".`);
       handoff.completion.then(result => {
-        if (result.chatId) emit('chat', { id: chat.id, transferredTo: result.chatId });
         if (bundle.tasks.at(-1)?.id && result.taskId) emit('link', { from: bundle.tasks.at(-1).id, to: result.taskId, kind: 'failover' });
+        if (result.chatId) emit('chat_cleanup', { id: chat.id, projectDir: bundle.project.path });
       }).catch(err => logger.error(`Subagent transfer failed: ${err.message}`)).finally(() => transfers.delete(chat.id));
       return { ok: true, transferring: true, profile: handoff.profile };
     }
@@ -245,10 +271,21 @@ async function start(agent, opts = {}) {
       }
       profilesChanged();
       agent.continueFromHistory(bundle, message).then(() => {
-        if (agent.chatId) emit('chat', { id: chat.id, transferredTo: agent.chatId });
+        if (agent.chatId) emit('chat_cleanup', { id: chat.id, projectDir: bundle.project.path });
       }).catch(err => logger.error(`Transferred chat failed: ${err.message}`)).finally(() => transfers.delete(chat.id));
     }).catch(err => { transfers.delete(chat.id); logger.error(`Chat transfer failed: ${err.message}`); });
     return { ok: true, transferring: true, profile: target.name };
+  };
+  const restartThenContinue = message => {
+    const previousId = agent.chatId;
+    const bundle = previousId && projectStore.chatBundle(config.WORKING_DIR, previousId);
+    background('Browser restart', async () => {
+      await agent.restartBrowser();
+      if (bundle && agent.chatId !== previousId) await agent.resume(bundle.chat, bundle);
+      const task = message ? agent.run(message) : agent.continue();
+      task.catch(err => logger.error(`Task failed: ${err.message}`));
+    });
+    return { ok: true, starting: true };
   };
 
   // ── Desktop commands ──
@@ -264,12 +301,12 @@ async function start(agent, opts = {}) {
       notRestarting();
       const continuing = /^(?:продолж(?:ить|ай|и)|continue)(?:\b|\s|[.!?]|$)/i.test(text);
       if (continuing && transfers.size) throw new HttpError(409, 'Chat transfer is already in progress.');
-      const pausedChat = continuing && pausedChatForContinue();
+      const pausedChat = continuing && pausedChatForContinue(body.agentId);
       if (pausedChat) {
         idleOnly();
         return sendJson(200, transferPausedChat(pausedChat, text));
       }
-      if (agent.ready === false) throw new HttpError(409, 'The browser is not running — fix the error in the log, then change a setting or switch the profile to restart it.');
+      if (agent.ready === false) return sendJson(200, restartThenContinue(text));
       if (agent.mainBusy ?? agent.busy) { agent.queue(text); return sendJson(200, { queued: true }); }
       agent.run(text).catch(err => logger.error(`Task failed: ${err.message}`));
       return sendJson(200, { queued: false });
@@ -278,9 +315,9 @@ async function start(agent, opts = {}) {
     if (route('POST', '/api/continue')) {
       idleOnly();
       if (transfers.size) throw new HttpError(409, 'Chat transfer is already in progress.');
-      const pausedChat = pausedChatForContinue();
+      const pausedChat = pausedChatForContinue(body.agentId);
       if (pausedChat) return sendJson(200, transferPausedChat(pausedChat));
-      if (agent.ready === false) throw new HttpError(409, 'The browser is not running.');
+      if (agent.ready === false) return sendJson(200, restartThenContinue());
       agent.continue().catch(err => logger.error(`Task failed: ${err.message}`));
       return sendJson(200, { ok: true });
     }
@@ -343,7 +380,7 @@ async function start(agent, opts = {}) {
       const bundle = projectStore.chatBundle(config.WORKING_DIR, cm[1]);
       if (!chat.url && !bundle.messages.some(item => item.type === 'message' && item.role !== 'prompt') && !bundle.tasks.length) throw new HttpError(409, 'This chat has no saved URL or local conversation to continue.');
       if (chat.profile && !profiles.list().profiles.some(profile => profile.name === chat.profile)) throw new HttpError(409, `The recorded profile ${chat.profile} no longer exists.`);
-      if (chat.profile && isPaused(chat.profile)) return sendJson(200, transferPausedChat(chat));
+      if ((chat.agentId && chat.agentId !== 'main') || (chat.profile && isPaused(chat.profile))) return sendJson(200, transferPausedChat(chat));
       await resetThen(() => exclusive(async () => {
         if (chat.profile && chat.profile !== profiles.activeName()) {
           profiles.activate(chat.profile);
