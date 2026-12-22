@@ -336,7 +336,26 @@ test('continuing the main chat transfers a paused subagent to a free profile', a
   const { bundle } = await transferred;
   assert.equal(bundle.chat.id, id);
   assert.equal((await call('POST', '/api/task', { body: { text: 'Продолжить' } })).status, 409);
-  complete({ chatId: 'chat-target-free' });
+  emit('chat', { id: 'chat-target-free', agentId: 'sub-2', profile: 'target-free', status: 'done' });
+  emit('message', { chatId: 'chat-target-free', agentId: 'sub-2', role: 'response', text: 'Work continued' });
+  complete({ chatId: 'chat-target-free', status: 'done' });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal((await call('GET', `/api/chats/${id}`)).status, 404);
+});
+
+test('Continue for a missing selected subagent never starts the main agent', async () => {
+  const before = agent.calls.length;
+  assert.equal((await call('POST', '/api/continue', { body: { agentId: 'sub-missing' } })).status, 409);
+  assert.equal(agent.calls.length, before);
+});
+
+test('Continue on the main chat ignores an unrelated paused subagent', async () => {
+  const profiles = require('../src/profiles');
+  profiles.create('unrelated-paused');
+  profiles.pause('unrelated-paused', new Date(Date.now() + 60_000).toISOString());
+  emit('chat', { id: 'unrelated-chat', agentId: 'sub-old', profile: 'unrelated-paused', status: 'stopped' });
+  emit('message', { chatId: 'unrelated-chat', role: 'user', text: 'Old task' });
+  const before = agent.calls.length;
+  assert.equal((await call('POST', '/api/continue')).ok, true);
+  assert.deepEqual(agent.calls.slice(before), [['continue']]);
 });

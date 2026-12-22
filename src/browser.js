@@ -338,17 +338,19 @@ class DeepSeekBrowser {
 
   // ── Navigation ─────────────────────────────────────────────────────────────
 
-  async _navigate(url) {
+  async _navigate(url, { strict = false } = {}) {
     try {
       await this.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
       await this.page.waitForTimeout(1_500);
       this._rememberChatUrl();
     } catch (err) {
       logger.warn(`Navigation warning: ${err.message}`);
+      if (strict) throw err;
     }
   }
 
   async newChat() {
+    const previousUrl = this.page.url();
     this.chatUrl = null;
     // Try clicking the "New Chat" button in the sidebar
     for (const sel of SEL.newChat) {
@@ -357,14 +359,17 @@ class DeepSeekBrowser {
         if (el && await el.isVisible()) {
           await el.click();
           await this.page.waitForTimeout(1_000);
-          logger.dim('Started new chat session');
-          return;
+          if (this.page.url() !== previousUrl || !/\/a\/chat\/s\//.test(previousUrl)) {
+            logger.dim('Started new chat session');
+            return;
+          }
         }
       } catch {}
     }
 
     // Fallback: navigate to home which usually opens a fresh chat
-    await this._navigate(this.config.DEEPSEEK_URL);
+    await this._navigate(this.config.DEEPSEEK_URL, { strict: true });
+    if (/\/a\/chat\/s\//.test(previousUrl) && this.page.url() === previousUrl) throw new Error('DeepSeek did not open a new chat.');
     logger.dim('Navigated to DeepSeek home (new chat)');
   }
 
@@ -389,7 +394,9 @@ class DeepSeekBrowser {
     });
     signal?.throwIfAborted();
 
-    if (await needsLogin()) {
+    const loginRequired = await needsLogin();
+    signal?.throwIfAborted();
+    if (loginRequired) {
       if (this.config.HEADLESS) {
         throw new Error(`Login required for profile "${this.profileName}" — turn Headless off in Settings, log in once, then switch it back (the session is saved).`);
       }
@@ -446,14 +453,17 @@ class DeepSeekBrowser {
 
   async _restoreChat(signal) {
     if (!this.chatUrl || !this.page || this.page.isClosed?.()) return false;
+    const expectedUrl = this.chatUrl;
     const current = this.page.url();
-    if (current === this.chatUrl) return true;
+    if (current === expectedUrl) return true;
     for (let attempt = 0; attempt < 2; attempt++) {
       await this._ensureLoggedIn(signal);
       this._checkAbort(signal);
-      await this._navigate(this.chatUrl);
+      await this._navigate(expectedUrl);
       this._checkAbort(signal);
-      if (this.page.url() === this.chatUrl) {
+      const restored = this.page.url() === expectedUrl;
+      this.chatUrl = expectedUrl;
+      if (restored) {
         logger.dim('Reopened previous DeepSeek chat');
         return true;
       }

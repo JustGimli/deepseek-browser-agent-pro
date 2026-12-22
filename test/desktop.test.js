@@ -75,6 +75,7 @@ test('completed context rollover leaves only the destination chat', async t => {
   store.recordEvent(dir, { type: 'chat', id: 'new', status: 'running' });
   store.recordEvent(dir, { type: 'task', id: 'old-task', chatId: 'old' });
   store.recordEvent(dir, { type: 'task', id: 'new-task', chatId: 'new' });
+  store.recordEvent(dir, { type: 'message', chatId: 'new', role: 'response', text: 'Work continued' });
   store.recordEvent(dir, { type: 'link', from: 'old-task', to: 'new-task', kind: 'continuation' });
   store.recordEvent(dir, { type: 'chat', id: 'transferred-old', status: 'stopped', transferredTo: 'new' });
   const agent = { getHistory: () => [], publishStatus() {} };
@@ -84,6 +85,22 @@ test('completed context rollover leaves only the destination chat', async t => {
   assert.equal(store.getChat(dir, 'transferred-old'), null, 'startup removes an already transferred chat');
   assert.ok(store.getChat(dir, 'new'));
   store.recordEvent(dir, { type: 'chat', id: 'second-old', status: 'done' });
-  emit('chat_cleanup', { id: 'second-old', projectDir: dir });
+  emit('chat_cleanup', { id: 'second-old', to: 'new', projectDir: dir });
   assert.equal(store.getChat(dir, 'second-old'), null, 'successful handoff cleanup removes a chat immediately');
+});
+
+test('storage failure is reported without freezing live chat events', async t => {
+  const { ProjectStore } = require('../src/projectStore');
+  const dir = fs.mkdtempSync(path.join(home, 'storage-error-project-'));
+  config.WORKING_DIR = dir;
+  const store = new ProjectStore({ home });
+  store.recordEvent = () => { throw new Error('disk full'); };
+  const panel = await desktop.start({ getHistory: () => [], publishStatus() {} }, { projectStore: store });
+  t.after(() => panel.close());
+  const seen = [];
+  panel.subscribe(event => seen.push(event));
+  emit('chat', { id: 'live-chat', title: 'Still visible', status: 'running' });
+  assert.ok(seen.some(event => event.type === 'storage_error' && /disk full/.test(event.error)));
+  assert.ok(seen.some(event => event.type === 'chat' && event.id === 'live-chat'));
+  assert.ok(panel.subscribe(() => {}).chats.some(chat => chat.id === 'live-chat'));
 });

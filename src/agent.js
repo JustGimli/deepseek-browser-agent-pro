@@ -71,6 +71,7 @@ class DeepSeekAgent {
       this._closingAfterMainExit = true;
       this.ready = false;
       this.stop();
+      if (this.options.subagentInfo) return;
       for (const run of this._projectRuns.values()) run.controller.abort();
       for (const opening of this._openingProfiles.values()) opening.controller.abort();
       Promise.all([...this._browsers.values()].map(item => item.close())).catch(error => logger.error(`Closing profiles: ${error.message}`));
@@ -322,6 +323,7 @@ class DeepSeekAgent {
     await this.browser.newChat();
     this.conversation = new ConversationManager(this.config);
     this._resumeContext = null;
+    this._pendingCleanupChatId = null;
     this.chatId = `chat-${Date.now().toString(36)}-${++chatCounter}`;
     this._taskId = null;
     this._chatTask = null;
@@ -472,6 +474,10 @@ class DeepSeekAgent {
       // Record the AI response in conversation history
       this.conversation.addAssistantMessage(rawResponse);
       logger.rawResponse(rawResponse);
+      if (this._pendingCleanupChatId) {
+        emit('chat_cleanup', { id: this._pendingCleanupChatId, to: this.chatId, projectDir: this.config.WORKING_DIR });
+        this._pendingCleanupChatId = null;
+      }
 
       // Parse the response
       let parsed = parseResponse(rawResponse);
@@ -606,11 +612,7 @@ class DeepSeekAgent {
     }
     const projected = this.conversation.estimatedTokens + Math.ceil(msg.length / 3);
     if (projected / this.config.CONTEXT_LIMIT >= this.config.CONTEXT_ROLLOVER) {
-      try { return await this._rollover(msg); }
-      catch (err) {
-        this._ctrl.signal.throwIfAborted();
-        logger.warn(`Rollover failed (${err.message}) — continuing in the same chat`);
-      }
+      return this._rollover(msg);
     }
     this._ctrl.signal.throwIfAborted();
     return this.browser.sendMessage(msg, { signal: this._ctrl.signal });
@@ -620,17 +622,25 @@ class DeepSeekAgent {
   async _rollover(pendingMsg) {
     this._ctrl.signal.throwIfAborted();
     logger.warn(`Context ≥ ${Math.round(this.config.CONTEXT_ROLLOVER * 100)}% — summarizing and moving to a new chat...`);
-    await this.browser.sendMessage(
-      'CONTEXT HANDOFF. Do NOT call any tools. Write a compact plain-text summary of this whole conversation ' +
-      'so a fresh chat can continue seamlessly: 1) the user\'s goal, 2) what is done (files created/changed, ' +
-      'commands run, results), 3) current state and known problems/errors, 4) exact remaining steps, ' +
-      '5) important paths, names and decisions.',
-      { signal: this._ctrl.signal }
-    );
-    const summary = await this.browser.waitForResponse(true, { signal: this._ctrl.signal });
-    this._ctrl.signal.throwIfAborted();
-    if (summary) logger.rawResponse(summary);
-    if (!summary || summary.trim().length < 50) throw new Error('empty summary');
+    let summary;
+    try {
+      await this.browser.sendMessage(
+        'CONTEXT HANDOFF. Do NOT call any tools. Write a compact plain-text summary of this whole conversation ' +
+        'so a fresh chat can continue seamlessly: 1) the user\'s goal, 2) what is done (files created/changed, ' +
+        'commands run, results), 3) current state and known problems/errors, 4) exact remaining steps, ' +
+        '5) important paths, names and decisions.',
+        { signal: this._ctrl.signal }
+      );
+      summary = await this.browser.waitForResponse(true, { signal: this._ctrl.signal });
+      this._ctrl.signal.throwIfAborted();
+      if (!summary || summary.trim().length < 50) throw new Error('empty summary');
+      logger.rawResponse(summary);
+    } catch (err) {
+      this._ctrl.signal.throwIfAborted();
+      if (!['RATE_LIMIT', 'RESPONSE_TIMEOUT'].includes(err.code) && err.message !== 'empty summary') throw err;
+      logger.warn(`DeepSeek summary unavailable (${err.message}) — using local progress in a fresh chat.`);
+      summary = this.localSummary((this._chatTask || '').replace(/^↪ /, ''));
+    }
 
     return this._newChatWith('SUMMARY OF THE PREVIOUS CHAT (it ran out of context — continue from here, do not redo finished work):\n' + summary, pendingMsg, 'continuation');
   }
@@ -658,18 +668,7 @@ class DeepSeekAgent {
     this._ctrl.signal.throwIfAborted();
     const previousChatId = this.chatId;
     const previousTaskId = this._taskId;
-    if (previousTaskId) emit('task', { id: previousTaskId, agentId: this.id, chatId: previousChatId, status: 'done' });
-    emit('chat', { id: previousChatId, agentId: this.id, profile: this.profileName, status: 'done' });
-    this.chatId = `chat-${Date.now().toString(36)}-${++chatCounter}`;
-    this._taskId = `task-${Date.now().toString(36)}-${++taskCounter}`;
-    this.conversation = new ConversationManager(this.config);
     const original    = (this._chatTask || '').replace(/^↪ /, '');
-    this._chatTask    = '↪ ' + original; // history marks the continuation chat
-    emit('chat', { id: this.chatId, agentId: this.id, title: this._chatTask, profile: this.profileName, status: 'running' });
-    emit('task', { id: this._taskId, chatId: this.chatId, agentId: this.id, agentLabel: this.label, profile: this.profileName, role: this.role, projectTaskId: this.options.projectTaskId || null, title: this._chatTask, status: 'running' });
-    if (previousTaskId) emit('link', { from: previousTaskId, to: this._taskId, kind: linkKind });
-    this._setState('running');
-
     const task = [
       'ORIGINAL TASK: ' + (original || '(see summary)'),
       '',
@@ -677,10 +676,21 @@ class DeepSeekAgent {
       '',
       pendingMsg ? 'LATEST MESSAGE TO RESPOND TO:\n' + pendingMsg : 'Continue from here, do not redo finished steps.',
     ].join('\n');
-    const first = this.conversation.buildFirstMessage(task, this._getWorkingDirListing(), this.options.subagentInfo);
-    logger.success('New chat started with summary.');
+    const nextConversation = new ConversationManager(this.config);
+    const first = nextConversation.buildFirstMessage(task, this._getWorkingDirListing(), this.options.subagentInfo);
     const sent = await this.browser.sendMessage(first, { signal: this._ctrl.signal });
-    if (linkKind === 'continuation') emit('chat_cleanup', { id: previousChatId, projectDir: this.config.WORKING_DIR });
+    if (previousTaskId) emit('task', { id: previousTaskId, agentId: this.id, chatId: previousChatId, status: 'done' });
+    emit('chat', { id: previousChatId, agentId: this.id, profile: this.profileName, status: 'done' });
+    this.chatId = `chat-${Date.now().toString(36)}-${++chatCounter}`;
+    this._taskId = `task-${Date.now().toString(36)}-${++taskCounter}`;
+    this.conversation = nextConversation;
+    this._chatTask = '↪ ' + original; // history marks the continuation chat
+    emit('chat', { id: this.chatId, agentId: this.id, title: this._chatTask, profile: this.profileName, status: 'running' });
+    emit('task', { id: this._taskId, chatId: this.chatId, agentId: this.id, agentLabel: this.label, profile: this.profileName, role: this.role, projectTaskId: this.options.projectTaskId || null, title: this._chatTask, status: 'running' });
+    if (previousTaskId) emit('link', { from: previousTaskId, to: this._taskId, kind: linkKind });
+    this._setState('running');
+    logger.success('New chat started with summary.');
+    if (linkKind === 'continuation') this._pendingCleanupChatId = previousChatId;
     return sent;
   }
 

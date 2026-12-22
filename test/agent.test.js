@@ -85,7 +85,7 @@ test('paused subagent handoff keeps its role and parent link on another profile'
   assert.doesNotMatch(spawnArgs[0], /Error: timeout/);
 });
 
-test('context handoff removes the old chat only after the new prompt is sent', async t => {
+test('context handoff removes the old chat only after the new chat answers', async t => {
   const { bus } = require('../src/events');
   const agent = new Agent();
   agent._ctrl = new AbortController();
@@ -96,9 +96,57 @@ test('context handoff removes the old chat only after the new prompt is sent', a
   const onEvent = event => { if (event.type === 'chat_cleanup') cleaned.push(event.id); };
   bus.on('event', onEvent);
   t.after(() => bus.off('event', onEvent));
-  agent.browser = { newChat: async () => {}, sendMessage: async () => { assert.deepEqual(cleaned, []); } };
+  agent.browser = { newChat: async () => {}, sendMessage: async () => { assert.deepEqual(cleaned, []); }, waitForResponse: async () => 'Done.', page: { url: () => '' } };
   await agent._newChatWith('Summary of completed work');
+  assert.deepEqual(cleaned, []);
+  await agent.run('Continue');
   assert.deepEqual(cleaned, [oldId]);
+});
+
+test('rate limit during context summary opens a fresh chat with local progress', async () => {
+  const agent = new Agent();
+  agent._ctrl = new AbortController();
+  agent._chatTask = 'Inspect the project';
+  agent._taskId = 'previous-step';
+  const sent = [];
+  let newChats = 0;
+  agent.browser = {
+    newChat: async () => { newChats++; },
+    sendMessage: async text => { sent.push(text); },
+    waitForResponse: async () => { throw Object.assign(new Error('DeepSeek rate limit'), { code: 'RATE_LIMIT' }); },
+  };
+  await agent._rollover('Continue after file B');
+  assert.equal(newChats, 1);
+  assert.equal(sent.length, 2, 'pending work is sent only to the new chat');
+  assert.match(sent[1], /LOCAL|TOOL CALLS SO FAR/);
+  assert.match(sent[1], /Continue after file B/);
+});
+
+test('a failed send to the new chat keeps the previous chat and its local history', async () => {
+  const agent = new Agent();
+  agent._ctrl = new AbortController();
+  agent._chatTask = 'Inspect the project';
+  agent._taskId = 'previous-step';
+  agent.conversation.buildFollowUpMessage('Check file A');
+  const previous = { chatId: agent.chatId, taskId: agent._taskId, history: agent.conversation };
+  agent.browser = {
+    newChat: async () => {},
+    sendMessage: async () => { throw Object.assign(new Error('DeepSeek rate limit'), { code: 'RATE_LIMIT' }); },
+  };
+  await assert.rejects(agent._newChatWith('Local progress'), /rate limit/);
+  assert.equal(agent.chatId, previous.chatId);
+  assert.equal(agent._taskId, previous.taskId);
+  assert.equal(agent.conversation, previous.history);
+  assert.equal(agent._pendingCleanupChatId, undefined);
+});
+
+test('closing a subagent browser does not try to close the main browser pool', () => {
+  const browser = {};
+  const agent = new Agent({ browser, subagentInfo: { index: 1, total: 1 } });
+  agent._running = true;
+  agent._ctrl = new AbortController();
+  assert.doesNotThrow(() => browser.onMainPageClosed());
+  assert.equal(agent._ctrl.signal.aborted, true);
 });
 
 test('stop during a tool prevents feedback and further tool execution', async t => {

@@ -228,6 +228,40 @@ test('login wait is cancelled by Stop and leaves no pending confirmation', async
   assert.equal(b.context.listenerCount('close'), 0);
 });
 
+test('Stop during login detection never installs a login waiter', async () => {
+  const controller = new AbortController();
+  const b = new Browser();
+  b.page = { waitForTimeout: async () => {}, evaluate: async () => { controller.abort(); return true; } };
+  await assert.rejects(b._ensureLoggedIn(controller.signal), { name: 'AbortError' });
+  assert.equal(Browser.resolveLogin(), false);
+});
+
+test('a redirected restored chat does not replace the expected chat URL', async () => {
+  const b = new Browser();
+  const expected = 'https://chat.deepseek.com/a/chat/s/expected';
+  let url = 'https://chat.deepseek.com/';
+  b.chatUrl = expected;
+  b.page = { url: () => url, isClosed: () => false };
+  b._ensureLoggedIn = async () => {};
+  b._navigate = async () => { url = 'https://chat.deepseek.com/a/chat/s/other'; b.chatUrl = url; };
+  await assert.rejects(b._restoreChat(), /Could not reopen/);
+  assert.equal(b.chatUrl, expected);
+});
+
+test('newChat reports a failed fallback navigation', async () => {
+  const b = new Browser();
+  b.page = { url: () => 'https://chat.deepseek.com/a/chat/s/old', $: async () => null,
+    goto: async () => { throw new Error('network unavailable'); } };
+  await assert.rejects(b.newChat(), /network unavailable/);
+});
+
+test('newChat refuses to reuse the current chat after a home redirect', async () => {
+  const b = new Browser();
+  b.page = { url: () => 'https://chat.deepseek.com/a/chat/s/old', $: async () => null,
+    goto: async () => {}, waitForTimeout: async () => {} };
+  await assert.rejects(b.newChat(), /did not open a new chat/);
+});
+
 test('suspension message pauses the profile until its stated date', async t => {
   const profiles = require('../src/profiles');
   const oldPause = profiles.pause;

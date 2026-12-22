@@ -139,7 +139,7 @@ class SubagentPool {
         });
         if (run.worker?._hitIterationLimit) throw Object.assign(new Error('Subagent reached its iteration limit.'), { code: 'MAX_ITERATIONS' });
         if (parentTaskId && run.worker?._taskId) emit('link', { from: run.worker._taskId, to: parentTaskId, kind: 'result' });
-        return details ? { result, chatId: run.worker?.chatId || null, taskId: run.worker?._taskId || null } : result;
+        return details ? { result, chatId: run.worker?.chatId || null, taskId: run.worker?._taskId || null, status: run.worker?._abort ? 'stopped' : 'done' } : result;
       } catch (err) {
         // Never repeat arbitrary tool/logic failures: the previous attempt may already
         // have changed files or external state. Fail over only for transient transport/UI failures.
