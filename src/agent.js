@@ -292,7 +292,7 @@ class DeepSeekAgent {
     return this.run([message, 'Continue from the last unfinished action. Do not redo completed steps; check the current state before changing files.'].filter(Boolean).join('\n\n'));
   }
 
-  continueSubagentFromHistory(bundle) {
+  continueSubagentFromHistory(bundle, reservedProfiles = []) {
     if (!this._subagentPool) throw new Error('Subagent pool is not ready.');
     const task = bundle.tasks.at(-1);
     const entries = bundle.messages.filter(item => item.type === 'message' && item.role !== 'prompt' && !item.isError && typeof item.text === 'string');
@@ -304,8 +304,8 @@ class DeepSeekAgent {
       ...entries.map(item => JSON.stringify({ role: item.role, agent: item.agentId, tool: item.name, phase: item.phase, text: item.text })),
       'Continue from the last unfinished action. Do not redo completed steps; check the current state before changing files.',
     ].join('\n\n');
-    const [spec] = this._subagentPool.assignTasks([{ task: handoff, role: task.role || 'implementer' }]);
-    return { profile: spec.profile, completion: this._subagentPool.spawn(spec.task, 0, 1, null, spec.profile, parentTaskId, spec.role, task.projectTaskId, true) };
+    const [spec] = this._subagentPool.assignTasks([{ task: handoff, role: task.role || 'implementer' }], { reservedProfiles });
+    return { profile: spec.profile, completion: this._subagentPool.spawn(spec.task, 0, 1, null, spec.profile, parentTaskId, spec.role, task.projectTaskId, true, false) };
   }
 
   get mainBusy() { return this._running; }

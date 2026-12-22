@@ -100,6 +100,30 @@ test('failover gives up after SUBAGENT_RETRIES and surfaces the error', async t 
   assert.equal(new Set(sent.map(([tab]) => tab)).size, 3);
 });
 
+test('a transferred subagent reports an account rate limit for another profile', async t => {
+  setup(t);
+  const { pool, sent } = fakePool([[rateLimit()], ['must not run']]);
+  await assert.rejects(pool.spawn('task', 0, 1, null, undefined, null, 'implementer', null, true, false), err =>
+    err.code === 'RATE_LIMIT' && err.safeToRetryProfile === true && !!err.failedChatId);
+  assert.equal(new Set(sent.map(([tab]) => tab)).size, 1);
+});
+
+test('closing a failed worker tab does not cancel its rate-limit failover', async t => {
+  setup(t, 1);
+  let opened = 0;
+  const pool = new SubagentPool({ rateLimiter: null, openTab: async () => {
+    const index = ++opened;
+    const tab = {
+      page: { url: () => '', close: async () => tab.onMainPageClosed?.() },
+      sendMessage: async () => {}, waitForResponse: async () => index === 1 ? Promise.reject(rateLimit()) : 'Done.',
+      newChat: async () => {}, _clickStop: async () => {},
+    };
+    return tab;
+  } });
+  assert.equal(await pool.spawn('task', 0, 1), 'Done.');
+  assert.equal(opened, 2);
+});
+
 test('subagent does not repeat a non-transient failure that may follow side effects', async t => {
   setup(t, 2);
   const { pool, sent } = fakePool([[new Error('invalid task state')], ['must not run']]);
@@ -255,6 +279,13 @@ test('paused profiles are skipped by rotation and rejected when selected explici
   assert.equal(pool.assignTasks(['task'])[0].profile, 'free');
   assert.throws(() => pool.assignTasks([{ task: 'task', profile: 'paused' }]), /paused/);
   await assert.rejects(pool.spawn('task', 0, 1, null, 'paused'), /paused/);
+});
+
+test('a profile rejected for rate limiting cannot be selected again as the active fallback', () => {
+  const profileStore = { activeName: () => 'active', list: () => ({ profiles: [{ name: 'active' }, { name: 'other' }] }) };
+  const pool = new SubagentPool({ rateLimiter: null }, { profileStore });
+  assert.equal(pool.assignTasks(['task'], { reservedProfiles: ['other'] })[0].profile, 'active');
+  assert.throws(() => pool.assignTasks(['task'], { reservedProfiles: ['other', 'active'] }), /no available profile/);
 });
 
 test('a free default profile is assigned even when another batch task has no profile', () => {

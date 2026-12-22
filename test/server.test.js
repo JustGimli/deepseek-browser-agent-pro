@@ -343,6 +343,33 @@ test('continuing the main chat transfers a paused subagent to a free profile', a
   assert.equal((await call('GET', `/api/chats/${id}`)).status, 404);
 });
 
+test('a transferred subagent retries on another profile when the first account is rate limited', async () => {
+  const id = 'chat-rate-limited-source';
+  emit('chat', { id, agentId: 'sub-rate-limited', profile: 'source-child', title: 'Inspect file C', status: 'stopped' });
+  emit('message', { chatId: id, agentId: 'sub-rate-limited', role: 'user', text: 'Inspect file C' });
+  const calls = [];
+  let complete;
+  const completion = new Promise(resolve => { complete = resolve; });
+  agent.continueSubagentFromHistory = (bundle, reserved) => {
+    calls.push({ bundle, reserved: reserved?.slice() });
+    return calls.length === 1
+      ? { profile: 'limited-profile', completion: Promise.reject(Object.assign(new Error('DeepSeek rate limit'), { code: 'RATE_LIMIT', safeToRetryProfile: true, failedChatId: 'failed-transfer-chat' })) }
+      : { profile: 'free-profile', completion };
+  };
+  const result = await call('POST', '/api/continue', { body: { agentId: 'sub-rate-limited' } });
+  assert.equal(result.value.profile, 'limited-profile');
+  emit('chat', { id: 'failed-transfer-chat', agentId: 'sub-limited', profile: 'limited-profile', status: 'error' });
+  emit('message', { chatId: 'failed-transfer-chat', agentId: 'sub-limited', role: 'prompt', text: 'Attempt that hit the limit' });
+  emit('chat', { id: 'successful-transfer-chat', agentId: 'sub-free', profile: 'free-profile', status: 'done' });
+  emit('message', { chatId: 'successful-transfer-chat', agentId: 'sub-free', role: 'response', text: 'Completed on another profile' });
+  complete({ status: 'done', chatId: 'successful-transfer-chat' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls.map(call => call.reserved), [undefined, ['limited-profile']]);
+  assert.equal(calls[1].bundle.chat.id, id);
+  assert.equal((await call('GET', `/api/chats/${id}`)).status, 404);
+  assert.equal((await call('GET', '/api/chats/failed-transfer-chat')).status, 404);
+});
+
 test('Continue for a missing selected subagent never starts the main agent', async () => {
   const before = agent.calls.length;
   assert.equal((await call('POST', '/api/continue', { body: { agentId: 'sub-missing' } })).status, 409);

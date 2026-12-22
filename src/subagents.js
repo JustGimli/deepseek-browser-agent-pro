@@ -55,7 +55,7 @@ class SubagentPool {
     const active = this.profileStore.activeName();
     const available = this.profileStore.list().profiles;
     const names = available.map(p => p.name);
-    const activePaused = available.find(p => p.name === active)?.pauseUntil;
+    const activePaused = available.find(p => p.name === active)?.pauseUntil || reservedProfiles.includes(active);
     const known = new Set(names);
     for (const [name, limiter] of this._profileLimiters) {
       if (known.has(name)) continue;
@@ -113,16 +113,16 @@ class SubagentPool {
    * replaced by a new worker in a fresh tab and chat, which gets the original task plus a
    * local progress summary — up to SUBAGENT_RETRIES times, with doubling backoff.
    */
-  async spawn(task, index, total, signal, profileName = this.profileStore.activeName(), parentTaskId = null, role = 'implementer', projectTaskId = null, details = false) {
+  async spawn(task, index, total, signal, profileName = this.profileStore.activeName(), parentTaskId = null, role = 'implementer', projectTaskId = null, details = false, retryRateLimit = true) {
     if (this.profileStore.list().profiles.find(p => p.name === profileName)?.pauseUntil) throw new Error(`profile is paused: ${profileName}`);
     const reserved = profileName !== this.profileStore.activeName();
     if (reserved && this._reservedProfiles.has(profileName)) throw new Error(`profile is already assigned to another running task: ${profileName}`);
     if (reserved) this._reservedProfiles.add(profileName);
-    try { return await this._spawn(task, index, total, signal, profileName, parentTaskId, role, projectTaskId, details); }
+    try { return await this._spawn(task, index, total, signal, profileName, parentTaskId, role, projectTaskId, details, retryRateLimit); }
     finally { if (reserved) this._reservedProfiles.delete(profileName); }
   }
 
-  async _spawn(task, index, total, signal, profileName, parentTaskId, role, projectTaskId, details) {
+  async _spawn(task, index, total, signal, profileName, parentTaskId, role, projectTaskId, details, retryRateLimit) {
     this._syncLimits();
     if (signal?.aborted) throw new Error('Stopped before start.');
     let current = task, previousTaskId = null, progress = '';
@@ -141,6 +141,11 @@ class SubagentPool {
         if (parentTaskId && run.worker?._taskId) emit('link', { from: run.worker._taskId, to: parentTaskId, kind: 'result' });
         return details ? { result, chatId: run.worker?.chatId || null, taskId: run.worker?._taskId || null, status: run.worker?._abort ? 'stopped' : 'done' } : result;
       } catch (err) {
+        if (err.code === 'RATE_LIMIT' && !retryRateLimit) {
+          err.safeToRetryProfile = !signal?.aborted && !run.worker?._abort && !run.worker?._unsafeToolAttempted;
+          err.failedChatId = run.worker?.chatId || null;
+          throw err;
+        }
         // Never repeat arbitrary tool/logic failures: the previous attempt may already
         // have changed files or external state. Fail over only for transient transport/UI failures.
         if (signal?.aborted || run.worker?._abort || run.worker?._unsafeToolAttempted || !isRetryable(err) || attempt >= this.config.SUBAGENT_RETRIES) throw err;
@@ -219,6 +224,7 @@ class SubagentPool {
       return await logger.withContext({ agentId: id, index: index + 1, total, role, projectTaskId }, () => worker.run(task));
     } finally {
       signal?.removeEventListener('abort', onAbort);
+      worker._closingAfterMainExit = true;
       if (ownBrowser) await ownBrowser.close().catch(() => {});
       else try { await tab.page.close(); } catch {}
     }

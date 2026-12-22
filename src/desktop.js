@@ -261,9 +261,22 @@ async function start(agent, opts = {}) {
       catch (err) { throw new HttpError(409, err.message); }
       transfers.add(chat.id);
       logger.warn(`Continuing subagent chat from "${chat.profile}" on "${handoff.profile}".`);
-      handoff.completion.then(result => {
+      const attempted = [handoff.profile];
+      const failedChats = [];
+      const finish = async current => {
+        try { return await current.completion; }
+        catch (err) {
+          if (err.code !== 'RATE_LIMIT' || !err.safeToRetryProfile) throw err;
+          if (err.failedChatId) failedChats.push(err.failedChatId);
+          const next = agent.continueSubagentFromHistory(bundle, attempted);
+          attempted.push(next.profile);
+          logger.warn(`DeepSeek limited profile "${current.profile}" — continuing the subagent on "${next.profile}".`);
+          return finish(next);
+        }
+      };
+      finish(handoff).then(result => {
         if (bundle.tasks.at(-1)?.id && result.taskId) emit('link', { from: bundle.tasks.at(-1).id, to: result.taskId, kind: 'failover' });
-        if (result.status === 'done' && result.chatId) emit('chat_cleanup', { id: chat.id, to: result.chatId, projectDir: bundle.project.path });
+        if (result.status === 'done' && result.chatId) for (const id of [chat.id, ...failedChats]) emit('chat_cleanup', { id, to: result.chatId, projectDir: bundle.project.path });
       }).catch(err => logger.error(`Subagent transfer failed: ${err.message}`)).finally(() => transfers.delete(chat.id));
       return { ok: true, transferring: true, profile: handoff.profile };
     }
