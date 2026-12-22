@@ -29,6 +29,56 @@ test('a chat without a DeepSeek URL continues from its local messages in a fresh
   assert.equal(agent._resumeContext, null);
 });
 
+test('paused chat handoff sends every saved non-error message in a fresh chat', async () => {
+  const agent = new Agent();
+  const originalChatId = agent.chatId;
+  const sent = [];
+  agent.browser = {
+    sendMessage: async text => sent.push(text),
+    waitForResponse: async () => 'Continued.',
+    page: { url: () => '' },
+  };
+  const bundle = { chat: { title: 'Original task' }, messages: [
+    { type: 'message', role: 'user', text: 'Start here' },
+    { type: 'message', role: 'prompt', text: 'Internal prompt' },
+    { type: 'message', role: 'tool', phase: 'result', text: 'Error: unavailable', isError: true },
+    { type: 'message', role: 'response', text: 'Read complete; next inspect file B' },
+    { type: 'log', level: 'error', text: 'Browser failed' },
+  ] };
+  assert.equal(await agent.continueFromHistory(bundle, 'Продолжить'), 'Continued.');
+  assert.equal(agent.chatId, originalChatId, 'the destination keeps its new chat ID');
+  assert.match(sent[0], /Start here.*Read complete; next inspect file B.*Продолжить/s);
+  assert.match(sent[0], /last unfinished action/);
+  assert.doesNotMatch(sent[0], /Internal prompt|Error: unavailable|Browser failed/);
+  assert.equal(agent._resumeContext, null);
+});
+
+test('paused subagent handoff keeps its role and parent link on another profile', async () => {
+  const agent = new Agent();
+  let spawnArgs;
+  agent._subagentPool = {
+    assignTasks: specs => [{ ...specs[0], profile: 'worker-free' }],
+    spawn: async (...args) => { spawnArgs = args; return { chatId: 'continued-chat' }; },
+  };
+  const bundle = {
+    tasks: [{ id: 'old-task', role: 'implementer', title: 'Inspect file B' }],
+    links: [{ kind: 'spawn', from: 'parent-task', to: 'old-task' }],
+    messages: [
+      { type: 'message', role: 'user', text: 'Read file A' },
+      { type: 'message', role: 'tool', text: 'Error: timeout', isError: true },
+      { type: 'message', role: 'response', text: 'File B is next' },
+    ],
+  };
+  const handoff = agent.continueSubagentFromHistory(bundle);
+  assert.equal(handoff.profile, 'worker-free');
+  assert.deepEqual(await handoff.completion, { chatId: 'continued-chat' });
+  assert.equal(spawnArgs[4], 'worker-free');
+  assert.equal(spawnArgs[5], 'parent-task');
+  assert.equal(spawnArgs[6], 'implementer');
+  assert.match(spawnArgs[0], /Read file A.*File B is next.*last unfinished action/s);
+  assert.doesNotMatch(spawnArgs[0], /Error: timeout/);
+});
+
 test('stop during a tool prevents feedback and further tool execution', async t => {
   const agent = new Agent();
   const sent = [];

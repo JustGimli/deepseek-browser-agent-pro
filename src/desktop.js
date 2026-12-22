@@ -208,6 +208,49 @@ async function start(agent, opts = {}) {
   const background = (what, fn) =>
     exclusive(fn).catch(err => logger.error(`${what} failed: ${err.message}. Fix it in Settings/Profiles — that restarts the browser.`));
 
+  const isPaused = name => profiles.list().profiles.some(profile => profile.name === name && Date.parse(profile.pauseUntil) > Date.now());
+  const transfers = new Set();
+  const pausedChatForContinue = () => projectStore.listChats(config.WORKING_DIR).find(chat =>
+    !chat.archivedAt && !chat.transferredTo && !transfers.has(chat.id) && chat.status !== 'done' && isPaused(chat.profile) &&
+    (chat.profile === profiles.activeName() || chat.agentId !== 'main'));
+  const transferPausedChat = (chat, message) => {
+    if (transfers.has(chat.id)) throw new HttpError(409, 'This chat is already being transferred.');
+    const bundle = projectStore.chatBundle(config.WORKING_DIR, chat.id);
+    if (!bundle?.messages.some(item => item.type === 'message' && item.role !== 'prompt' && !item.isError)) throw new HttpError(409, 'This chat has no messages to transfer.');
+    if (chat.agentId !== 'main') {
+      let handoff;
+      try { handoff = agent.continueSubagentFromHistory(bundle); }
+      catch (err) { throw new HttpError(409, err.message); }
+      transfers.add(chat.id);
+      logger.warn(`Profile "${chat.profile}" is paused. Continuing subagent on "${handoff.profile}".`);
+      handoff.completion.then(result => {
+        if (result.chatId) emit('chat', { id: chat.id, transferredTo: result.chatId });
+        if (bundle.tasks.at(-1)?.id && result.taskId) emit('link', { from: bundle.tasks.at(-1).id, to: result.taskId, kind: 'failover' });
+      }).catch(err => logger.error(`Subagent transfer failed: ${err.message}`)).finally(() => transfers.delete(chat.id));
+      return { ok: true, transferring: true, profile: handoff.profile };
+    }
+    const available = profiles.list().profiles.filter(profile => profile.name !== chat.profile && !(Date.parse(profile.pauseUntil) > Date.now()));
+    const target = available.find(profile => profile.name === profiles.activeName()) || available[0];
+    if (!target) throw new HttpError(409, 'No available profile to continue this chat.');
+    transfers.add(chat.id);
+    logger.warn(`Profile "${chat.profile}" is paused. Transferring chat to "${target.name}".`);
+    exclusive(async () => {
+      if (target.name === profiles.activeName()) {
+        if (!agent.ready) await agent.restartBrowser();
+        await agent.newChat();
+      } else {
+        await agent.startProfile(target.name);
+        profiles.activate(target.name);
+        await agent.restartBrowser();
+      }
+      profilesChanged();
+      agent.continueFromHistory(bundle, message).then(() => {
+        if (agent.chatId) emit('chat', { id: chat.id, transferredTo: agent.chatId });
+      }).catch(err => logger.error(`Transferred chat failed: ${err.message}`)).finally(() => transfers.delete(chat.id));
+    }).catch(err => { transfers.delete(chat.id); logger.error(`Chat transfer failed: ${err.message}`); });
+    return { ok: true, transferring: true, profile: target.name };
+  };
+
   // ── Desktop commands ──
   async function api(m, url, body) {
     const { pathname } = url;
@@ -219,6 +262,13 @@ async function start(agent, opts = {}) {
       const text = typeof body.text === 'string' ? body.text.trim() : '';
       if (!text) throw new HttpError(400, 'text is required');
       notRestarting();
+      const continuing = /^(?:продолж(?:ить|ай|и)|continue)(?:\b|\s|[.!?]|$)/i.test(text);
+      if (continuing && transfers.size) throw new HttpError(409, 'Chat transfer is already in progress.');
+      const pausedChat = continuing && pausedChatForContinue();
+      if (pausedChat) {
+        idleOnly();
+        return sendJson(200, transferPausedChat(pausedChat, text));
+      }
       if (agent.ready === false) throw new HttpError(409, 'The browser is not running — fix the error in the log, then change a setting or switch the profile to restart it.');
       if (agent.mainBusy ?? agent.busy) { agent.queue(text); return sendJson(200, { queued: true }); }
       agent.run(text).catch(err => logger.error(`Task failed: ${err.message}`));
@@ -227,6 +277,9 @@ async function start(agent, opts = {}) {
     if (route('POST', '/api/stop')) { agent.stop(); return sendJson(200, { ok: true }); }
     if (route('POST', '/api/continue')) {
       idleOnly();
+      if (transfers.size) throw new HttpError(409, 'Chat transfer is already in progress.');
+      const pausedChat = pausedChatForContinue();
+      if (pausedChat) return sendJson(200, transferPausedChat(pausedChat));
       if (agent.ready === false) throw new HttpError(409, 'The browser is not running.');
       agent.continue().catch(err => logger.error(`Task failed: ${err.message}`));
       return sendJson(200, { ok: true });
@@ -290,6 +343,7 @@ async function start(agent, opts = {}) {
       const bundle = projectStore.chatBundle(config.WORKING_DIR, cm[1]);
       if (!chat.url && !bundle.messages.some(item => item.type === 'message' && item.role !== 'prompt') && !bundle.tasks.length) throw new HttpError(409, 'This chat has no saved URL or local conversation to continue.');
       if (chat.profile && !profiles.list().profiles.some(profile => profile.name === chat.profile)) throw new HttpError(409, `The recorded profile ${chat.profile} no longer exists.`);
+      if (chat.profile && isPaused(chat.profile)) return sendJson(200, transferPausedChat(chat));
       await resetThen(() => exclusive(async () => {
         if (chat.profile && chat.profile !== profiles.activeName()) {
           profiles.activate(chat.profile);

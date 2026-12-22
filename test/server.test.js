@@ -282,3 +282,58 @@ test('/api/dirs lists folders and /api/workdir switches the folder', async () =>
   assert.equal((await call('POST', '/api/workdir', { body: { path: path.join(sub, 'a') } })).status, 409);
   agent.busy = false;
 });
+
+test('typing continue transfers a paused chat to an available profile', async () => {
+  const profiles = require('../src/profiles');
+  const until = new Date(Date.now() + 60_000).toISOString();
+  profiles.create('source-paused');
+  profiles.create('target-free');
+  profiles.activate('source-paused');
+  profiles.pause('source-paused', until);
+  profiles.pause('default', until);
+  const id = 'chat-paused-transfer';
+  emit('chat', { id, agentId: 'main', profile: 'source-paused', title: 'Inspect the project', status: 'stopped' });
+  emit('message', { chatId: id, agentId: 'main', role: 'user', text: 'Inspect file A' });
+  emit('message', { chatId: id, agentId: 'main', role: 'tool', phase: 'result', text: 'Error: busy', isError: true });
+  emit('message', { chatId: id, agentId: 'main', role: 'response', text: 'File A checked; file B is next' });
+  agent.ready = false;
+  let finish;
+  const transferred = new Promise(resolve => { finish = resolve; });
+  agent.continueFromHistory = async (bundle, text) => finish({ bundle, text });
+  try {
+    const result = await call('POST', '/api/task', { body: { text: 'Продолжить' } });
+    assert.equal(result.value.transferring, true);
+    assert.equal(result.value.profile, 'target-free');
+    const { bundle, text } = await transferred;
+    assert.equal(text, 'Продолжить');
+    assert.equal(bundle.chat.id, id);
+    assert.equal(profiles.activeName(), 'target-free');
+    assert.deepEqual(agent.calls.slice(-2), [['startProfile', 'target-free'], ['restart']]);
+  } finally {
+    agent.ready = true;
+    profiles.pause('default', new Date(0).toISOString());
+    profiles.activate('default');
+  }
+});
+
+test('continuing the main chat transfers a paused subagent to a free profile', async () => {
+  const profiles = require('../src/profiles');
+  profiles.create('source-child');
+  profiles.pause('source-child', new Date(Date.now() + 60_000).toISOString());
+  const id = 'chat-paused-child';
+  emit('chat', { id, agentId: 'sub-1', profile: 'source-child', title: 'Inspect file B', status: 'stopped' });
+  emit('message', { chatId: id, agentId: 'sub-1', role: 'user', text: 'Inspect file B' });
+  let finish;
+  const transferred = new Promise(resolve => { finish = resolve; });
+  let complete;
+  const completion = new Promise(resolve => { complete = resolve; });
+  agent.continueSubagentFromHistory = bundle => { finish({ bundle }); return { profile: 'target-free', completion }; };
+  const result = await call('POST', '/api/task', { body: { text: 'Продолжить' } });
+  assert.equal(result.value.profile, 'target-free');
+  const { bundle } = await transferred;
+  assert.equal(bundle.chat.id, id);
+  assert.equal((await call('POST', '/api/task', { body: { text: 'Продолжить' } })).status, 409);
+  complete({ chatId: 'chat-target-free' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await call('GET', `/api/chats/${id}`)).value.chat.transferredTo, 'chat-target-free');
+});

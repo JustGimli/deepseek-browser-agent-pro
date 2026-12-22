@@ -282,6 +282,31 @@ class DeepSeekAgent {
     return this.run('Continue the previous task from exactly where you stopped. Do not redo finished steps.');
   }
 
+  /** Continue a paused profile's saved conversation in this profile's fresh chat. */
+  continueFromHistory(bundle, message) {
+    const entries = bundle.messages.filter(item => item.type === 'message' && item.role !== 'prompt' && !item.isError && typeof item.text === 'string');
+    if (!entries.length) throw new Error('The previous chat has no messages to transfer.');
+    this._chatTask = bundle.chat.title;
+    this._resumeContext = entries.map(item => JSON.stringify({ role: item.role, agent: item.agentId, tool: item.name, phase: item.phase, text: item.text })).join('\n');
+    return this.run([message, 'Continue from the last unfinished action. Do not redo completed steps; check the current state before changing files.'].filter(Boolean).join('\n\n'));
+  }
+
+  continueSubagentFromHistory(bundle) {
+    if (!this._subagentPool) throw new Error('Subagent pool is not ready.');
+    const task = bundle.tasks.at(-1);
+    const entries = bundle.messages.filter(item => item.type === 'message' && item.role !== 'prompt' && !item.isError && typeof item.text === 'string');
+    if (!task || !entries.length) throw new Error('The previous subagent has no task or messages to transfer.');
+    const parentTaskId = bundle.links.find(link => link.to === task.id && ['spawn', 'failover'].includes(link.kind))?.from || null;
+    const handoff = [
+      'ORIGINAL TASK: ' + task.title,
+      'LOCAL HISTORY OF THE PREVIOUS SUBAGENT CHAT:',
+      ...entries.map(item => JSON.stringify({ role: item.role, agent: item.agentId, tool: item.name, phase: item.phase, text: item.text })),
+      'Continue from the last unfinished action. Do not redo completed steps; check the current state before changing files.',
+    ].join('\n\n');
+    const [spec] = this._subagentPool.assignTasks([{ task: handoff, role: task.role || 'implementer' }]);
+    return { profile: spec.profile, completion: this._subagentPool.spawn(spec.task, 0, 1, null, spec.profile, parentTaskId, spec.role, task.projectTaskId, true) };
+  }
+
   get mainBusy() { return this._running; }
   get busy() { return this._running || this._projectRuns.size > 0; }
 
