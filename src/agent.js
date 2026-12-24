@@ -7,6 +7,7 @@ const path                         = require('path');
 const config                       = require('./config');
 const logger                       = require('./logger');
 const DeepSeekBrowser              = require('./browser');
+const ApiBrowser                   = require('./apiBrowser');
 const profiles                     = require('./profiles');
 const workdir                      = require('./workdir');
 const { emit, setStatus }          = require('./events');
@@ -30,6 +31,8 @@ let chatCounter = 0;
 let taskCounter = 0;
 const RETRY_SAFE_TOOLS = new Set(['read_file', 'list_directory', 'find_files', 'search_in_files', 'git_status', 'git_diff', 'git_log', 'read_url', 'todo_write', 'project_task_list']);
 
+const browserClass = (settings, Browser = DeepSeekBrowser) => settings.PROVIDER === 'api' ? ApiBrowser : Browser;
+
 function loadHistory() {
   try { return JSON.parse(fs.readFileSync(HISTORY_FILE, 'utf8')); } catch { return []; }
 }
@@ -43,8 +46,8 @@ class DeepSeekAgent {
     this.config       = options.runtimeConfig || config;
     this.profileName  = options.profileName || profiles.activeName();
     this.chatId       = options.chatId || `chat-${Date.now().toString(36)}-${++chatCounter}`;
-    this.browser      = options.browser || new DeepSeekBrowser(this.config, { profileName: this.profileName, publishStatus: !options.subagentInfo });
     this.Browser      = options.Browser || DeepSeekBrowser;
+    this.browser      = options.browser || new (browserClass(this.config, this.Browser))(this.config, { profileName: this.profileName, publishStatus: !options.subagentInfo });
     this._browsers    = options.subagentInfo ? null : new Map([[this.profileName, this.browser]]);
     this._openingProfiles = new Map();
     this.conversation = new ConversationManager(this.config);
@@ -92,7 +95,8 @@ class DeepSeekAgent {
     if (opening) return opening.promise;
     const existing = this._browsers.get(name);
     if (existing?.context) return Promise.resolve(existing);
-    const browser = new this.Browser(profiles.runtime(name), { profileName: name, publishStatus: false });
+    const settings = profiles.runtime(name);
+    const browser = new (browserClass(settings, this.Browser))(settings, { profileName: name, publishStatus: false });
     browser.rateLimiter = this._subagentPool?._limiterFor(name, browser.config);
     this._browsers.set(name, browser);
     this._watchBrowser(browser);
@@ -125,7 +129,7 @@ class DeepSeekAgent {
     this.starting = true;
     if (!this.options.subagentInfo) this.publishStatus();
     // Bound before launching: if the launch fails (login, locked profile), restartBrowser() can recover later.
-    if (!this.options.subagentInfo && this.browser instanceof DeepSeekBrowser) this.browser.config = profiles.runtime(this.profileName);
+    if (!this.options.subagentInfo && (this.browser instanceof DeepSeekBrowser || this.browser instanceof ApiBrowser)) this.browser.config = profiles.runtime(this.profileName);
     web.bind(this.browser);
     this._subagentPool = new SubagentPool(this.browser);
     this._subagentPool.config = this.config;
@@ -151,10 +155,17 @@ class DeepSeekAgent {
       await web.closeWeb();
       const name = profiles.activeName();
       const sameProfile = name === this.profileName;
+      const settings = profiles.runtime(name);
+      const Browser = browserClass(settings, this.Browser);
       if (name !== this.profileName) {
         let next = this._browsers.get(name);
+        if (next && !(next instanceof Browser)) {
+          await next.close();
+          this._browsers.delete(name);
+          next = null;
+        }
         if (!next) {
-          next = new this.Browser(profiles.runtime(name), { profileName: name });
+          next = new Browser(settings, { profileName: name });
           this._browsers.set(name, next);
           this._watchBrowser(next);
         }
@@ -168,10 +179,23 @@ class DeepSeekAgent {
         else if (!next.context) await next.launch();
         await next.page?.bringToFront?.().catch(() => {});
       } else {
-        this.browser.config = profiles.runtime(name);
-        await this.browser.relaunch();
+        if ((Browser === ApiBrowser) !== (this.browser instanceof ApiBrowser)) {
+          await this.browser.close();
+          this.browser = new Browser(settings, { profileName: name });
+          this._browsers.set(name, this.browser);
+          this._watchBrowser(this.browser);
+          if (this._subagentPool) {
+            this._subagentPool.mainBrowser = this.browser;
+            this._subagentPool._syncLimits();
+          }
+          await this.browser.launch();
+        } else {
+          this.browser.config = settings;
+          await this.browser.relaunch();
+        }
         this.browser.abort = false;
       }
+      web.bind(this.browser);
       if (sameProfile && this.browser.chatUrl) await this.browser._restoreChat();
       else await this.newChat();
       this.ready = true;
@@ -357,21 +381,22 @@ class DeepSeekAgent {
     const h = ref && typeof ref === 'object' ? ref : typeof ref === 'string' ? history.find(item => item.id === ref) : history[ref];
     if (!h) throw new Error('No such chat.');
     const localEntries = bundle?.messages?.filter(item => item.type === 'message' && item.role !== 'prompt' && typeof item.text === 'string') || [];
-    if (!h.url && !localEntries.length && !bundle?.tasks?.length) throw new Error('This chat has no saved URL or local conversation to continue.');
-    if (h.url) {
+    const url = this.browser instanceof ApiBrowser ? null : h.url;
+    if (!url && !localEntries.length && !bundle?.tasks?.length) throw new Error('This chat has no saved URL or local conversation to continue.');
+    if (url) {
       await this.browser._navigate(h.url);
       if (this.browser.page.url() !== h.url) throw new Error('Could not reopen the saved DeepSeek chat.');
     } else await this.browser.newChat();
     this.conversation = new ConversationManager(this.config);
     // shortcut: the last 12,000 characters are carried into a new DeepSeek chat; summarize longer histories if needed.
-    this._resumeContext = h.url ? null : [
-      ...(bundle.tasks || []).map(task => `Task (${task.status}): ${task.title || task.id}`),
+    this._resumeContext = url ? null : [
+      ...(bundle?.tasks || []).map(task => `Task (${task.status}): ${task.title || task.id}`),
       ...localEntries.map(item => `${item.role || 'message'}: ${item.text}`),
     ].join('\n\n').slice(-12_000);
     this.chatId = h.id || `chat-${Date.now().toString(36)}-${++chatCounter}`;
     this._taskId = null;
-    this.conversation.primed    = !!h.url;
-    this.conversation.baseChars = h.url ? h.chars || 0 : 0;
+    this.conversation.primed    = !!url;
+    this.conversation.baseChars = url ? h.chars || 0 : 0;
     this._chatTask = h.title;
     this._inbox.length = 0;
     if (h.dir && fs.existsSync(h.dir) && fs.statSync(h.dir).isDirectory()) {

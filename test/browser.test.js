@@ -228,6 +228,57 @@ test('login wait is cancelled by Stop and leaves no pending confirmation', async
   assert.equal(b.context.listenerCount('close'), 0);
 });
 
+test('a subagent that reaches sign-in while waiting pauses for login and restores its chat', async () => {
+  const b = new Browser();
+  let url = 'https://chat.deepseek.com/sign_in';
+  let restored = false;
+  b._sent = true;
+  b.chatUrl = 'https://chat.deepseek.com/a/chat/s/worker';
+  b.config = { ...b.config, STABLE_DELAY: 0, RESPONSE_TIMEOUT: 1000 };
+  b.page = { url: () => url, waitForTimeout: async () => {} };
+  b._ensureLoggedIn = async () => { url = b.chatUrl; };
+  b._restoreChat = async () => { restored = true; return true; };
+  b._handleServerBusy = async () => false;
+  b._hitLimit = async () => false;
+  b._getMessageCount = async () => 1;
+  b._extractLastMessage = async () => 'Work complete.';
+  b._isGenerating = async () => false;
+  assert.equal(await b.waitForResponse(), 'Work complete.');
+  assert.equal(restored, true);
+});
+
+test('a redirected sign-in page is handled before searching for the chat input', async () => {
+  const b = new Browser();
+  let url = 'https://chat.deepseek.com/sign_in';
+  const input = {};
+  b.page = { url: () => url };
+  b._ensureLoggedIn = async () => { url = 'https://chat.deepseek.com/a/chat/s/worker'; };
+  b._restoreChat = async () => true;
+  b._tryFindInput = async () => ({ el: input });
+  assert.equal((await b._findInput()).el, input);
+});
+
+test('opening a subagent tab exposes its login requirement to the panel', async () => {
+  const { EventEmitter } = require('node:events');
+  const b = new Browser();
+  b.profileName = 'worker-login';
+  let loggedIn = false;
+  const page = Object.assign(new EventEmitter(), {
+    addInitScript: async () => {}, goto: async () => {}, waitForTimeout: async () => {},
+    url: () => loggedIn ? 'https://chat.deepseek.com/' : 'https://chat.deepseek.com/sign_in',
+    evaluate: async () => !loggedIn, close: async () => {},
+  });
+  b.context = Object.assign(new EventEmitter(), { newPage: async () => page });
+  const opening = b.openTab();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(require('../src/events').getStatus().loginProfile, 'worker-login');
+  loggedIn = true;
+  assert.equal(Browser.resolveLogin('worker-login'), true);
+  const tab = await opening;
+  assert.equal(tab.page, page);
+  assert.equal(require('../src/events').getStatus().loginRequired, false);
+});
+
 test('Stop during login detection never installs a login waiter', async () => {
   const controller = new AbortController();
   const b = new Browser();

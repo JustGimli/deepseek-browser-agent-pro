@@ -4,6 +4,7 @@
 const config               = require('./config');
 const profiles             = require('./profiles');
 const DeepSeekBrowser      = require('./browser');
+const ApiBrowser           = require('./apiBrowser');
 const logger                = require('./logger');
 const { RateLimiter }      = require('./rateLimiter');
 const { emit }             = require('./events');
@@ -14,7 +15,7 @@ const { setTimeout: sleep } = require('node:timers/promises');
 let counter = 0; // global subagent counter: ids are sub-1, sub-2, ...
 
 function isRetryable(err) {
-  if (err?.code === 'RATE_LIMIT' || err?.code === 'ECONNRESET' || err?.code === 'ETIMEDOUT') return true;
+  if (['RATE_LIMIT', 'LOGIN_EXPIRED', 'ECONNRESET', 'ETIMEDOUT'].includes(err?.code)) return true;
   return /rate limit|too many requests|timed? out|timeout|server.*(?:busy|unavailable)|(?:page|browser|target).*(?:closed|crash)/i.test(err?.message || '');
 }
 
@@ -178,14 +179,14 @@ class SubagentPool {
         openBrowser.config.WORKING_DIR = this.config.WORKING_DIR;
         openBrowser.rateLimiter = this._limiterFor(profileName, openBrowser.config);
       }
-      tab = await (openBrowser || this.mainBrowser).openTab();
+      tab = await (openBrowser || this.mainBrowser).openTab({ signal });
       if (signal?.aborted) {
         try { await tab.page.close(); } catch {}
         throw new Error('Stopped.');
       }
     } else {
       const runtimeConfig = this.profileStore.runtime(profileName);
-      ownBrowser = new this.Browser(runtimeConfig, { profileName, publishStatus: false });
+      ownBrowser = new (runtimeConfig.PROVIDER === 'api' ? ApiBrowser : this.Browser)(runtimeConfig, { profileName, publishStatus: false });
       ownBrowser.rateLimiter = this._limiterFor(profileName, runtimeConfig);
       const abortOpening = () => { ownBrowser.close().catch(() => {}); };
       signal?.addEventListener('abort', abortOpening, { once: true });

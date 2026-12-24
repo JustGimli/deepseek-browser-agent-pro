@@ -44,7 +44,7 @@ button.ghost { background: transparent; border-color: transparent; color: var(--
 button.ghost:hover:not(:disabled) { background: var(--bg-3); color: var(--fg); border-color: var(--line); }
 button.ghost[aria-pressed="true"] { background: var(--accent-bg); color: var(--accent); }
 button.icon-only { padding: 6px 9px; }
-input[type=text], input[type=password], input:not([type]), input[type=number], textarea, select {
+input[type=text], input[type=url], input[type=password], input:not([type]), input[type=number], textarea, select {
   font: inherit; color: var(--fg); background: var(--bg-1); border: 1px solid var(--line-2); border-radius: var(--r-s); padding: 7px 10px; width: 100%; }
 input:focus-visible, textarea:focus-visible, select:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-bg); }
 input:user-invalid, textarea:user-invalid, select:user-invalid { border-color: var(--err); }
@@ -142,6 +142,7 @@ input:disabled + .switch { opacity: .5; }
 #login-banner { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: rgba(251, 191, 36, .12); border-bottom: 1px solid rgba(251, 191, 36, .5); color: #fde68a; }
 #login-banner .ico { width: 20px; height: 20px; color: var(--warn); }
 #login-banner > div { flex: 1; }
+#login-banner > div strong { display: block; }
 #login-banner button { background: var(--warn); color: #1a1300; }
 #login-banner button:hover:not(:disabled) { background: #fcd34d; }
 
@@ -474,16 +475,20 @@ dialog .lead { margin: 8px 0 16px; }
   .toolbar > button > span { display: none; }
   #btn-fit > span { display: inline; }
 }
-@media (max-width: 860px) {
+@media (max-width: 1160px) {
+  #shell { grid-template-columns: var(--nav-w) minmax(0, 1fr); }
+  #projects-sidebar { display: none; position: fixed; inset: 0 auto 0 var(--nav-w); width: min(300px, calc(100vw - var(--nav-w))); z-index: 12; box-shadow: 12px 0 30px rgba(0,0,0,.45); }
+  #projects-sidebar.open { display: flex; }
+  #projects-backdrop:not([hidden]) { display: block; position: fixed; inset: 0; z-index: 11; background: rgba(0,0,0,.55); }
+  #btn-projects, #btn-projects-close { display: inline-flex; }
   #todos { position: absolute; right: 0; top: 0; bottom: 0; z-index: 5; box-shadow: -12px 0 30px rgba(0, 0, 0, .5); }
+  #login-banner { flex-wrap: wrap; }
+  #login-banner > div { min-width: 220px; }
 }
 @media (max-width: 720px) {
   :root { --nav-w: 0px; }
   #shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
-  #projects-sidebar { display: none; position: fixed; inset: 0 auto 48px 0; width: min(300px, 85vw); z-index: 12; box-shadow: 12px 0 30px rgba(0,0,0,.45); }
-  #projects-sidebar.open { display: flex; }
-  #projects-backdrop:not([hidden]) { display: block; position: fixed; inset: 0; z-index: 11; background: rgba(0,0,0,.55); }
-  #btn-projects, #btn-projects-close { display: inline-flex; }
+  #projects-sidebar { inset: 0 auto 48px 0; width: min(300px, 85vw); }
   #nav { grid-row: 2; flex-direction: row; border-right: none; border-top: 1px solid var(--line); padding: 4px; gap: 2px; justify-content: space-around; }
   .brand, .nav-foot { display: none; }
   #nav > button { flex-direction: column; gap: 2px; font-size: 11px; padding: 6px 4px; flex: 1; justify-content: center; }

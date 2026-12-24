@@ -554,7 +554,7 @@
     }
     if (!total) list.append(el('div', { class: 'todos-empty', text: 'Агент ещё не составил список задач.' }));
     $('todo-count').textContent = total ? done + '/' + total : '';
-    const show = S.todosOpen == null ? total > 0 && window.innerWidth > 860 : S.todosOpen;
+    const show = S.todosOpen == null ? total > 0 && window.innerWidth > 1160 : S.todosOpen;
     $('todos').hidden = !show;
     $('btn-todos').setAttribute('aria-pressed', String(show));
   }
@@ -583,7 +583,7 @@
     const archived = S.archive?.chat;
     const shown = archived || s;
     const archivedState = archived?.status === 'running' ? 'последняя запись: работал' + (archived.step ? ' · шаг ' + archived.step : '') : STATUS_LABEL[archived?.status] || archived?.status || 'архив';
-    const liveState = s.loginRequired && s.browserRunning && (!s.loginProfile || s.loginProfile === s.profile) ? 'нужен вход'
+    const liveState = s.loginRequired ? 'нужен вход' + (s.loginProfile ? ' · ' + s.loginProfile : '')
       : s.browserStarting ? 'запускается'
       : !s.browserRunning ? 'браузер закрыт'
       : !s.browserReady ? 'не готов'
@@ -592,7 +592,7 @@
     $('chat-title').textContent = archived?.title || S.chats.get(s.chatId)?.title || 'Новый чат';
     $('chat-status-label').textContent = statusText;
     $('chat-status-details').title = statusText;
-    $('chat-status-dot').className = 'dot st st-' + (archived ? archived.status === 'running' ? 'idle' : archived.status || 'idle' : s.busy ? 'running' : 'idle');
+    $('chat-status-dot').className = 'dot st st-' + (archived ? archived.status === 'running' ? 'idle' : archived.status || 'idle' : s.loginRequired ? 'error' : s.busy ? 'running' : 'idle');
     const activePause = S.profiles?.profiles?.find(p => p.name === s.profile)?.pauseUntil;
     $('st-profile').querySelector('b').textContent = (shown.profile || '—') + (!archived && activePause && Date.parse(activePause) > Date.now() ? ' · пауза до ' + new Date(activePause).toLocaleString('ru-RU', { dateStyle: 'medium', timeStyle: 'short' }) : '');
     const busy = !!s.busy && !archived;
@@ -826,12 +826,13 @@
 
   // ===== settings =====
   const GROUPS = [
+    { title: 'Подключение', hint: 'Браузер DeepSeek или OpenAI-совместимый API. Для API укажите адрес, модель и ключ.', keys: ['PROVIDER', 'API_BASE_URL', 'API_MODEL', 'API_KEY'] },
     { title: 'Браузер', hint: 'Окно DeepSeek, прокси и ожидание ответа.', keys: ['HEADLESS', 'PROXY', 'RESPONSE_TIMEOUT', 'STABLE_DELAY', 'SEND_DELAY', 'BUSY_MAX_RETRIES', 'BUSY_RETRY_DELAY'] },
     { title: 'Агент', hint: 'Лимиты шагов и контекста, свои инструкции.', keys: ['MAX_ITERATIONS', 'CONTEXT_LIMIT', 'CONTEXT_ROLLOVER', 'MAX_OUTPUT_LENGTH', 'EXTRA_INSTRUCTIONS'] },
     { title: 'Субагенты и отказоустойчивость', hint: 'Задачи автоматически распределяются по отдельным профилям; каждый профиль использует свою сессию, прокси и лимитер. Если профилей не хватает, оставшиеся задачи открываются во вкладках главного аккаунта.', keys: ['SUBAGENTS_ENABLED', 'MAX_SUBAGENTS', 'SUBAGENT_RATE', 'SUBAGENT_RETRIES', 'SUBAGENT_RETRY_DELAY'] },
     { title: 'MCP', hint: 'Внешние MCP-серверы с дополнительными инструментами.', keys: ['mcpServers', 'MCP_START_TIMEOUT', 'MCP_CALL_TIMEOUT'] },
   ];
-  const RELAUNCH = new Set(['HEADLESS', 'PROXY']);
+  const RELAUNCH = new Set(['HEADLESS', 'PROXY', 'PROVIDER', 'API_BASE_URL', 'API_MODEL', 'API_KEY']);
   const form = { fields: [], dirty: false, profile: null };
 
   const normalize = (type, v) => (type === 'boolean' ? !!v : type === 'number' || type === 'json' ? (v === undefined ? null : v) : v == null ? '' : String(v));
@@ -841,11 +842,12 @@
     const f = { key: s.key, type: s.type, orig: normalize(s.type, v), err: '', value: null };
     let input;
     if (s.type === 'boolean') { input = el('input', { type: 'checkbox', id, name: s.key }); input.checked = f.orig; }
+    else if (s.key === 'PROVIDER') { input = el('select', { id, name: s.key }, el('option', { value: 'browser', text: 'Браузер DeepSeek' }), el('option', { value: 'api', text: 'OpenAI-совместимый API' })); input.value = f.orig; }
     else if (s.key === 'SUBAGENT_RATE') input = el('input', { type: 'number', id, name: s.key, min: 1, step: 1, value: f.orig.perMin, autocomplete: 'off' });
     else if (s.type === 'number') input = el('input', { type: 'number', id, name: s.key, step: 'any', value: f.orig == null ? '' : f.orig });
     else if (s.type === 'json') { input = el('textarea', { id, name: s.key, rows: 5, spellcheck: 'false', class: 'mono', autocomplete: 'off' }); input.value = f.orig == null ? '' : JSON.stringify(f.orig, null, 2); }
     else if (s.key === 'EXTRA_INSTRUCTIONS') { input = el('textarea', { id, name: s.key, rows: 4, autocomplete: 'off' }); input.value = f.orig; }
-    else input = el('input', { type: s.key === 'PROXY' ? 'password' : 'text', id, name: s.key, value: f.orig, autocomplete: 'off', spellcheck: 'false' });
+    else input = el('input', { type: ['PROXY', 'API_KEY'].includes(s.key) ? 'password' : s.key === 'API_BASE_URL' ? 'url' : 'text', id, name: s.key, value: f.orig, autocomplete: 'off', spellcheck: 'false' });
     f.input = input;
     f.errNode = el('div', { class: 'e', role: 'alert' });
     const desc = [(s.description || '').trim().replace(/([^.!?])$/, '$1.'), RELAUNCH.has(s.key) ? 'Применение перезапускает браузер (только когда агент свободен).' : ''].filter((x) => x && x !== '.').join(' ');
@@ -861,7 +863,7 @@
   function markField(f) {
     f.node.classList.toggle('invalid', !!f.err);
     f.node.classList.toggle('dirty', !f.err && !same(f.value, f.orig));
-    if (f.key === 'SUBAGENT_RATE') f.input.setAttribute('aria-invalid', String(!!f.err));
+    f.input.setAttribute('aria-invalid', String(!!f.err));
     f.errNode.textContent = f.err;
   }
   function readField(f) {
@@ -877,6 +879,10 @@
       else f.value = Number(i.value);
     } else if (f.type === 'json') {
       try { f.value = i.value.trim() === '' ? null : JSON.parse(i.value); } catch (x) { f.err = 'Некорректный JSON: ' + x.message; }
+    } else if (f.key === 'API_BASE_URL') {
+      f.value = i.value.trim();
+      try { if (!['http:', 'https:'].includes(new URL(f.value).protocol)) throw new Error(); }
+      catch { f.err = 'Укажите адрес API с http:// или https://'; }
     } else f.value = i.value;
     return f;
   }
@@ -1254,7 +1260,7 @@
     $('btn-projects').setAttribute('aria-expanded', 'false');
   }
   function openProjects() {
-    if (window.innerWidth > 720) return;
+    if (window.innerWidth > 1160) return;
     $('projects-sidebar').classList.add('open');
     $('projects-sidebar').setAttribute('role', 'dialog');
     $('projects-sidebar').setAttribute('aria-modal', 'true');
@@ -1387,7 +1393,7 @@
     $('btn-show-archived').addEventListener('click', () => { S.showArchived = !S.showArchived; renderProjects(); });
     $('btn-projects-close').addEventListener('click', () => { closeProjects(); $('btn-projects').focus(); });
     $('projects-backdrop').addEventListener('click', () => { closeProjects(); $('btn-projects').focus(); });
-    window.addEventListener('resize', () => { if (window.innerWidth > 720 && $('projects-sidebar').classList.contains('open')) closeProjects(); });
+    window.addEventListener('resize', () => { if (window.innerWidth > 1160 && $('projects-sidebar').classList.contains('open')) closeProjects(); });
     $('btn-dir').addEventListener('click', openDirPicker);
     $('dir-close').addEventListener('click', () => $('dir-dialog').close());
     $('dir-cancel').addEventListener('click', () => $('dir-dialog').close());

@@ -13,6 +13,10 @@ const defaults = {
   DEEPSEEK_URL   : 'https://chat.deepseek.com',
   SESSION_DIR    : path.join(os.homedir(), '.deepseek-agent', 'session'),
   HEADLESS       : false,
+  PROVIDER       : 'browser', // 'browser' or OpenAI-compatible 'api'
+  API_BASE_URL   : 'https://api.openai.com/v1',
+  API_MODEL      : '',
+  API_KEY        : '',
 
   // Timing
   RESPONSE_TIMEOUT : 180_000, // inactivity timeout; resets when response text grows

@@ -307,7 +307,7 @@ class DeepSeekBrowser {
    * usual sendMessage/waitForResponse/newChat methods. Close it with
    * `tab.page.close()`, not `tab.close()` — that would close the whole context.
    */
-  async openTab() {
+  async openTab({ signal } = {}) {
     const page = await this.context.newPage();
     const tab  = Object.create(DeepSeekBrowser.prototype);
     tab.config      = this.config;
@@ -329,6 +329,7 @@ class DeepSeekBrowser {
         Object.defineProperty(navigator, 'webdriver', { get: () => false });
       });
       await tab._navigate(this.config.DEEPSEEK_URL);
+      await tab._ensureLoggedIn(signal);
       return tab;
     } catch (err) {
       try { await page.close(); } catch {}
@@ -539,6 +540,7 @@ class DeepSeekBrowser {
   }
 
   async _findInput(signal) {
+    if (!this.chatUrl && /\/(?:sign|login|auth)/i.test(this.page?.url?.() || '')) await this._ensureLoggedIn(signal);
     await this._restoreChat(signal);
     let found = await this._tryFindInput(signal);
     if (found) return found;
@@ -559,6 +561,10 @@ class DeepSeekBrowser {
       logger.warn(`Reload failed: ${err.message}`);
     }
     await this._restoreChat(signal);
+    if (/\/(?:sign|login|auth)/i.test(this.page?.url?.() || '')) {
+      await this._ensureLoggedIn(signal);
+      await this._restoreChat(signal);
+    }
     found = await this._tryFindInput(signal);
     if (found) return found;
     await this._checkSuspension();
@@ -616,6 +622,13 @@ class DeepSeekBrowser {
       while (true) {
         this._checkAbort(signal);
         this._rememberChatUrl();
+        if (/\/(?:sign|login|auth)/i.test(this.page.url?.() || '')) {
+          await this._ensureLoggedIn(signal);
+          await this._restoreChat(signal);
+          if (!this.chatUrl) throw Object.assign(new Error('DeepSeek login expired before the chat URL was saved.'), { code: 'LOGIN_EXPIRED' });
+          deadline = Date.now() + timeout;
+          continue;
+        }
         if (Date.now() >= deadline) {
           if (continuations === 0 && !await this._isGenerating()) {
             continuations++;

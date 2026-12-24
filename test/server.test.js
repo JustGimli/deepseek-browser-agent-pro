@@ -68,6 +68,17 @@ test('HEADLESS / PROXY change relaunches the browser, but only when idle', async
   assert.ok(agent.calls.some(c => c[0] === 'restart'));
 });
 
+test('switching to an API provider masks its key and relaunches the agent', async () => {
+  const changed = await call('PUT', '/api/settings', { body: { values: {
+    PROVIDER: 'api', API_BASE_URL: 'https://api.example.test/v1', API_MODEL: 'test-model', API_KEY: 'test-secret',
+  } } });
+  assert.equal(changed.value.relaunching, true);
+  assert.equal(changed.value.values.API_KEY, '__DSA_SECRET__');
+  assert.equal((await call('GET', '/api/profiles')).value.profiles.find(p => p.name === 'default').settings.API_KEY, '__DSA_SECRET__');
+  assert.equal((await call('PUT', '/api/settings', { body: { values: { API_KEY: '__DSA_SECRET__' } } })).value.relaunching, false);
+  await call('PUT', '/api/settings', { body: { values: { PROVIDER: 'browser', API_KEY: '' } } });
+});
+
 test('task is started when idle and queued when busy', async () => {
   agent.calls.length = 0;
   assert.deepEqual((await call('POST', '/api/task', { body: { text: 'do it' } })).value, { queued: false });

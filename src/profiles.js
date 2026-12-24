@@ -10,6 +10,10 @@ const crypto = require('crypto');
 const config = require('./config');
 
 const SCHEMA = [
+  ['PROVIDER',            'string',  'Agent provider',         'browser or api (OpenAI-compatible Chat Completions).'],
+  ['API_BASE_URL',        'string',  'API base URL',           'OpenAI-compatible API root, e.g. https://api.quotum.org/v1.'],
+  ['API_MODEL',           'string',  'API model',              'Model identifier supplied by the API provider.'],
+  ['API_KEY',             'string',  'API key',                'Bearer key for the API provider.'],
   ['HEADLESS',            'boolean', 'Headless browser',       'Run Chromium without a window (needs a prior login). Relaunches the browser.'],
   ['MAX_ITERATIONS',      'number',  'Max steps per task',     'Tool-call steps before the agent stops and waits for "continue".'],
   ['RESPONSE_TIMEOUT',    'number',  'Response timeout (ms)',  'How long to wait without new DeepSeek reply text.'],
@@ -69,6 +73,15 @@ function validate(values) {
     if (spec.type === 'string') {
       if (typeof v !== 'string') throw new Error(`${key}: must be a string`);
       v = v.trim();
+      if (key === 'PROVIDER' && !['browser', 'api'].includes(v)) throw new Error('PROVIDER: use browser or api');
+      if (key === 'API_BASE_URL') {
+        let u;
+        try { u = new URL(v); } catch { throw new Error('API_BASE_URL: invalid URL'); }
+        if (!['http:', 'https:'].includes(u.protocol) || !u.hostname || u.username || u.password || u.search || u.hash) {
+          throw new Error('API_BASE_URL: use an HTTP(S) URL without credentials, query or fragment');
+        }
+      }
+      if (key === 'API_KEY' && /[\r\n]/.test(v)) throw new Error('API_KEY: must be a single line');
       if (key === 'PROXY' && v) {
         let u;
         try { u = new URL(v); } catch { throw new Error('PROXY: not a valid URL'); }
@@ -158,6 +171,7 @@ function publicList() {
     try { const url = proxy ? new URL(proxy) : null; p.proxy = url ? `${url.protocol}//${url.host}` : null; }
     catch { p.proxy = 'неверный адрес'; }
     if (hasProxyCredentials(p.settings.PROXY)) p.settings.PROXY = SECRET_MASK;
+    if (p.settings.API_KEY) p.settings.API_KEY = SECRET_MASK;
     maskMcpSecrets(p.settings);
   }
   return data;
@@ -166,6 +180,7 @@ function publicList() {
 function publicValues() {
   const out = values();
   if (hasProxyCredentials(out.PROXY)) out.PROXY = SECRET_MASK;
+  if (out.API_KEY) out.API_KEY = SECRET_MASK;
   maskMcpSecrets(out);
   return out;
 }
@@ -187,6 +202,7 @@ function restoreSecrets(input, name = activeName()) {
   if (!p) throw new Error(`no such profile: ${name}`);
   const out = { ...input };
   if (out.PROXY === SECRET_MASK) out.PROXY = p.settings.PROXY || base.PROXY || '';
+  if (out.API_KEY === SECRET_MASK) out.API_KEY = p.settings.API_KEY ?? base.API_KEY ?? '';
   if (Object.hasOwn(out, 'mcpServers')) {
     const servers = parseJson('mcpServers', out.mcpServers);
     if (isObj(servers)) {

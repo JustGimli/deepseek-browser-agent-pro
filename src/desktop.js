@@ -501,7 +501,7 @@ async function start(agent, opts = {}) {
     if (route('GET', '/api/settings')) return sendJson(200, settingsView());
     if (route('PUT', '/api/settings')) {
       const clean = profiles.validate(profiles.restoreSecrets(body.values));
-      const relaunch = ['HEADLESS', 'PROXY'].some(k => k in clean && clean[k] !== config[k]);
+      const relaunch = ['HEADLESS', 'PROXY', 'PROVIDER', 'API_BASE_URL', 'API_MODEL', 'API_KEY'].some(k => k in clean && clean[k] !== config[k]);
       if (relaunch) idleOnly();
       profiles.saveActive(clean);
       agent.publishStatus();
@@ -551,13 +551,14 @@ async function start(agent, opts = {}) {
           profilesChanged();
           return sendJson(200, profiles.publicList());
         }
-        // Editing the active profile changes the live config: HEADLESS / PROXY need a relaunch.
+        // Editing the active profile can change its transport or browser session.
         idleOnly();
-        const before = { HEADLESS: config.HEADLESS, PROXY: config.PROXY };
+        const restartKeys = ['HEADLESS', 'PROXY', 'PROVIDER', 'API_BASE_URL', 'API_MODEL', 'API_KEY'];
+        const before = restartKeys.map(key => config[key]);
         profiles.update(name, profiles.restoreSecrets(body.settings, name));
         agent.publishStatus();
         profilesChanged();
-        if (before.HEADLESS !== config.HEADLESS || before.PROXY !== config.PROXY) background('Browser restart', () => agent.restartBrowser());
+        if (restartKeys.some((key, index) => before[index] !== config[key])) background('Browser restart', () => agent.restartBrowser());
         return sendJson(200, profiles.publicList());
       }
       if (!pm[2] && m === 'DELETE') {
