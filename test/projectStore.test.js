@@ -48,6 +48,21 @@ test('project snapshots persist chat timelines and graph independently per worki
   assert.equal(fs.statSync(restored.fileFor(f.a)).mode & 0o777, 0o600);
 });
 
+test('a restarted app marks abandoned chat work stopped while retaining its transcript', t => {
+  const f = fixture(); t.after(f.clean);
+  const store = new ProjectStore({ home: f.home });
+  store.recordEvent(f.a, { type: 'chat', id: 'chat-running', status: 'running', title: 'Continue me' });
+  store.recordEvent(f.a, { type: 'task', id: 'task-running', chatId: 'chat-running', status: 'running' });
+  store.recordEvent(f.a, { type: 'agent', id: 'sub-running', chatId: 'chat-running', status: 'waiting' });
+  store.recordEvent(f.a, { type: 'message', chatId: 'chat-running', role: 'user', text: 'Keep this context' });
+  assert.equal(store.getChat(f.a, 'chat-running').status, 'running');
+  const restored = new ProjectStore({ home: f.home }).snapshot(f.a);
+  assert.equal(restored.chats[0].status, 'stopped');
+  assert.equal(restored.tasks[0].status, 'stopped');
+  assert.equal(restored.agents[0].status, 'stopped');
+  assert.equal(restored.messages[0].text, 'Keep this context');
+});
+
 test('legacy history is imported once as metadata without inventing a profile or transcript', t => {
   const f = fixture(); t.after(f.clean);
   const root = path.join(f.home, '.deepseek-agent');

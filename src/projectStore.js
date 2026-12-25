@@ -108,6 +108,14 @@ class ProjectStore {
     for (const chat of this._legacyEntries(canonical)) {
       if (!known.has(chat.id) && !durableUrls.has(chat.url)) { data.chats.push(chat); known.add(chat.id); changed = true; }
     }
+    for (const items of [data.chats, data.tasks, data.agents]) {
+      for (const item of items) {
+        if (!['running', 'waiting', 'failover'].includes(item.status)) continue;
+        item.status = 'stopped';
+        item.updatedAt = now();
+        changed = true;
+      }
+    }
     for (const task of data.projectTasks) {
       if (task.status === 'running' || task.status === 'stopping') {
         task.status = 'interrupted';
