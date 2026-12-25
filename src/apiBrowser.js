@@ -78,6 +78,7 @@ class ApiBrowser {
         signal: controller.signal,
       });
       if (response.status === 429) throw Object.assign(new Error('API rate limit reached.'), { code: 'RATE_LIMIT' });
+      if ([502, 503, 504].includes(response.status)) throw Object.assign(new Error(`API provider unavailable (HTTP ${response.status}).`), { code: 'SERVICE_UNAVAILABLE' });
       if (!response.ok) throw Object.assign(new Error(`API request failed (HTTP ${response.status}).`), { apiError: true });
       let data;
       try { data = await response.json(); } catch (error) {
@@ -94,8 +95,8 @@ class ApiBrowser {
     } catch (error) {
       signal?.throwIfAborted();
       if (controller.signal.aborted) throw Object.assign(new Error('API response timed out.'), { code: 'RESPONSE_TIMEOUT' });
-      if (error.code === 'RATE_LIMIT' || error.apiError) throw error;
-      throw new Error('Could not reach the API provider.');
+      if (['RATE_LIMIT', 'SERVICE_UNAVAILABLE'].includes(error.code) || error.apiError) throw error;
+      throw Object.assign(new Error('Could not reach the API provider.'), { code: 'SERVICE_UNAVAILABLE' });
     } finally {
       clearTimeout(timeout);
       signal?.removeEventListener('abort', onAbort);

@@ -87,6 +87,33 @@ test('API requests preserve rate-limit, timeout and cancellation behavior', asyn
   await browser.close();
 });
 
+test('temporary API outage retries in a fresh chat', async t => {
+  let requests = 0;
+  const base = await serve(t, (_req, res) => {
+    requests++;
+    if (requests === 1) { res.writeHead(503); res.end(); return; }
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ choices: [{ message: { content: 'Recovered.' } }] }));
+  });
+  const settings = { ...config, PROVIDER: 'api', API_BASE_URL: base, API_MODEL: 'model', API_KEY: 'key', SUBAGENT_RETRY_DELAY: 0 };
+  const browser = new ApiBrowser(settings);
+  await browser.launch();
+  const agent = new Agent({ runtimeConfig: settings, browser });
+  assert.equal(await agent.run('Continue after outage'), 'Recovered.');
+  assert.equal(requests, 2);
+  await browser.close();
+});
+
+test('saved active settings update the browser runtime without a relaunch', t => {
+  const before = profiles.runtime(profiles.activeName()).RESPONSE_TIMEOUT;
+  t.after(() => profiles.saveActive({ RESPONSE_TIMEOUT: before }));
+  const agent = new Agent();
+  agent.browser.config = { ...config, RESPONSE_TIMEOUT: -1 };
+  profiles.saveActive({ RESPONSE_TIMEOUT: before + 1000 });
+  agent.refreshRuntimeSettings();
+  assert.equal(agent.browser.config.RESPONSE_TIMEOUT, before + 1000);
+});
+
 test('API tabs share the limiter and keep separate conversation state', async () => {
   const browser = new ApiBrowser({ ...config, API_MODEL: 'model', API_KEY: 'key' });
   await browser.launch();

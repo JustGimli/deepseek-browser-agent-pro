@@ -17,6 +17,7 @@ const MAX_AGENTS = 200;
 const MAX_CHATS = 100;
 const MAX_TASKS = 1000;
 const FINISHED = new Set(['done', 'stopped', 'error']);
+const RELAUNCH_KEYS = ['HEADLESS', 'PROXY', 'PROVIDER', 'API_BASE_URL', 'API_MODEL', 'API_KEY'];
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -500,10 +501,13 @@ async function start(agent, opts = {}) {
 
     if (route('GET', '/api/settings')) return sendJson(200, settingsView());
     if (route('PUT', '/api/settings')) {
+      notRestarting();
+      if (body.profile != null && body.profile !== profiles.activeName()) throw new HttpError(409, 'The active profile changed. Reload Settings.');
       const clean = profiles.validate(profiles.restoreSecrets(body.values));
-      const relaunch = ['HEADLESS', 'PROXY', 'PROVIDER', 'API_BASE_URL', 'API_MODEL', 'API_KEY'].some(k => k in clean && clean[k] !== config[k]);
+      const relaunch = RELAUNCH_KEYS.some(k => k in clean && clean[k] !== config[k]);
       if (relaunch) idleOnly();
       profiles.saveActive(clean);
+      if (!relaunch) agent.refreshRuntimeSettings?.();
       agent.publishStatus();
       profilesChanged();
       if (relaunch) background('Browser restart', () => agent.restartBrowser());
@@ -553,12 +557,13 @@ async function start(agent, opts = {}) {
         }
         // Editing the active profile can change its transport or browser session.
         idleOnly();
-        const restartKeys = ['HEADLESS', 'PROXY', 'PROVIDER', 'API_BASE_URL', 'API_MODEL', 'API_KEY'];
-        const before = restartKeys.map(key => config[key]);
+        const before = RELAUNCH_KEYS.map(key => config[key]);
         profiles.update(name, profiles.restoreSecrets(body.settings, name));
+        const relaunch = RELAUNCH_KEYS.some((key, index) => before[index] !== config[key]);
+        if (!relaunch) agent.refreshRuntimeSettings?.();
         agent.publishStatus();
         profilesChanged();
-        if (restartKeys.some((key, index) => before[index] !== config[key])) background('Browser restart', () => agent.restartBrowser());
+        if (relaunch) background('Browser restart', () => agent.restartBrowser());
         return sendJson(200, profiles.publicList());
       }
       if (!pm[2] && m === 'DELETE') {

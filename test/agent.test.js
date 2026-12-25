@@ -61,12 +61,13 @@ test('paused chat handoff sends every saved non-error message in a fresh chat', 
 
 test('paused subagent handoff keeps its role and parent link on another profile', async () => {
   const agent = new Agent();
-  let spawnArgs;
+  let spawnArgs, reservedProfiles;
   agent._subagentPool = {
-    assignTasks: specs => [{ ...specs[0], profile: 'worker-free' }],
+    assignTasks: (specs, options) => { reservedProfiles = options.reservedProfiles; return [{ ...specs[0], profile: 'worker-free' }]; },
     spawn: async (...args) => { spawnArgs = args; return { chatId: 'continued-chat' }; },
   };
   const bundle = {
+    chat: { profile: 'worker-limited' },
     tasks: [{ id: 'old-task', role: 'implementer', title: 'Inspect file B' }],
     links: [{ kind: 'spawn', from: 'parent-task', to: 'old-task' }],
     messages: [
@@ -81,8 +82,28 @@ test('paused subagent handoff keeps its role and parent link on another profile'
   assert.equal(spawnArgs[4], 'worker-free');
   assert.equal(spawnArgs[5], 'parent-task');
   assert.equal(spawnArgs[6], 'implementer');
+  assert.deepEqual(reservedProfiles, ['worker-limited']);
   assert.match(spawnArgs[0], /Read file A.*File B is next.*last unfinished action/s);
   assert.doesNotMatch(spawnArgs[0], /Error: timeout/);
+});
+
+test('rate-limit handoff keeps the current follow-up in the new chat', async () => {
+  const agent = new Agent({ runtimeConfig: { ...config, SUBAGENT_RETRY_DELAY: 0 } });
+  const sent = [];
+  let responses = 0;
+  agent.browser = {
+    sendMessage: async text => sent.push(text),
+    newChat: async () => {},
+    waitForResponse: async () => {
+      if (++responses === 2) throw Object.assign(new Error('DeepSeek rate limit'), { code: 'RATE_LIMIT' });
+      return 'Done.';
+    },
+    page: { url: () => '' },
+  };
+  await agent.run('First task');
+  await agent.run('Second request');
+  assert.equal(sent.length, 3);
+  assert.match(sent[2], /ORIGINAL TASK: First task.*LATEST MESSAGE TO RESPOND TO:\nSecond request/s);
 });
 
 test('context handoff removes the old chat only after the new chat answers', async t => {

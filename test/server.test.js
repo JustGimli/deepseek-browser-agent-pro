@@ -53,6 +53,9 @@ test('settings validation: unknown keys, bad types and good values', async () =>
   assert.equal(ok.ok, true);
   assert.equal(config.MAX_ITERATIONS, 33);
   assert.equal(ok.value.values.EXTRA_INSTRUCTIONS, 'be brief');
+  const stale = await call('PUT', '/api/settings', { body: { profile: 'another-profile', values: { MAX_ITERATIONS: 49 } } });
+  assert.equal(stale.status, 409);
+  assert.equal(config.MAX_ITERATIONS, 33);
   const stored = (await call('GET', '/api/profiles')).value.profiles[0].settings;
   assert.deepEqual(stored, { MAX_ITERATIONS: 33, EXTRA_INSTRUCTIONS: 'be brief' });
 });

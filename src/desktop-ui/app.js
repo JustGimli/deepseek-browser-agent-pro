@@ -910,6 +910,7 @@
       el('button', { type: 'submit', id: 'btn-save', class: 'primary', text: 'Сохранить' }))));
     form.fields.forEach(readField);
     refreshBar();
+    if (form.saving) form.fields.forEach(f => { f.input.disabled = true; });
   }
   function refreshBar() {
     const changed = form.fields.filter((f) => !f.err && !same(f.value, f.orig)).length;
@@ -919,11 +920,12 @@
     const st = $('save-state'); if (!st) return;
     $('savebar').classList.toggle('dirty', form.dirty);
     st.classList.toggle('bad', bad > 0);
-    st.textContent = bad ? 'Исправьте ошибки в полях: ' + bad : changed ? 'Несохранённых изменений: ' + changed : 'Все изменения сохранены';
-    $('btn-save').disabled = !changed || bad > 0; $('btn-reset').disabled = !form.dirty;
+    st.textContent = form.saving ? 'Сохранение…' : bad ? 'Исправьте ошибки в полях: ' + bad : changed ? 'Несохранённых изменений: ' + changed : 'Все изменения сохранены';
+    $('btn-save').disabled = form.saving || !changed || bad > 0; $('btn-reset').disabled = form.saving || !form.dirty;
   }
   async function saveSettings(e) {
     e.preventDefault();
+    if (form.saving) return;
     if (form.profile && form.profile !== (S.profiles?.active || S.status.profile)) {
       form.dirty = false; renderSettings(); toast('Профиль изменился — форма обновлена', 'bad'); return;
     }
@@ -933,12 +935,20 @@
     const values = {};
     for (const f of form.fields) if (!same(f.value, f.orig)) values[f.key] = f.value;
     if (!Object.keys(values).length) return;
-    $('btn-save').disabled = true;
-    if (await act('PUT', '/api/settings', { values }, 'Настройки сохранены')) {
+    form.saving = true;
+    form.fields.forEach(f => { f.input.disabled = true; });
+    $('btn-save').disabled = $('btn-reset').disabled = true;
+    $('save-state').textContent = 'Сохранение…';
+    if (await act('PUT', '/api/settings', { values, profile: form.profile }, 'Настройки сохранены')) {
       const fresh = await act('GET', '/api/settings');
       if (fresh) S.settings = fresh;
+      form.saving = false;
       renderSettings();
-    } else refreshBar();
+    } else {
+      form.saving = false;
+      form.fields.forEach(f => { f.input.disabled = false; });
+      refreshBar();
+    }
   }
 
   // ===== profiles =====
@@ -1020,7 +1030,11 @@
       else if (clearProxy.checked) s.PROXY = '';
       else if (settings.PROXY) s.PROXY = settings.PROXY;
       if (instructions.value.trim()) s.EXTRA_INSTRUCTIONS = instructions.value.trim();
-      if (await act('PUT', url, { settings: s }, 'Профиль сохранён')) reloadProfiles();
+      if (await act('PUT', url, { settings: s }, 'Профиль сохранён')) {
+        const current = [...$('profiles-list').querySelectorAll('.profile')].find(card => card.dataset.profile === p.name);
+        if (current) current.querySelector('details').open = false;
+        reloadProfiles();
+      }
     };
     const activate = async () => { if (await act('POST', url + '/activate', undefined, 'Профиль активируется: войдите в открывшемся окне Chromium')) reloadProfiles(); };
     const startOrStop = async () => {
@@ -1049,10 +1063,30 @@
         el('button', { class: 'danger', type: 'button', text: 'Удалить', disabled: locked, title: active ? 'Активный профиль удалить нельзя' : p.name === 'default' ? 'Профиль default удалить нельзя' : null, onclick: remove })));
   }
   function renderProfiles() {
-    const list = $('profiles-list'); list.textContent = '';
+    const list = $('profiles-list');
+    const focused = document.activeElement?.id;
+    const drafts = new Map([...list.querySelectorAll('.profile')].flatMap(card => {
+      const details = card.querySelector('details');
+      return details?.open ? [[card.dataset.profile, [...details.querySelectorAll('input, textarea')].map(field => ({ value: field.value, checked: field.checked }))]] : [];
+    }));
+    list.textContent = '';
     const P = S.profiles;
     if (!P) { list.append(el('p', { class: 'muted', text: 'Загрузка…' })); return; }
-    for (const p of P.profiles || []) list.append(profileCard(p, p.name === P.active));
+    for (const p of P.profiles || []) {
+      const card = profileCard(p, p.name === P.active);
+      const draft = drafts.get(p.name);
+      if (draft) {
+        const details = card.querySelector('details');
+        details.open = true;
+        [...details.querySelectorAll('input, textarea')].forEach((field, index) => {
+          if (!draft[index]) return;
+          field.value = draft[index].value;
+          if (field.type === 'checkbox') field.checked = draft[index].checked;
+        });
+      }
+      list.append(card);
+    }
+    if (focused && list.contains($(focused))) $(focused).focus();
     clearTimeout(renderProfiles.pauseTimer);
     const next = P.profiles.map(p => Date.parse(p.pauseUntil)).filter(time => time > Date.now()).sort((a, b) => a - b)[0];
     if (next) renderProfiles.pauseTimer = setTimeout(() => { renderProfiles(); renderStatus(); }, Math.min(next - Date.now() + 100, 2_147_483_647));

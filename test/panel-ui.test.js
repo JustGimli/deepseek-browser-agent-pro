@@ -41,8 +41,14 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   agent.publishStatus();
   const panel = await server.start(agent);
   const call = panel.call;
+  let delayedSettingsSave;
+  let settingsSaveStarted;
   panel.call = async (method, route, body) => {
     if (route === '/api/task') await new Promise(resolve => setTimeout(resolve, 150));
+    if (method === 'PUT' && route === '/api/settings' && delayedSettingsSave) {
+      settingsSaveStarted();
+      await new Promise(resolve => { delayedSettingsSave = resolve; });
+    }
     return call(method, route, body);
   };
   const window = createWindow(panel, { userDataDir: path.join(home, 'panel-window'), headless: true });
@@ -152,7 +158,14 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   assert.equal(await page.locator('#btn-save').isDisabled(), true);
   assert.equal(await rate.getAttribute('aria-invalid'), 'true');
   await rate.fill('7');
+  const pendingSettingsSave = new Promise(resolve => { settingsSaveStarted = resolve; });
+  delayedSettingsSave = true;
   await page.locator('#btn-save').click();
+  await pendingSettingsSave;
+  assert.equal(await rate.isDisabled(), true, 'fields cannot change while the save is pending');
+  const releaseSettingsSave = delayedSettingsSave;
+  delayedSettingsSave = null;
+  releaseSettingsSave();
   await page.waitForFunction(() => document.querySelector('#set-SUBAGENT_RATE')?.value === '7' && document.querySelector('#nav-settings-dot')?.hidden);
   assert.deepEqual(profiles.runtime('worker-a').SUBAGENT_RATE, { perSec: 2, perMin: 7 });
   assert.equal(profiles.runtime('default').SUBAGENT_RATE.perMin, 120);
@@ -187,15 +200,20 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   await page.locator('.profile').filter({ hasText: 'other@example.com' }).waitFor();
 
   const until = new Date(Date.now() + 60_000).toISOString();
+  await workerCard.locator('details summary').click();
+  const draftInstructions = workerCard.locator('#profile-worker-a-instructions');
+  await draftInstructions.fill('Unsaved account instructions');
   profiles.pause('worker-a', until);
   emit('profiles', { profiles: profiles.publicList() });
   await workerCard.getByText('пауза', { exact: true }).waitFor();
+  assert.equal(await draftInstructions.inputValue(), 'Unsaved account instructions');
   assert.match(await workerCard.textContent(), /Пауза до/);
   assert.equal(await page.locator('#st-profile b').textContent().then(s => s.includes('пауза до')), true);
   profiles.pause('worker-a', new Date(Date.now() + 1_000).toISOString());
   emit('profiles', { profiles: profiles.publicList() });
   await page.waitForFunction(() => !document.querySelector('#st-profile b')?.textContent.includes('пауза до'));
   assert.equal(await workerCard.getByText('пауза', { exact: true }).count(), 0);
+  assert.equal(await draftInstructions.inputValue(), 'Unsaved account instructions');
 
   await page.locator('#nav [data-view="tasks"]').click();
   await page.locator('#pt-title').fill('Review persistence');

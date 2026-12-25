@@ -15,7 +15,7 @@ const { setTimeout: sleep } = require('node:timers/promises');
 let counter = 0; // global subagent counter: ids are sub-1, sub-2, ...
 
 function isRetryable(err) {
-  if (['RATE_LIMIT', 'LOGIN_EXPIRED', 'ECONNRESET', 'ETIMEDOUT'].includes(err?.code)) return true;
+  if (['RATE_LIMIT', 'LOGIN_EXPIRED', 'SERVICE_UNAVAILABLE', 'ECONNRESET', 'ETIMEDOUT'].includes(err?.code)) return true;
   return /rate limit|too many requests|timed? out|timeout|server.*(?:busy|unavailable)|(?:page|browser|target).*(?:closed|crash)/i.test(err?.message || '');
 }
 

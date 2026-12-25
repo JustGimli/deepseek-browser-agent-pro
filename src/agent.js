@@ -88,6 +88,11 @@ class DeepSeekAgent {
 
   hasProfileBrowser(name) { return this._browsers.has(name) || this._openingProfiles.has(name); }
 
+  refreshRuntimeSettings() {
+    Object.assign(this.browser.config, profiles.runtime(this.profileName));
+    this._subagentPool?._syncLimits();
+  }
+
   startProfile(name) {
     if (name === this.profileName) return Promise.resolve(this.browser);
     if (this._subagentPool?._reservedProfiles.has(name)) throw new Error(`profile is already assigned to another running task: ${name}`);
@@ -328,7 +333,9 @@ class DeepSeekAgent {
       ...entries.map(item => JSON.stringify({ role: item.role, agent: item.agentId, tool: item.name, phase: item.phase, text: item.text })),
       'Continue from the last unfinished action. Do not redo completed steps; check the current state before changing files.',
     ].join('\n\n');
-    const [spec] = this._subagentPool.assignTasks([{ task: handoff, role: task.role || 'implementer' }], { reservedProfiles });
+    const [spec] = this._subagentPool.assignTasks([{ task: handoff, role: task.role || 'implementer' }], {
+      reservedProfiles: [...reservedProfiles, bundle.chat?.profile].filter(Boolean),
+    });
     return { profile: spec.profile, completion: this._subagentPool.spawn(spec.task, 0, 1, null, spec.profile, parentTaskId, spec.role, task.projectTaskId, true, false) };
   }
 
@@ -474,8 +481,8 @@ class DeepSeekAgent {
         rawResponse = await this.browser.waitForResponse(expectNew, { signal: this._ctrl.signal });
       } catch (err) {
         // Subagents are failed over by the pool; the main agent moves to a fresh chat itself
-        if (!['RATE_LIMIT', 'RESPONSE_TIMEOUT'].includes(err.code) || this.options.subagentInfo || this._unsafeToolAttempted || ++limitRetries > this.config.SUBAGENT_RETRIES) throw err;
-        await this._recoverFromLimit(err, limitRetries);
+        if (!['RATE_LIMIT', 'RESPONSE_TIMEOUT', 'SERVICE_UNAVAILABLE'].includes(err.code) || this.options.subagentInfo || this._unsafeToolAttempted || ++limitRetries > this.config.SUBAGENT_RETRIES) throw err;
+        await this._recoverFromLimit(err, limitRetries, task);
         expectNew = true;
         iter--; // a failed wait did not complete an agent step
         continue;
@@ -676,14 +683,14 @@ class DeepSeekAgent {
   }
 
   /** The chat hit a rate limit: back off, then continue in a fresh chat with a local progress summary */
-  async _recoverFromLimit(err, attempt) {
+  async _recoverFromLimit(err, attempt, currentTask) {
     const wait = this.config.SUBAGENT_RETRY_DELAY * 2 ** (attempt - 1);
     logger.warn(`${err.message} — retrying in a new chat in ${Math.round(wait / 1000)}s (attempt ${attempt}/${this.config.SUBAGENT_RETRIES})`);
     this._setState('failover');
     await sleep(wait, undefined, { signal: this._ctrl.signal });
     const original = (this._chatTask || '').replace(/^↪ /, '');
     const progress = `PROGRESS SO FAR (previous attempt failed: ${err.message}):\n` + this.localSummary(original);
-    await this._newChatWith(progress, null, 'failover');
+    await this._newChatWith(progress, currentTask === original ? null : currentTask, 'failover');
   }
 
   /** Open a new chat and send system prompt + original task + `progress` (+ the pending message, if any) */

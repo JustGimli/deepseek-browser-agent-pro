@@ -100,6 +100,14 @@ test('failover gives up after SUBAGENT_RETRIES and surfaces the error', async t 
   assert.equal(new Set(sent.map(([tab]) => tab)).size, 3);
 });
 
+test('subagent retries a temporary API outage in a new chat', async t => {
+  setup(t, 1);
+  const unavailable = Object.assign(new Error('API provider unavailable (HTTP 503).'), { code: 'SERVICE_UNAVAILABLE' });
+  const { pool, sent } = fakePool([[unavailable], ['Recovered.']]);
+  assert.equal(await pool.spawn('task'), 'Recovered.');
+  assert.equal(new Set(sent.map(([tab]) => tab)).size, 2);
+});
+
 test('a transferred subagent reports an account rate limit for another profile', async t => {
   setup(t);
   const { pool, sent } = fakePool([[rateLimit()], ['must not run']]);
