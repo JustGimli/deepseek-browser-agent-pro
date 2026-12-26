@@ -10,6 +10,7 @@ This project uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Browser / API mode selector in the chat, and a model picker that lists the platform's models or accepts a typed ID; changing the model keeps the chat
 - Linux desktop panel with local-file UI, in-process commands and a private Unix socket for reopening the running app; existing browser sessions and project paths remain in place
 - Multi-account subagent orchestration: tasks can target named profiles or rotate automatically across available accounts, with a separate Chromium session, proxy, prompt and rate-limit history per profile
 - The Graph panel now keeps chat, task and execution lineage, including profile assignment and spawn, failover and result links
@@ -21,6 +22,8 @@ This project uses [Semantic Versioning](https://semver.org/).
 - Profile and proxy settings are isolated per runtime; proxy credentials are masked in panel API responses
 
 ### Fixed
+- Saving an API key without a model no longer fails with "Browser restart failed: Set the API model and key in Settings."
+- The API provider cannot be enabled without a key, and a rejected key (HTTP 401/403) is reported as such
 - Panel submissions are protected from double-send and IME Enter races; unsaved settings survive same-profile refreshes and cannot be written to the wrong profile
 - Cancelling a profile while its browser context is opening now closes the eventual context without leaking a process
 

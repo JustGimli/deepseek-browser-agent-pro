@@ -181,3 +181,22 @@ test('MCP environment values are masked and preserved when panel settings are sa
   profiles.activate('default');
   assert.throws(() => profiles.restoreSecrets({ mcpServers: { new: { env: { X: profiles.SECRET_MASK } } } }, 'worker'), /no saved/);
 });
+
+test('the API provider is rejected without a key and nothing is changed', () => {
+  const before = JSON.stringify(profiles.list());
+  assert.throws(() => profiles.create('keyless', { PROVIDER: 'api' }), /API_KEY/);
+  assert.throws(() => profiles.update(profiles.activeName(), { PROVIDER: 'api', API_KEY: '' }), /API_KEY/);
+  assert.throws(() => profiles.saveActive({ PROVIDER: 'api' }), /API_KEY/);
+  assert.equal(JSON.stringify(profiles.list()), before);
+  assert.equal(config.PROVIDER, 'browser');
+
+  // A profile already stored in the bad state can still save unrelated settings.
+  const file = path.join(home, '.deepseek-agent', 'profiles.json');
+  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  data.profiles[data.active].settings.PROVIDER = 'api';
+  fs.writeFileSync(file, JSON.stringify(data));
+  profiles.saveActive({ MAX_ITERATIONS: 21 });
+  assert.equal(profiles.runtime(data.active).MAX_ITERATIONS, 21);
+  assert.throws(() => profiles.saveActive({ API_KEY: '' }), /API_KEY/);
+  profiles.saveActive({ PROVIDER: 'browser' });
+});

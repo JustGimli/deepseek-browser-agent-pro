@@ -520,7 +520,11 @@ dialog .lead { margin: 8px 0 16px; }
 }
 
 /* working folder */
-.composer-meta { max-width: 860px; margin: 0 auto 6px; display: flex; align-items: center; gap: 8px; }
+.composer-meta { max-width: 860px; margin: 0 auto 6px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.composer-meta [hidden] { display: none; }
+.composer-provider select { width: auto; font-size: 12px; padding: 3px 8px; border-radius: 999px; }
+.dir-list li button[aria-current="true"] { color: var(--accent); }
+.dir-list li button[aria-current="true"]::after { content: "✓"; margin-left: auto; }
 .composer-meta .dir-chip { min-width: 0; }
 .composer-subagents { margin-left: auto; white-space: nowrap; }
 .dir-chip { font-family: var(--mono); font-size: 12px; padding: 3px 10px; border-radius: 999px; max-width: 100%; }

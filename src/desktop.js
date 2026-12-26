@@ -6,6 +6,7 @@ const logger   = require('./logger');
 const profiles = require('./profiles');
 const workdir  = require('./workdir');
 const browser  = require('./browser');
+const ApiBrowser = require('./apiBrowser');
 const { ProjectStore } = require('./projectStore');
 const projectTaskTools = require('./tools/projectTasks');
 const { bus, emit, getStatus } = require('./events');
@@ -17,7 +18,9 @@ const MAX_AGENTS = 200;
 const MAX_CHATS = 100;
 const MAX_TASKS = 1000;
 const FINISHED = new Set(['done', 'stopped', 'error']);
-const RELAUNCH_KEYS = ['HEADLESS', 'PROXY', 'PROVIDER', 'API_BASE_URL', 'API_MODEL', 'API_KEY'];
+const RELAUNCH_KEYS = ['HEADLESS', 'PROXY', 'PROVIDER'];
+// The API transport reads these on every request; only an agent that failed to start needs a restart for them.
+const API_KEYS = ['API_BASE_URL', 'API_MODEL', 'API_KEY'];
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -225,6 +228,13 @@ async function start(agent, opts = {}) {
   const idleOnly = () => {
     if (agent.busy) throw new HttpError(409, 'The agent is busy — stop it first.');
     notRestarting();
+  };
+
+  /** `after` may be partial: only the settings it contains can have changed. */
+  const needsRelaunch = (before, after) => {
+    const changed = key => key in after && after[key] !== before[key];
+    return RELAUNCH_KEYS.some(changed) ||
+      ((after.PROVIDER ?? before.PROVIDER) === 'api' && agent.ready === false && API_KEYS.some(changed));
   };
 
   /** Run fn with every other state-changing call refused (409) until it settles */
@@ -499,12 +509,17 @@ async function start(agent, opts = {}) {
       return sendJson(200, { task: stopping });
     }
 
+    if (route('GET', '/api/models')) {
+      try { return sendJson(200, { models: await ApiBrowser.listModels(profiles.runtime(profiles.activeName())) }); }
+      catch (err) { throw new HttpError(502, err.message); }
+    }
+
     if (route('GET', '/api/settings')) return sendJson(200, settingsView());
     if (route('PUT', '/api/settings')) {
       notRestarting();
       if (body.profile != null && body.profile !== profiles.activeName()) throw new HttpError(409, 'The active profile changed. Reload Settings.');
       const clean = profiles.validate(profiles.restoreSecrets(body.values));
-      const relaunch = RELAUNCH_KEYS.some(k => k in clean && clean[k] !== config[k]);
+      const relaunch = needsRelaunch(config, clean);
       if (relaunch) idleOnly();
       profiles.saveActive(clean);
       if (!relaunch) agent.refreshRuntimeSettings?.();
@@ -557,9 +572,9 @@ async function start(agent, opts = {}) {
         }
         // Editing the active profile can change its transport or browser session.
         idleOnly();
-        const before = RELAUNCH_KEYS.map(key => config[key]);
+        const before = { ...config };
         profiles.update(name, profiles.restoreSecrets(body.settings, name));
-        const relaunch = RELAUNCH_KEYS.some((key, index) => before[index] !== config[key]);
+        const relaunch = needsRelaunch(before, config);
         if (!relaunch) agent.refreshRuntimeSettings?.();
         agent.publishStatus();
         profilesChanged();

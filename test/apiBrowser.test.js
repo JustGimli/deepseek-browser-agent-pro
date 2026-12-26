@@ -176,3 +176,89 @@ test('switching providers restarts the backend and resets the conversation', asy
     await agent.shutdown();
   }
 });
+
+test('API provider starts without a model and refuses to send until one is chosen', async () => {
+  await assert.rejects(new ApiBrowser({ ...config, API_MODEL: 'model', API_KEY: '' }).launch(), /Set the API key in Settings/);
+  const browser = new ApiBrowser({ ...config, API_MODEL: '', API_KEY: 'key' });
+  await browser.launch();
+  let takes = 0;
+  browser.rateLimiter = { take: async () => { takes++; } };
+  await assert.rejects(browser.sendMessage('hello'), error => error.apiError === true && /Choose an API model/.test(error.message));
+  assert.deepEqual(browser.messages, []);
+  assert.equal(takes, 0);
+  await browser.close();
+});
+
+test('the first request after choosing a model still carries the system prompt', async t => {
+  const requests = [];
+  const base = await serve(t, async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    requests.push(JSON.parse(body));
+    res.end(JSON.stringify({ choices: [{ message: { content: 'Finished.' } }] }));
+  });
+  const settings = { ...config, PROVIDER: 'api', API_BASE_URL: base, API_MODEL: '', API_KEY: 'key', WORKING_DIR: home };
+  const browser = new ApiBrowser(settings);
+  await browser.launch();
+  const agent = new Agent({ runtimeConfig: settings, browser });
+  await assert.rejects(agent.run('First try'), /Choose an API model/);
+  settings.API_MODEL = 'chosen';
+  await agent.run('Second try');
+  assert.equal(requests[0].messages.length, 1);
+  assert.match(requests[0].messages[0].content, /USER TASK:/);
+  await browser.close();
+});
+
+test('listModels returns sorted unique ids and never leaks the key in errors', async t => {
+  let status = 200;
+  let body = JSON.stringify({ data: [{ id: 'b' }, { id: 'a' }, { id: 'b' }, { id: '' }, { name: 'no id' }, null] });
+  const requests = [];
+  const base = await serve(t, (req, res) => {
+    requests.push([req.method, req.url, req.headers.authorization]);
+    res.writeHead(status);
+    res.end(body);
+  });
+  const settings = { ...config, API_BASE_URL: base, API_MODEL: '', API_KEY: 'very-secret' };
+  assert.deepEqual(await ApiBrowser.listModels(settings), ['a', 'b']);
+  assert.deepEqual(requests[0], ['GET', '/v1/models', 'Bearer very-secret']);
+  const fails = async (pattern, overrides) => assert.rejects(ApiBrowser.listModels({ ...settings, ...overrides }),
+    error => pattern.test(error.message) && !error.message.includes('secret'));
+  for (const code of [401, 403]) { status = code; await fails(new RegExp(`rejected the key \\(HTTP ${code}\\)`)); }
+  status = 500; await fails(/HTTP 500/);
+  status = 200; body = 'very-secret not json'; await fails(/invalid JSON/);
+  body = '{"models":[]}'; await fails(/unexpected model list/);
+  await fails(/Could not reach/, { API_BASE_URL: 'http://127.0.0.1:1/v1' });
+  await fails(/Could not reach/, { API_KEY: 'very-secret-\u0451' });
+  await fails(/API key/, { API_KEY: '' });
+  await fails(/API_BASE_URL/, { API_BASE_URL: 'file:///tmp' });
+  const browser = new ApiBrowser({ ...settings, API_MODEL: 'm' });
+  await browser.launch();
+  await browser.sendMessage('hi');
+  status = 401;
+  await assert.rejects(browser.waitForResponse(), error => error.apiError === true && /rejected the key \(HTTP 401\)/.test(error.message));
+  await browser.close();
+});
+
+test('changing the model on the live transport keeps the conversation', async t => {
+  const requests = [];
+  const base = await serve(t, async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    requests.push(JSON.parse(body));
+    res.end(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }));
+  });
+  profiles.saveActive({ PROVIDER: 'api', API_BASE_URL: base, API_MODEL: 'first', API_KEY: 'key' });
+  t.after(() => profiles.saveActive({ PROVIDER: 'browser', API_MODEL: '', API_KEY: '' }));
+  const browser = new ApiBrowser(profiles.runtime(profiles.activeName()));
+  await browser.launch();
+  const agent = new Agent({ browser });
+  await browser.sendMessage('one');
+  await browser.waitForResponse();
+  profiles.saveActive({ API_MODEL: 'second' });
+  agent.refreshRuntimeSettings();
+  await browser.sendMessage('two');
+  await browser.waitForResponse();
+  assert.equal(requests[1].model, 'second');
+  assert.deepEqual(requests[1].messages.map(m => m.content), ['one', 'ok', 'two']);
+  await browser.close();
+});

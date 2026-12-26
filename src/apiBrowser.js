@@ -3,7 +3,32 @@
 
 const profiles = require('./profiles');
 
+const keyRejected = status => `The API provider rejected the key (HTTP ${status}).`;
+const apiRoot = config => config.API_BASE_URL.replace(/\/+$/, '');
+
+function checkConnection({ API_BASE_URL, API_MODEL = '', API_KEY }) {
+  profiles.validate({ API_BASE_URL, API_MODEL, API_KEY });
+  if (!API_KEY) throw new Error('Set the API key in Settings.');
+}
+
 class ApiBrowser {
+  /** Model ids offered by the provider. Error messages never include the key. */
+  static async listModels(config) {
+    checkConnection(config);
+    const signal = AbortSignal.timeout(15000);
+    const unreachable = () => new Error(signal.aborted ? 'The API provider did not answer in time.' : 'Could not reach the API provider.');
+    let response, text, data;
+    try {
+      response = await fetch(apiRoot(config) + '/models', { redirect: 'error', headers: { Authorization: 'Bearer ' + config.API_KEY }, signal });
+    } catch { throw unreachable(); }
+    if ([401, 403].includes(response.status)) throw new Error(keyRejected(response.status));
+    if (!response.ok) throw new Error(`Could not list models (HTTP ${response.status}).`);
+    try { text = await response.text(); } catch { throw unreachable(); }
+    try { data = JSON.parse(text); } catch { throw new Error('API returned invalid JSON.'); }
+    if (!Array.isArray(data?.data)) throw new Error('API returned an unexpected model list.');
+    return [...new Set(data.data.map(model => model?.id).filter(id => typeof id === 'string' && id.trim()))].sort();
+  }
+
   constructor(config, options = {}) {
     this.config = config;
     this.options = options;
@@ -16,12 +41,7 @@ class ApiBrowser {
 
   async launch({ signal } = {}) {
     signal?.throwIfAborted();
-    profiles.validate({
-      API_BASE_URL: this.config.API_BASE_URL,
-      API_MODEL: this.config.API_MODEL,
-      API_KEY: this.config.API_KEY,
-    });
-    if (!this.config.API_MODEL || !this.config.API_KEY) throw new Error('Set the API model and key in Settings.');
+    checkConnection(this.config);
     // browser_launch can use this empty state to launch a separate research browser.
     this.context = { storageState: async () => ({ cookies: [], origins: [] }) };
     this.onStateChange?.(true);
@@ -54,6 +74,7 @@ class ApiBrowser {
   async sendMessage(text, { signal } = {}) {
     signal?.throwIfAborted();
     if (!this.context) throw new Error('API provider is not running.');
+    if (!this.config.API_MODEL) throw Object.assign(new Error('Choose an API model in the chat or in Settings.'), { apiError: true });
     if (this.rateLimiter) await this.rateLimiter.take(signal);
     signal?.throwIfAborted();
     this.messages.push({ role: 'user', content: text });
@@ -69,7 +90,7 @@ class ApiBrowser {
     signal?.addEventListener('abort', onAbort, { once: true });
     const timeout = setTimeout(() => controller.abort(), this.config.RESPONSE_TIMEOUT);
     try {
-      const url = this.config.API_BASE_URL.replace(/\/+$/, '') + '/chat/completions';
+      const url = apiRoot(this.config) + '/chat/completions';
       const response = await fetch(url, {
         method: 'POST',
         redirect: 'error',
@@ -79,6 +100,7 @@ class ApiBrowser {
       });
       if (response.status === 429) throw Object.assign(new Error('API rate limit reached.'), { code: 'RATE_LIMIT' });
       if ([502, 503, 504].includes(response.status)) throw Object.assign(new Error(`API provider unavailable (HTTP ${response.status}).`), { code: 'SERVICE_UNAVAILABLE' });
+      if ([401, 403].includes(response.status)) throw Object.assign(new Error(keyRejected(response.status)), { apiError: true });
       if (!response.ok) throw Object.assign(new Error(`API request failed (HTTP ${response.status}).`), { apiError: true });
       let data;
       try { data = await response.json(); } catch (error) {

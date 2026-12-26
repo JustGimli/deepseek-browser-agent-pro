@@ -583,9 +583,11 @@
     const archived = S.archive?.chat;
     const shown = archived || s;
     const archivedState = archived?.status === 'running' ? 'последняя запись: работал' + (archived.step ? ' · шаг ' + archived.step : '') : STATUS_LABEL[archived?.status] || archived?.status || 'архив';
+    const settings = S.settings?.values || {};
+    const apiMode = settings.PROVIDER === 'api';
     const liveState = s.loginRequired ? 'нужен вход' + (s.loginProfile ? ' · ' + s.loginProfile : '')
       : s.browserStarting ? 'запускается'
-      : !s.browserRunning ? 'браузер закрыт'
+      : !s.browserRunning ? apiMode ? 'не запущен' : 'браузер закрыт'
       : !s.browserReady ? 'не готов'
       : s.busy ? 'работает' + (s.step != null ? ' · шаг ' + s.step : '') : 'ожидает';
     const statusText = archived ? archivedState : liveState;
@@ -603,7 +605,7 @@
     c.querySelector('b').textContent = ctx == null ? '—' : ctx + '%';
     c.classList.toggle('mid', ctx >= 70 && ctx < 90); c.classList.toggle('high', ctx >= 90);
     c.title = 'Заполнение контекста чата' + (ctx != null ? ': ' + ctx + '%' : '') + '. При переполнении чат переносится в новый с кратким итогом.';
-    $('st-headless').textContent = shown.headless == null ? '—' : shown.headless ? 'headless' : 'окно браузера';
+    $('st-headless').textContent = !archived && apiMode ? 'API' : shown.headless == null ? '—' : shown.headless ? 'headless' : 'окно браузера';
     $('st-subagents').checked = !!shown.subagents;
     $('st-subagents').disabled = !!archived;
     $('composer-subagents').checked = !!shown.subagents;
@@ -615,6 +617,15 @@
     dc.title = archived ? 'Рабочая папка архивного чата' : busy ? 'Нельзя сменить папку во время работы агента' : 'Рабочая папка чата: ' + (workingDir || '—') + ' (нажмите, чтобы сменить)';
     dc.disabled = busy || !!archived;
     if (!dir.home && s.workingDir && !dir.homeAsked) { dir.homeAsked = true; api('GET', '/api/dirs').then((r) => { dir.home = r.home || ''; renderStatus(); }).catch(() => {}); }
+    const provider = $('composer-provider');
+    provider.value = apiMode ? 'api' : 'browser';
+    provider.disabled = !S.settings || !!s.busy || !!s.browserStarting || !!archived;
+    provider.parentElement.title = 'Режим работы. Переключение начинает новый чат.';
+    const model = $('btn-model');
+    model.hidden = !apiMode;
+    model.disabled = !!archived;
+    $('model-text').textContent = settings.API_MODEL ? 'Модель: ' + settings.API_MODEL : 'Выберите модель';
+    model.title = settings.API_MODEL ? 'Модель API: ' + settings.API_MODEL + ' (нажмите, чтобы сменить)' : 'Выберите модель API';
     $('login-banner').hidden = !s.loginRequired;
     $('login-profile').textContent = s.loginProfile ? ` для профиля «${s.loginProfile}»` : '';
     $('btn-stop').hidden = !busy;
@@ -826,13 +837,14 @@
 
   // ===== settings =====
   const GROUPS = [
-    { title: 'Подключение', hint: 'Браузер DeepSeek или OpenAI-совместимый API. Для API укажите адрес, модель и ключ.', keys: ['PROVIDER', 'API_BASE_URL', 'API_MODEL', 'API_KEY'] },
+    { title: 'Подключение', hint: 'Браузер DeepSeek или OpenAI-совместимый API. Для API укажите адрес и ключ; модель можно выбрать прямо в чате.', keys: ['PROVIDER', 'API_BASE_URL', 'API_MODEL', 'API_KEY'] },
     { title: 'Браузер', hint: 'Окно DeepSeek, прокси и ожидание ответа.', keys: ['HEADLESS', 'PROXY', 'RESPONSE_TIMEOUT', 'STABLE_DELAY', 'SEND_DELAY', 'BUSY_MAX_RETRIES', 'BUSY_RETRY_DELAY'] },
     { title: 'Агент', hint: 'Лимиты шагов и контекста, свои инструкции.', keys: ['MAX_ITERATIONS', 'CONTEXT_LIMIT', 'CONTEXT_ROLLOVER', 'MAX_OUTPUT_LENGTH', 'EXTRA_INSTRUCTIONS'] },
     { title: 'Субагенты и отказоустойчивость', hint: 'Задачи автоматически распределяются по отдельным профилям; каждый профиль использует свою сессию, прокси и лимитер. Если профилей не хватает, оставшиеся задачи открываются во вкладках главного аккаунта.', keys: ['SUBAGENTS_ENABLED', 'MAX_SUBAGENTS', 'SUBAGENT_RATE', 'SUBAGENT_RETRIES', 'SUBAGENT_RETRY_DELAY'] },
     { title: 'MCP', hint: 'Внешние MCP-серверы с дополнительными инструментами.', keys: ['mcpServers', 'MCP_START_TIMEOUT', 'MCP_CALL_TIMEOUT'] },
   ];
-  const RELAUNCH = new Set(['HEADLESS', 'PROXY', 'PROVIDER', 'API_BASE_URL', 'API_MODEL', 'API_KEY']);
+  const RELAUNCH = new Set(['HEADLESS', 'PROXY', 'PROVIDER']);
+  const API_BASE_URLS = ['https://api.quotum.org/v1', 'https://api.openai.com/v1', 'https://openrouter.ai/api/v1', 'https://api.deepseek.com', 'https://api.groq.com/openai/v1', 'http://localhost:11434/v1'];
   const form = { fields: [], dirty: false, profile: null };
 
   const normalize = (type, v) => (type === 'boolean' ? !!v : type === 'number' || type === 'json' ? (v === undefined ? null : v) : v == null ? '' : String(v));
@@ -856,6 +868,10 @@
     f.node = s.type === 'boolean'
       ? el('div', { class: 'field bool' }, head, descNode, el('label', { class: 'tog' }, input, el('span', { class: 'switch', 'aria-hidden': 'true' })))
       : el('div', { class: 'field' }, head, descNode, input, f.errNode);
+    if (s.key === 'API_BASE_URL') {
+      input.setAttribute('list', 'api-base-urls');
+      f.node.append(el('datalist', { id: 'api-base-urls' }, ...API_BASE_URLS.map((url) => el('option', { value: url }))));
+    }
     const update = () => { readField(f); markField(f); refreshBar(); };
     input.addEventListener('input', update); input.addEventListener('change', update);
     return f;
@@ -1368,6 +1384,81 @@
     toast('Папка: ' + shortPath(p), 'ok');
   }
 
+  // ===== API mode: provider switch and model picker =====
+  /** Save one setting from the chat. Unsaved edits in the settings form stay; an untouched field follows the new value. */
+  async function saveFromChat(key, value) {
+    await api('PUT', '/api/settings', { values: { [key]: value } });
+    if (S.settings) S.settings.values[key] = value;
+    const f = form.fields.find((item) => item.key === key);
+    if (f && !f.err && same(f.value, f.orig)) { f.input.value = f.orig = f.value = value; }
+    renderStatus();
+  }
+  async function changeProvider(e) {
+    const want = e.target.value;
+    if (want === 'api' && !S.settings?.values?.API_KEY) {
+      renderStatus();
+      show('settings');
+      const field = $('set-PROVIDER');
+      if (field) { field.value = 'api'; field.dispatchEvent(new Event('change')); $('set-API_KEY').focus(); }
+      toast('Для режима API нужен ключ: введите его и сохраните настройки.');
+      return;
+    }
+    e.target.disabled = true;
+    try { await saveFromChat('PROVIDER', want); }
+    catch (err) { toast(err.message, 'bad'); renderStatus(); }
+  }
+
+  const models = { list: null, seq: 0, saving: false };
+  const matchingModels = (query) => (models.list || []).filter((id) => id.toLowerCase().includes(query.toLowerCase()));
+  function renderModelList() {
+    const query = $('model-search').value.trim(), list = $('model-list');
+    $('model-custom').disabled = !query;
+    if (list.hasAttribute('aria-busy')) return;
+    list.textContent = '';
+    if (!models.list) return;
+    const current = S.settings?.values?.API_MODEL;
+    const shown = matchingModels(query);
+    for (const id of shown) {
+      list.append(el('li', null, el('button', { type: 'button', title: id, 'aria-current': id === current ? 'true' : null, onclick: () => chooseModel(id) }, el('span', { text: id }))));
+    }
+    if (!shown.length) list.append(el('li', { class: 'none', text: models.list.length ? 'Ничего не найдено' : 'Платформа не вернула моделей' }));
+  }
+  async function openModelDialog() {
+    const my = ++models.seq, list = $('model-list');
+    models.list = null;
+    $('model-search').value = ''; $('model-err').textContent = '';
+    list.textContent = '';
+    list.setAttribute('aria-busy', 'true');
+    list.append(el('li', { class: 'none', text: 'Загрузка…' }));
+    renderModelList();
+    $('model-dialog').showModal();
+    $('model-search').focus();
+    let r, error = '';
+    try { r = await api('GET', '/api/models'); }
+    catch (e) { error = e.message; }
+    if (my !== models.seq) return;
+    list.removeAttribute('aria-busy');
+    models.list = r ? r.models : null;
+    $('model-err').textContent = error;
+    renderModelList();
+  }
+  async function chooseModel(id) {
+    if (models.saving) return;
+    models.saving = true;
+    try { await saveFromChat('API_MODEL', id); $('model-dialog').close(); }
+    catch (err) { $('model-err').textContent = err.message; }
+    finally { models.saving = false; }
+  }
+  /** Enter: an exact id, else the only match; typed text is used as is when nothing matches. */
+  function submitModel(e) {
+    e.preventDefault();
+    const query = $('model-search').value.trim();
+    if (!query) return;
+    const matches = matchingModels(query);
+    if (models.list?.includes(query) || !matches.length) chooseModel(query);
+    else if (matches.length === 1) chooseModel(matches[0]);
+  }
+
   // ===== navigation / composer / wiring =====
   function show(view) {
     if (view !== 'chat') $('chat-status-details').open = false;
@@ -1375,7 +1466,7 @@
     document.querySelectorAll('.view').forEach((v) => { v.hidden = v.id !== 'view-' + view; });
     if (view === 'graph') renderGraph();
     if (view === 'tasks') renderProjectTasks();
-    if (view === 'settings' && !form.dirty) act('GET', '/api/settings').then((s) => { if (s && !form.dirty) { S.settings = s; renderSettings(); } });
+    if (view === 'settings' && !form.dirty) act('GET', '/api/settings').then((s) => { if (s && !form.dirty) { S.settings = s; renderSettings(); renderStatus(); } });
     if (view === 'profiles') reloadProfiles();
     if (view === 'chat') { renderTodos(); if (!S.selectedChatId) $('input').focus(); }
   }
@@ -1393,6 +1484,8 @@
   async function send() {
     const t = $('input'), text = t.value.trim();
     if (!text || sending) return;
+    const settings = S.settings?.values;
+    if (!S.archive && settings?.PROVIDER === 'api' && !settings.API_MODEL) { openModelDialog(); return; }
     sending = true; autoGrow();
     const original = t.value;
     try {
@@ -1435,6 +1528,13 @@
     $('dir-up').addEventListener('click', () => dir.cur && dir.cur.parent != null && loadDir(dir.cur.parent));
     $('dir-form').addEventListener('submit', (e) => { e.preventDefault(); loadDir($('dir-path').value.trim()); });
     $('dir-show-hidden').addEventListener('change', (e) => { dir.hidden = e.target.checked; renderDirList(); });
+    $('composer-provider').addEventListener('change', changeProvider);
+    $('btn-model').addEventListener('click', openModelDialog);
+    $('model-close').addEventListener('click', () => $('model-dialog').close());
+    $('model-cancel').addEventListener('click', () => $('model-dialog').close());
+    $('model-search').addEventListener('input', renderModelList);
+    $('model-form').addEventListener('submit', submitModel);
+    $('model-custom').addEventListener('click', () => chooseModel($('model-search').value.trim()));
     $('confirm-ok').addEventListener('click', () => $('confirm-dialog').close('ok'));
     $('confirm-cancel').addEventListener('click', () => $('confirm-dialog').close('cancel'));
     $('btn-login').addEventListener('click', () => act('POST', '/api/login-done', { profile: S.status.loginProfile }, 'Проверяю вход…'));

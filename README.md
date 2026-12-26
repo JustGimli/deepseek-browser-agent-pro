@@ -146,6 +146,17 @@ The status bar shows the profile, step, context usage, headless and subagent sta
 
 ---
 
+## 🔀 Browser or API mode
+
+The agent works in one of two modes, switched with the `Браузер | API` selector under the chat input:
+
+- **Browser** — automates the DeepSeek web chat in Chromium (the default).
+- **API** — calls any OpenAI-compatible Chat Completions platform with your key. Set the base URL (`API_BASE_URL`) and key (`API_KEY`) in Settings; the field suggests common platforms and accepts any other address.
+
+In API mode the `Модель: …` button next to the selector lists the models the platform returns from `GET /models`. You can also type a model ID that is not listed. A new model applies from the next request and keeps the chat context; switching between browser and API starts a new chat. The key, base URL and model are stored per profile, so use profiles to keep several keys.
+
+---
+
 ## 👤 Profiles
 
 A profile is its own browser session (a separate DeepSeek login) plus its own settings overrides. Profiles live in `~/.deepseek-agent/profiles.json`; a `default` profile is created on first run, other sessions are stored in `~/.deepseek-agent/profiles/<name>/session`.
@@ -209,6 +220,10 @@ to change its `perMin` cap; `perSec` retains its configured value.
 | Setting | Default | Description |
 |---|---|---|
 | `DEEPSEEK_URL` | `https://chat.deepseek.com` | Chat page to automate |
+| `PROVIDER` | `browser` | `browser` (DeepSeek web chat) or `api` (OpenAI-compatible Chat Completions; needs `API_KEY`) |
+| `API_BASE_URL` | `https://api.openai.com/v1` | API root of the platform |
+| `API_MODEL` | `""` | Model ID; can be picked in the chat |
+| `API_KEY` | `""` | Bearer key, masked in the panel |
 | `HEADLESS` | `false` | Hide the browser window |
 | `MAX_ITERATIONS` | `300` | Max agent steps per task before stopping |
 | `RESPONSE_TIMEOUT` | `180000` | Max ms without new response text (3 min); a stopped response gets one continuation |

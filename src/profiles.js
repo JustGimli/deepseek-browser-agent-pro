@@ -240,12 +240,19 @@ function assertUniqueProxy(data, name, settings) {
   }
 }
 
+function assertApiKey(settings) {
+  if ((settings.PROVIDER ?? base.PROVIDER) === 'api' && !(settings.API_KEY ?? base.API_KEY)) {
+    throw new Error('API_KEY: set a key to use the API provider');
+  }
+}
+
 function create(name, settings = {}) {
   if (typeof name !== 'string' || name.length > 254 || !NAME_RE.test(name)) throw new Error('name must be 1–40 letters, digits, _ or -, or an email address');
   const data = load();
   if (data.profiles[name]) throw new Error(`profile "${name}" already exists`);
   const clean = validate(settings);
   assertUniqueProxy(data, name, clean);
+  assertApiKey(clean);
   data.profiles[name] = { sessionDir: sessionDirFor(name), settings: clean };
   save(data);
   return view(data);
@@ -256,6 +263,7 @@ function update(name, settings) {
   if (!data.profiles[name]) throw new Error(`no such profile: ${name}`);
   const clean = validate(settings);
   assertUniqueProxy(data, name, clean);
+  assertApiKey(clean);
   data.profiles[name].settings = clean;
   save(data);
   if (name === data.active) apply(name); // keep the live config in step with the stored overrides
@@ -317,6 +325,8 @@ function saveActive(vals) {
     if (JSON.stringify(v) === JSON.stringify(base[k])) delete next[k]; else next[k] = v;
   }
   assertUniqueProxy(data, data.active, next);
+  // Only when the change touches them, so an already broken profile can still save unrelated settings.
+  if ('PROVIDER' in clean || 'API_KEY' in clean) assertApiKey(next);
   Object.assign(config, clean);
   for (const [k, v] of Object.entries(clean)) {
     if (JSON.stringify(v) === JSON.stringify(base[k])) delete settings[k]; else settings[k] = v;

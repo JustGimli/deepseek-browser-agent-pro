@@ -82,6 +82,46 @@ test('switching to an API provider masks its key and relaunches the agent', asyn
   await call('PUT', '/api/settings', { body: { values: { PROVIDER: 'browser', API_KEY: '' } } });
 });
 
+test('API model changes apply live; a restart happens only for an agent that is not ready', async t => {
+  const api = require('node:http').createServer((_req, res) => res.end(JSON.stringify({ data: [{ id: 'm2' }, { id: 'm1' }] })));
+  await new Promise(resolve => api.listen(0, '127.0.0.1', resolve));
+  const put = values => call('PUT', '/api/settings', { body: { values } });
+  const restarts = () => agent.calls.filter(c => c[0] === 'restart').length;
+  t.after(async () => {
+    delete agent.ready;
+    await put({ PROVIDER: 'browser', API_KEY: '', API_MODEL: '', API_BASE_URL: snapshot.API_BASE_URL });
+    api.closeAllConnections(); api.close();
+  });
+  const keyless = await put({ PROVIDER: 'api' });
+  assert.equal(keyless.ok, false);
+  assert.match(keyless.text, /API_KEY/);
+  assert.equal(config.PROVIDER, 'browser');
+  const activeProfile = await call('PUT', '/api/profiles/default', { body: { settings: { PROVIDER: 'api' } } });
+  assert.match(activeProfile.text, /API_KEY/);
+  assert.equal(config.PROVIDER, 'browser');
+
+  await put({ PROVIDER: 'api', API_KEY: 'models-secret', API_BASE_URL: `http://127.0.0.1:${api.address().port}/v1` });
+  await new Promise(r => setTimeout(r, 20));
+  const list = await call('GET', '/api/models');
+  assert.deepEqual(list.value, { models: ['m1', 'm2'] });
+  assert.doesNotMatch(list.text, /models-secret/);
+
+  const before = restarts();
+  agent.busy = true;
+  const live = await put({ API_MODEL: 'm1' });
+  agent.busy = false;
+  assert.equal(live.value.relaunching, false);
+  const profileEdit = await call('PUT', '/api/profiles/default', { body: { settings: {
+    ...(await call('GET', '/api/profiles')).value.profiles.find(p => p.name === 'default').settings, API_MODEL: 'm2' } } });
+  assert.equal(profileEdit.ok, true);
+  assert.equal(restarts(), before);
+
+  agent.ready = false;
+  assert.equal((await put({ API_MODEL: 'm1' })).value.relaunching, true);
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(restarts(), before + 1);
+});
+
 test('task is started when idle and queued when busy', async () => {
   agent.calls.length = 0;
   assert.deepEqual((await call('POST', '/api/task', { body: { text: 'do it' } })).value, { queued: false });

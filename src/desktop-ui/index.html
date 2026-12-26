@@ -98,7 +98,7 @@
           <aside id="todos" aria-label="Задачи агента" hidden><h3>Задачи</h3><div id="todo-list"></div></aside>
         </div>
         <form id="composer">
-          <div class="composer-meta"><button type="button" id="btn-dir" class="ghost dir-chip" title="Рабочая папка чата"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg><span id="dir-text">—</span></button><label class="chip toggle composer-subagents" title="Режим сабагентов"><input type="checkbox" id="composer-subagents"><span class="switch" aria-hidden="true"></span><span>Сабагенты</span></label></div>
+          <div class="composer-meta"><button type="button" id="btn-dir" class="ghost dir-chip" title="Рабочая папка чата"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg><span id="dir-text">—</span></button><label class="composer-provider" title="Режим работы"><span class="visually-hidden">Режим работы</span><select id="composer-provider"><option value="browser">Браузер</option><option value="api">API</option></select></label><button type="button" id="btn-model" class="ghost dir-chip" hidden><span id="model-text">Выберите модель</span></button><label class="chip toggle composer-subagents" title="Режим сабагентов"><input type="checkbox" id="composer-subagents"><span class="switch" aria-hidden="true"></span><span>Сабагенты</span></label></div>
           <div id="history-resume" class="history-resume" hidden><span id="history-resume-text"></span><button id="btn-resume-chat" class="primary" type="button">Продолжить этот чат</button></div>
           <div id="composer-box" class="composer-box">
             <textarea id="input" name="message" rows="1" aria-label="Задача или сообщение" placeholder="Опишите задачу…" autocomplete="off"></textarea>
@@ -213,6 +213,14 @@
   <h4 id="dir-recent-title" class="dir-sub" hidden>Недавние</h4>
   <ul id="dir-recent" class="hist dir-list"></ul>
   <div class="row end"><button type="button" id="dir-cancel" class="ghost">Отмена</button><button type="button" id="dir-ok" class="primary">Выбрать эту папку</button></div>
+</dialog>
+
+<dialog id="model-dialog" aria-labelledby="model-title">
+  <div class="dlg-head"><h3 id="model-title">Модель API</h3><button type="button" class="ghost icon-only" id="model-close" aria-label="Закрыть"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <form id="model-form" class="dir-bar" novalidate><input id="model-search" name="model" aria-label="Поиск или ID модели" placeholder="Поиск или ID модели" autocomplete="off" spellcheck="false"></form>
+  <div class="e" id="model-err" role="alert"></div>
+  <ul id="model-list" class="hist dir-list" aria-label="Модели"></ul>
+  <div class="row end"><button type="button" id="model-cancel" class="ghost">Отмена</button><button type="button" id="model-custom" class="primary" disabled>Использовать введённый ID</button></div>
 </dialog>
 
 <dialog id="confirm-dialog" aria-labelledby="confirm-title">

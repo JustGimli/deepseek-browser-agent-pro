@@ -455,7 +455,8 @@ class DeepSeekAgent {
     logger.header(`Task: ${task.slice(0, 80)}${task.length > 80 ? '…' : ''}`);
 
     const initialTask = this._resumeContext ? `LOCAL HISTORY OF THIS CHAT:\n${this._resumeContext}\n\nNEW USER MESSAGE:\n${task}` : task;
-    const firstMsg = this.conversation.primed
+    const wasPrimed = this.conversation.primed;
+    const firstMsg = wasPrimed
       ? this.conversation.buildFollowUpMessage(task)
       : this.conversation.buildFirstMessage(initialTask, this._getWorkingDirListing(), this.options.subagentInfo);
     this._chatTask = this._chatTask || task; // first task of this chat: history title + rollover context
@@ -466,7 +467,12 @@ class DeepSeekAgent {
     }
 
     logger.info('Sending task to DeepSeek...');
-    await this._send(firstMsg);
+    try { await this._send(firstMsg); }
+    catch (err) {
+      // Nothing reached the chat, so the next attempt must carry the system prompt again.
+      if (!wasPrimed) this.conversation.primed = false;
+      throw err;
+    }
     this._resumeContext = null;
 
     // ── 2. Agent loop ──────────────────────────────────────────────────────

@@ -13,6 +13,7 @@ const profiles = require('../src/profiles');
 const server = require('../src/desktop');
 const { emit, setStatus } = require('../src/events');
 const { createWindow } = require('../src/window');
+test.after(() => fs.rmSync(home, { recursive: true, force: true }));
 
 test('panel prevents duplicate sends, refreshes dirty settings on profile switch and renders chat-task-profile graph', async t => {
   profiles.create('worker-a', { MAX_ITERATIONS: 17, PROXY: 'http://user:secret@proxy.local:3128' });
@@ -52,7 +53,7 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
     return call(method, route, body);
   };
   const window = createWindow(panel, { userDataDir: path.join(home, 'panel-window'), headless: true });
-  t.after(async () => { await window.close(); panel.close(); fs.rmSync(home, { recursive: true, force: true }); });
+  t.after(async () => { await window.close(); panel.close(); });
   const page = await window.open();
   await page.setViewportSize({ width: 1200, height: 800 });
   const browserErrors = [];
@@ -345,5 +346,115 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   assert.equal(await page.locator('#input').isDisabled(), false);
   await page.setViewportSize({ width: 640, height: 800 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true);
+  assert.deepEqual(browserErrors, []);
+});
+
+test('chat switches between browser and API mode and picks a model without losing drafts', async t => {
+  let modelsStatus = 200;
+  const api = require('node:http').createServer((_req, res) => {
+    res.writeHead(modelsStatus);
+    res.end(JSON.stringify({ data: [{ id: 'vendor/alpha' }, { id: 'vendor/beta-with-a-very-long-model-identifier-2026-preview' }] }));
+  });
+  await new Promise(resolve => api.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${api.address().port}/v1`;
+  profiles.create('api-ui', {});
+  profiles.activate('api-ui');
+  const calls = [];
+  const agent = {
+    busy: false, ready: true, starting: false,
+    run: async text => { calls.push(['run', text]); }, getHistory: () => [],
+    restartBrowser: async () => { calls.push(['restart']); }, browserStates: () => ({}),
+    publishStatus() { setStatus({ profile: profiles.activeName(), busy: this.busy, headless: false, browserRunning: true, browserReady: true, browserStarting: false, loginRequired: false, chatId: null, workingDir: process.cwd() }); },
+  };
+  agent.publishStatus();
+  const panel = await server.start(agent);
+  const window = createWindow(panel, { userDataDir: path.join(home, 'api-window'), headless: true });
+  t.after(async () => { await window.close(); panel.close(); api.closeAllConnections(); api.close(); });
+  const page = await window.open();
+  await page.setViewportSize({ width: 1200, height: 800 });
+  const browserErrors = [];
+  page.on('pageerror', err => browserErrors.push(err.message));
+  await page.waitForSelector('#conn-chip.ok');
+  const provider = page.locator('#composer-provider');
+  const modelButton = page.locator('#btn-model');
+  const runtime = () => profiles.runtime('api-ui');
+  const shot = async name => { if (process.env.PANEL_UI_API_SCREENSHOTS) await page.screenshot({ path: path.join(process.env.PANEL_UI_API_SCREENSHOTS, name + '.png') }); };
+  assert.equal(await modelButton.isHidden(), true);
+
+  // No key yet: the switch reverts and Settings open on the key field.
+  await provider.selectOption('api');
+  await page.waitForFunction(() => document.activeElement?.id === 'set-API_KEY');
+  assert.equal(await provider.inputValue(), 'browser');
+  assert.equal(await page.locator('#set-PROVIDER').inputValue(), 'api');
+  assert.equal(runtime().PROVIDER, 'browser');
+  await page.locator('#set-API_BASE_URL').fill(base);
+  await page.locator('#set-API_KEY').fill('ui-secret');
+  await page.locator('#btn-save').click();
+  await page.waitForFunction(() => document.querySelector('#nav-settings-dot').hidden);
+  await page.getByRole('button', { name: 'Чат', exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('#composer-provider').value === 'api');
+  assert.equal(await modelButton.textContent(), 'Выберите модель');
+  assert.equal(await page.locator('#st-headless').textContent(), 'API');
+
+  // Sending without a model opens the picker and keeps the draft.
+  await page.locator('#input').fill('keep this draft');
+  await page.locator('#input').press('Enter');
+  await page.locator('#model-dialog[open]').waitFor();
+  assert.equal(await page.locator('#input').inputValue(), 'keep this draft');
+  assert.equal(calls.filter(c => c[0] === 'run').length, 0);
+  await page.locator('#model-list button').first().waitFor();
+  await shot('dialog');
+  await page.locator('#model-list button').filter({ hasText: 'vendor/alpha' }).click();
+  await page.waitForFunction(() => !document.querySelector('#model-dialog').open);
+  assert.equal(runtime().API_MODEL, 'vendor/alpha');
+  assert.equal(await modelButton.textContent(), 'Модель: vendor/alpha');
+  await page.locator('#input').press('Enter');
+  await page.waitForFunction(() => document.querySelector('#input').value === '');
+  assert.deepEqual(calls.filter(c => c[0] === 'run'), [['run', 'keep this draft']]);
+
+  // Enter does nothing while several models match; the current one is marked.
+  await modelButton.click();
+  await page.locator('#model-list button').first().waitFor();
+  assert.equal(await page.locator('#model-list button[aria-current="true"]').textContent(), 'vendor/alpha');
+  await page.locator('#model-search').fill('vendor/');
+  await page.locator('#model-search').press('Enter');
+  assert.equal(await page.locator('#model-dialog').evaluate(d => d.open), true);
+  await page.locator('#model-search').fill('beta');
+  await page.locator('#model-search').press('Enter');
+  await page.waitForFunction(() => !document.querySelector('#model-dialog').open);
+  assert.match(runtime().API_MODEL, /beta/);
+  await shot('wide');
+  await page.setViewportSize({ width: 380, height: 700 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true);
+  const box = await modelButton.boundingBox();
+  assert.ok(box.x >= 0 && box.x + box.width <= 380);
+  await shot('narrow');
+  await page.setViewportSize({ width: 1200, height: 800 });
+
+  // The list fails: the error shows and a typed ID still works.
+  modelsStatus = 401;
+  await modelButton.click();
+  await page.locator('#model-err').getByText(/rejected the key/).waitFor();
+  await page.locator('#model-search').fill('my-custom-model');
+  await page.getByRole('button', { name: 'Использовать введённый ID' }).click();
+  await page.waitForFunction(() => !document.querySelector('#model-dialog').open);
+  assert.equal(runtime().API_MODEL, 'my-custom-model');
+
+  // Changes made in the chat keep unsaved edits in the settings form.
+  modelsStatus = 200;
+  await page.getByRole('button', { name: 'Настройки' }).click();
+  await page.locator('#set-MAX_ITERATIONS').fill('123');
+  await page.getByRole('button', { name: 'Чат', exact: true }).click();
+  await modelButton.click();
+  await page.locator('#model-list button').filter({ hasText: 'vendor/alpha' }).click();
+  await page.waitForFunction(() => !document.querySelector('#model-dialog').open);
+  await provider.selectOption('browser');
+  await page.waitForFunction(() => document.querySelector('#btn-model').hidden);
+  assert.equal(runtime().PROVIDER, 'browser');
+  await page.getByRole('button', { name: 'Настройки' }).click();
+  assert.equal(await page.locator('#set-MAX_ITERATIONS').inputValue(), '123');
+  assert.equal(await page.locator('#set-API_MODEL').inputValue(), 'vendor/alpha');
+  assert.equal(await page.locator('#set-PROVIDER').inputValue(), 'browser');
+  assert.equal(await page.locator('#nav-settings-dot').isHidden(), false);
   assert.deepEqual(browserErrors, []);
 });
