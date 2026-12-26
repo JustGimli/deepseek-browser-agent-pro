@@ -130,7 +130,7 @@ function installChromium(cmd) {
   });
 }
 
-// Pending "I'm logged in" wait; resolved by the panel via resolveLogin()
+// Pending «Я вошёл» wait; resolved by the panel via resolveLogin()
 const loginWaiters = new Map();
 function syncLoginStatus() {
   const profileName = loginWaiters.keys().next().value || null;
@@ -401,7 +401,7 @@ class DeepSeekBrowser {
       if (this.config.HEADLESS) {
         throw new Error(`Login required for profile "${this.profileName}" — turn Headless off in Settings, log in once, then switch it back (the session is saved).`);
       }
-      logger.warn(`Login required for profile "${this.profileName}": log in to DeepSeek in the browser window, then click "I'm logged in" in the panel.`);
+      logger.warn(`Login required for profile "${this.profileName}": log in to DeepSeek in the browser window, then click «Я вошёл» in the panel.`);
       let onClose;
       const context = this.context;
       const page = this.page;
@@ -427,7 +427,7 @@ class DeepSeekBrowser {
             signal?.throwIfAborted();
             await page.waitForTimeout(2_000);
             if (!await needsLogin()) break;
-            logger.warn(`Login is still required for profile "${this.profileName}". Finish signing in, then click "I'm logged in" again.`);
+            logger.warn(`Login is still required for profile "${this.profileName}". Finish signing in, then click «Я вошёл» again.`);
           } finally {
             const waiters = loginWaiters.get(this.profileName);
             waiters?.delete(resolveLoginWait);

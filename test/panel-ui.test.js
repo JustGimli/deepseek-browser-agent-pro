@@ -64,16 +64,11 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   assert.equal(await page.locator('#composer-hint').count(), 0);
   const initialSubagents = await page.locator('#composer-subagents').isChecked();
   await page.locator('.composer-subagents').click();
-  await page.waitForFunction(value => document.querySelector('#st-subagents').checked === !value, initialSubagents);
+  await page.waitForFunction(value => document.querySelector('#composer-subagents').checked === !value, initialSubagents);
   assert.equal(profiles.publicValues().SUBAGENTS_ENABLED, !initialSubagents);
   if (process.env.PANEL_UI_COMPOSER_SCREENSHOT) await page.screenshot({ path: process.env.PANEL_UI_COMPOSER_SCREENSHOT, fullPage: true });
   await page.locator('.composer-subagents').click();
   await page.waitForFunction(value => document.querySelector('#composer-subagents').checked === value, initialSubagents);
-  await page.locator('#chat-status-details summary').click();
-  await page.locator('#st-sub-wrap').click();
-  await page.waitForFunction(value => document.querySelector('#composer-subagents').checked === !value, initialSubagents);
-  await page.locator('#st-sub-wrap').click();
-  await page.locator('#chat-status-details summary').click();
   await page.locator('#input').fill('keep draft');
   await page.locator('#composer-subagents').focus();
   await page.keyboard.press('Enter');
@@ -101,7 +96,7 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   assert.equal(await page.locator('#set-MAX_ITERATIONS').inputValue(), '999', 'same-profile event must preserve a dirty form');
   await page.getByRole('button', { name: 'Профили' }).click();
   const defaultCard = page.locator('.profile').filter({ hasText: 'default' });
-  assert.equal(await defaultCard.getByText('выбран', { exact: true }).count(), 1);
+  assert.equal(await defaultCard.getByText('Используется', { exact: true }).count(), 1);
   assert.equal(await defaultCard.getByText('не запущен', { exact: true }).count(), 1);
   assert.equal(await defaultCard.getByRole('button', { name: 'Запустить' }).isEnabled(), true);
   setStatus({ browserRunning: true, browserReady: false, browserStarting: false, loginRequired: true, loginProfile: 'default' });
@@ -115,18 +110,18 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   setStatus({ browserStarting: false, browserReady: true });
   await defaultCard.getByText('запущен', { exact: true }).waitFor();
   const workerCard = page.locator('.profile').filter({ hasText: 'worker-a' });
-  assert.equal(await workerCard.getByText('прокси http://proxy.local:3128').count(), 1);
+  assert.equal(await workerCard.getByText('Прокси: http://proxy.local:3128').count(), 1);
   setStatus({ loginRequired: true, loginProfile: 'worker-a' });
   await workerCard.getByText('требуется вход', { exact: true }).waitFor();
   assert.match(await page.locator('#login-banner').textContent(), /worker-a/);
-  assert.match(await page.locator('#chat-status-label').textContent(), /нужен вход · worker-a/);
+  assert.match(await page.locator('#chat-status-label').textContent(), /Нужен вход · worker-a/);
   await page.locator('#btn-login').click();
   await page.getByText('Ожидание входа уже завершилось. Обновите состояние профиля.').waitFor();
   setStatus({ loginRequired: false, loginProfile: null });
   await workerCard.getByRole('button', { name: 'Запустить профиль worker-a' }).click();
   await workerCard.getByText('запущен', { exact: true }).waitFor();
-  assert.equal(await defaultCard.getByText('выбран', { exact: true }).count(), 1, 'starting another browser keeps the main profile');
-  await page.setViewportSize({ width: 1094, height: 800 });
+  assert.equal(await defaultCard.getByText('Используется', { exact: true }).count(), 1, 'starting another browser keeps the main profile');
+  await page.setViewportSize({ width: 899, height: 800 });
   assert.equal(await page.locator('#projects-sidebar').isVisible(), false);
   await page.getByRole('button', { name: 'Чат' }).click();
   if (process.env.PANEL_UI_NARROW_SCREENSHOT) await page.screenshot({ path: process.env.PANEL_UI_NARROW_SCREENSHOT });
@@ -185,6 +180,7 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   await page.waitForFunction(() => document.querySelector('#set-PROVIDER')?.value === 'browser' && document.querySelector('#nav-settings-dot')?.hidden);
 
   await page.getByRole('button', { name: 'Профили' }).click();
+  await page.getByRole('button', { name: 'Новый профиль' }).click();
   await page.locator('#pc-name').fill('proxy-only');
   await page.locator('#pc-proxy').fill('http://alice:panel-secret@proxy.example:8080');
   await page.locator('#pc-instructions').fill('Use this account only for tests.');
@@ -192,6 +188,7 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   await page.locator('.profile').filter({ hasText: 'proxy-only' }).waitFor();
   assert.equal(JSON.stringify(profiles.publicList()).includes('panel-secret'), false, 'proxy credentials never return to the panel');
   assert.equal((await page.locator('body').textContent()).includes('panel-secret'), false, 'proxy credentials are not retained in rendered DOM');
+  await page.getByRole('button', { name: 'Новый профиль' }).click();
   await page.locator('#pc-name').fill('other@example.com');
   await page.locator('#pc-proxy').fill('http://another:password@proxy.example:8080');
   await page.getByRole('button', { name: 'Создать профиль' }).click();
@@ -201,27 +198,29 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   await page.locator('.profile').filter({ hasText: 'other@example.com' }).waitFor();
 
   const until = new Date(Date.now() + 60_000).toISOString();
-  await workerCard.locator('details summary').click();
+  await workerCard.getByRole('button', { name: 'Действия с профилем worker-a' }).click();
+  await workerCard.getByRole('menuitem', { name: 'Настроить' }).click();
   const draftInstructions = workerCard.locator('#profile-worker-a-instructions');
   await draftInstructions.fill('Unsaved account instructions');
   profiles.pause('worker-a', until);
   emit('profiles', { profiles: profiles.publicList() });
-  await workerCard.getByText('пауза', { exact: true }).waitFor();
+  await workerCard.getByText(/Пауза до/).waitFor();
   assert.equal(await draftInstructions.inputValue(), 'Unsaved account instructions');
   assert.match(await workerCard.textContent(), /Пауза до/);
   assert.equal(await page.locator('#st-profile b').textContent().then(s => s.includes('пауза до')), true);
   profiles.pause('worker-a', new Date(Date.now() + 1_000).toISOString());
   emit('profiles', { profiles: profiles.publicList() });
   await page.waitForFunction(() => !document.querySelector('#st-profile b')?.textContent.includes('пауза до'));
-  assert.equal(await workerCard.getByText('пауза', { exact: true }).count(), 0);
+  assert.equal(await workerCard.getByText(/Пауза до/).count(), 0);
   assert.equal(await draftInstructions.inputValue(), 'Unsaved account instructions');
 
   await page.locator('#nav [data-view="tasks"]').click();
+  await page.getByRole('button', { name: 'Новая задача' }).first().click();
   await page.locator('#pt-title').fill('Review persistence');
   await page.locator('#pt-brief').fill('Check chat history and graph restoration.');
   await page.getByLabel('Ревьюер').check();
   await page.locator('#pt-profile').selectOption('worker-a');
-  await page.getByRole('button', { name: 'Добавить задачу' }).click();
+  await page.getByRole('button', { name: 'Создать задачу' }).click();
   const taskCard = page.locator('.task-card').filter({ hasText: 'Review persistence' });
   await taskCard.waitFor();
   await taskCard.getByRole('button', { name: 'Запустить' }).click();
@@ -252,7 +251,7 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   assert.equal(await page.locator('.gnode.type-agent').count(), 0, 'task cards already show their executor');
   assert.match(await page.locator('#graph-list').textContent(), /Audit panel.*worker-a/);
   assert.equal(await page.locator('.edge-label').count(), 0, 'edge labels do not overlap task cards');
-  assert.match(await page.locator('#graph-list').textContent(), /spawn:.*result:/s);
+  assert.match(await page.locator('#graph-list').textContent(), /запустил.*вернул результат/s);
   const resultRoute = await page.locator('#graph .edge.result').evaluate(edge => {
     const path = edge.getBoundingClientRect();
     const parent = document.querySelector('.gnode[data-node-id="task-main-current"]').getBoundingClientRect();
@@ -261,7 +260,7 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   });
   assert.ok(resultRoute.topGap < 6 && resultRoute.bottomGap < 6, 'result arrow runs directly between card edges');
   const chatStarts = await page.locator('#graph .edge.spawn').evaluateAll(edges => edges
-    .filter(edge => edge.querySelector('title')?.textContent.startsWith('chat-e2e →'))
+    .filter(edge => edge.dataset.from === 'chat-e2e')
     .map(edge => edge.getPointAtLength(0).x));
   assert.equal(chatStarts.length, 2);
   assert.notEqual(chatStarts[0], chatStarts[1], 'chat arrows leave at separate points');
@@ -270,12 +269,12 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   if (process.env.PANEL_UI_SCREENSHOT) await page.screenshot({ path: process.env.PANEL_UI_SCREENSHOT, fullPage: true });
   await page.locator('.gnode[data-node-id="task-e2e"]').focus();
   await page.locator('.gnode[data-node-id="task-e2e"]').press('Enter');
-  assert.match(await page.locator('#graph-detail').textContent(), /Panel auditor.*worker-a.*reviewer/);
+  assert.match(await page.locator('#graph-detail').textContent(), /Субагент 1.*worker-a.*Ревьюер/);
   assert.match(await page.locator('#graph-detail').textContent(), /Последние сообщения.*Audit found a missing state/s);
   assert.match(await page.locator('#graph-detail').textContent(), /запустил.*вернул результат/);
   await page.locator('#graph-detail').getByRole('button', { name: 'Открыть чат' }).click();
   await page.waitForFunction(() => !document.querySelector('#view-chat').hidden);
-  assert.match(await page.locator('#chat-context').textContent(), /Audit panel/);
+  assert.match(await page.locator('#chat-title').textContent(), /Audit panel/);
   assert.equal(await page.locator('#btn-history').count(), 0);
   const otherProject = path.join(home, 'other-project');
   fs.mkdirSync(otherProject);
@@ -287,15 +286,14 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   assert.match(await page.locator('#messages').textContent(), /Only in other project/);
   assert.equal((await panel.call('GET', '/api/project')).project.path, fs.realpathSync(process.cwd()), 'viewing another project stays local');
   await page.locator('#project-list .project-chat').filter({ hasText: 'Release work' }).click();
-  await page.waitForFunction(() => document.querySelector('#chat-context')?.textContent.includes('Release work'));
+  await page.waitForFunction(() => document.querySelector('#chat-title')?.textContent.includes('Release work'));
   assert.match(await page.locator('#messages').textContent(), /Persist this chat/);
   assert.match(await page.locator('.chat-task-history').textContent(), /Prepare release.*Ship release/s);
   assert.match(await page.locator('#messages').textContent(), /Промпт, отправленный в DeepSeek.*Полный ответ DeepSeek/s);
-  assert.equal(await page.locator('#chat-status-label').textContent(), 'последняя запись: работал · шаг 25/300');
+  assert.equal(await page.locator('#chat-status-label').textContent(), 'Последняя запись: работал, шаг 25 из 300');
   assert.equal(await page.locator('#btn-resume-chat').isVisible(), true);
-  await page.locator('#chat-status-details summary').click();
+  await page.locator('#chat-status-btn').click();
   assert.equal(await page.locator('#st-ctx b').textContent(), '51%');
-  assert.equal(await page.locator('#st-subagents').isDisabled(), true);
   assert.equal(await page.locator('#composer-subagents').isDisabled(), true);
   if (process.env.PANEL_UI_CHAT_SCREENSHOT) {
     await page.locator('#toasts').evaluate(node => node.replaceChildren());
@@ -320,18 +318,18 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   assert.equal(await page.locator('#input').isDisabled(), false);
   await page.setViewportSize({ width: 1200, height: 800 });
   const managedChat = () => page.locator('.project-chat-row').filter({ hasText: 'Separate project chat' });
-  await managedChat().locator('summary').click();
+  await managedChat().locator('.project-chat-more').click();
   if (process.env.PANEL_UI_CHAT_ACTION_SCREENSHOT) await page.screenshot({ path: process.env.PANEL_UI_CHAT_ACTION_SCREENSHOT, fullPage: true });
-  await managedChat().getByRole('button', { name: 'Архивировать' }).click();
+  await managedChat().getByRole('menuitem', { name: 'Архивировать' }).click();
   await page.waitForFunction(() => !document.querySelector('#project-list')?.textContent.includes('Separate project chat'));
   await page.locator('#btn-show-archived').click();
   await managedChat().waitFor();
-  await managedChat().locator('summary').click();
-  await managedChat().getByRole('button', { name: 'Восстановить' }).click();
+  await managedChat().locator('.project-chat-more').click();
+  await managedChat().getByRole('menuitem', { name: 'Восстановить' }).click();
   await page.locator('#btn-show-archived').click();
   await managedChat().waitFor();
-  await managedChat().locator('summary').click();
-  await managedChat().getByRole('button', { name: 'Удалить' }).click();
+  await managedChat().locator('.project-chat-more').click();
+  await managedChat().getByRole('menuitem', { name: 'Удалить' }).click();
   assert.match(await page.locator('#confirm-text').textContent(), /DeepSeek не удаляется/);
   await page.locator('#confirm-ok').click();
   await page.waitForFunction(() => !document.querySelector('#project-list')?.textContent.includes('Separate project chat'));

@@ -81,9 +81,9 @@ The existing `/api/history`, `/api/resume`, `todo_write`, and string form of `sp
 
 ## UI direction
 
-Keep the existing dark operator-console visual language. Add one primary `Задачи` navigation item with a compact backlog board rather than another modal. Cards show status, role, profile, dependencies and linked chat; create/edit uses ordinary labeled fields. Profile creation/editing exposes name, proxy URL and advanced settings separately—JSON is optional under an advanced disclosure, never required for proxy setup.
+The panel has light and dark themes; colours come from `styles/tokens.css`. Add one primary `Задачи` navigation item with a compact backlog board rather than another modal. Cards show status, role, profile, dependencies and linked chat; create/edit uses ordinary labeled fields. Profile creation/editing exposes name, proxy URL and advanced settings separately—JSON is optional under an advanced disclosure, never required for proxy setup.
 
-History selects a stable chat ID. Selecting a chat loads its timeline and makes Graph show that chat; `Текущий чат` returns to live mode. Empty, legacy, error and busy states remain explicit and keyboard accessible.
+History selects a stable chat ID. Selecting a chat loads its timeline and makes Graph show that chat; `К текущему чату` returns to live mode. Empty, legacy, error and busy states remain explicit and keyboard accessible.
 
 ## Testing strategy
 

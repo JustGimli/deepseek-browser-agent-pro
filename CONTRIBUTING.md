@@ -26,11 +26,21 @@ npm start            # or: node src/index.js [--dir <path>]
 | `src/mcp.js` | MCP client — registers tools of configured MCP servers |
 | `src/prompt.js` | System prompt sent to DeepSeek |
 | `src/config.js` | Configuration loading |
-| `src/desktop.js`, `src/window.js`, `src/desktop-ui/` | In-process desktop panel and local Chromium window |
+| `src/desktop.js`, `src/window.js` | In-process desktop panel and local Chromium window |
+| `src/desktop-ui/` | Panel frontend, see [Panel modules](#panel-modules) |
 | `src/events.js` | Event bus between the agent and the panel |
 | `src/profiles.js` | Profiles and the settings schema |
 | `src/workdir.js` | Folder picker listing and last/recent working folders |
 | `scripts/`, `packaging/` | AppImage build (`npm run build:appimage`) and its AppRun / .desktop / icon |
+
+## Panel modules
+
+`src/desktop-ui/` is plain ES modules loaded from `file://`, with no build step.
+
+- `core/` (state, DOM helpers, bridge) <- `ui/` (reusable controls) <- `views/` (one file or folder per view). `core` imports only `core`, `ui` never reaches `core/store.js`, and views do not import each other; cross-view calls go through `core/actions.js`. `test/panel-modules.test.js` enforces this.
+- Literal colours live only in `styles/tokens.css`.
+- A new setting needs a schema entry in `src/profiles.js` and, for its Russian label, an entry in `TEXT` and a group in `GROUPS` in `views/settings.js` (an unlisted key shows under «Дополнительно» with the schema's own label).
+- Panel tests are `test/panel-*.test.js`; `npm test` runs them with the rest, and most of them need Chromium.
 
 ## Adding a New Tool
 

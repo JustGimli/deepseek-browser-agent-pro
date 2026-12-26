@@ -1,0 +1,91 @@
+/* Window: rail, projects column, banners, connection overlay.
+   Breakpoints (window width): from 900px three columns; below it the projects are a drawer; below 640px the rail is a bottom bar. */
+.shell { display: grid; grid-template-columns: var(--nav-w) auto minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: 100%; }
+.col { grid-column: 3; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.main { flex: 1; min-height: 0; position: relative; }
+.view { position: absolute; inset: 0; display: flex; flex-direction: column; min-height: 0; }
+.view.scroll { overflow-y: auto; display: block; }
+
+/* rail */
+.nav { grid-column: 1; position: relative; z-index: 9; background: var(--bg-side); border-right: 1px solid var(--line); display: flex; flex-direction: column; align-items: center; gap: var(--s1); padding: var(--s2) 0; }
+.nav > button { position: relative; width: max(2.5rem, var(--h)); height: max(2.5rem, var(--h)); padding: 0; background: transparent; color: var(--fg-2); }
+.nav > button:hover { background: var(--bg-hover); color: var(--fg); }
+.nav > button[aria-current="page"] { background: var(--accent-bg); color: var(--accent); }
+.nav > button .ico { width: 1.25rem; height: 1.25rem; }
+.nav > [data-view="settings"] { margin-top: auto; }
+.nav .tip { position: absolute; left: calc(100% + var(--s3)); top: 50%; translate: 0 -50%; padding: var(--s1) var(--s2); border-radius: var(--r-s); background: var(--fg); color: var(--bg); font-size: var(--t-meta); font-weight: 500; line-height: 1.4; white-space: nowrap; pointer-events: none; visibility: hidden; }
+.nav :hover > .tip, .nav :focus-visible > .tip { visibility: visible; }
+.nav-dot { width: .5rem; height: .5rem; border-radius: 50%; background: var(--warn); position: absolute; right: .375rem; top: .375rem; }
+.nav-count:not(:empty) { position: absolute; top: -.125rem; right: -.375rem; min-width: 1.125rem; border-radius: var(--r-l); background: var(--accent); color: var(--on-accent); font: 600 var(--t-meta)/1.125rem var(--sans); }
+.nav-foot { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 2.5rem; min-height: 2rem; border-radius: var(--r); color: var(--fg-3); font-size: var(--t-meta); line-height: 1.2; text-align: center; }
+.nav-foot small { display: none; font-size: inherit; color: var(--err); max-width: 3rem; }
+.nav-foot.bad small { display: block; margin-top: var(--s1); }
+.nav-foot.ok .dot { background: var(--ok); }
+.nav-foot.bad .dot { background: var(--err); }
+
+/* projects column */
+.projects-sidebar { grid-column: 2; width: 15rem; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg-side); border-right: 1px solid var(--line); }
+.shell:not([data-view="chat"]) .projects-sidebar { display: none; }
+.projects-backdrop, .btn-projects, .btn-projects-close { display: none; }
+.projects-top { display: flex; gap: var(--s1); padding: var(--s2) var(--s2) 0; }
+.projects-top > #btn-new { flex: 1; }
+.projects-head { display: flex; align-items: center; justify-content: space-between; padding: var(--s3) var(--s2) var(--s1) var(--s4); color: var(--fg-3); }
+.projects-head h2 { font-size: var(--t-meta); font-weight: 500; }
+.projects-head button { min-height: var(--h-dense); font-size: var(--t-meta); }
+.project-list { flex: 1; overflow-y: auto; overscroll-behavior: contain; min-height: 0; padding: 0 var(--s2) var(--s4); }
+.project-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; margin-bottom: var(--s2); }
+.project-heading, .project-chat { min-width: 0; justify-content: flex-start; text-align: left; background: transparent; min-height: var(--h-dense); padding: 0 var(--s2); font-size: var(--t-dense); }
+.project-heading { width: 100%; color: var(--fg-2); font-weight: 500; }
+button.project-heading:hover { background: var(--bg-hover); color: var(--fg); }
+.project-heading[aria-expanded="true"] { color: var(--fg); }
+.project-heading .chev { color: var(--fg-3); }
+.project-heading[aria-expanded="true"] .chev { rotate: 90deg; }
+.project-heading span, .project-chat span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-chat-row { display: flex; align-items: center; min-width: 0; border-radius: var(--r); }
+.project-chat-row:hover { background: var(--bg-hover); }
+.project-chat-row:has([aria-current="page"]) { background: var(--accent-bg); }
+/* 2rem indent: chat titles line up with the project's folder icon. */
+.project-chat { flex: 1; padding-left: 2rem; }
+.project-chat:where(:hover:not(:disabled)) { background: transparent; }
+.project-chat .dot { margin-left: auto; }
+.project-chat small { margin-left: auto; font-size: var(--t-meta); }
+.project-chat-row.archived .project-chat { color: var(--fg-3); }
+.project-chat-more { flex: none; min-height: var(--h-dense); min-width: var(--h-dense); padding: 0; opacity: 0; }
+.project-chat-row:is(:hover, :focus-within) .project-chat-more, .project-chat-row:has([aria-current="page"], [aria-expanded="true"]) .project-chat-more { opacity: 1; }
+@media (pointer: coarse) { .project-chat-more { opacity: 1; } }
+.project-empty { padding: var(--s1) var(--s2) var(--s1) 2rem; color: var(--fg-3); font-size: var(--t-meta); }
+
+.login-banner { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); padding: var(--s2) var(--s4); background: color-mix(in srgb, var(--warn) 12%, var(--bg)); border-bottom: 1px solid var(--line); }
+.login-banner .ico { width: 1.25rem; height: 1.25rem; color: var(--warn); }
+.login-banner > div { flex: 1 1 16rem; min-width: 0; overflow-wrap: anywhere; }
+.login-banner > button { margin-left: auto; }
+
+.conn-overlay { position: fixed; inset: 0; z-index: 60; background: var(--scrim); display: grid; place-items: center; padding: var(--s4); }
+.conn-card { background: var(--bg-raised); border: 1px solid var(--line); border-radius: var(--r-l); box-shadow: var(--shadow); padding: var(--s6) var(--s8); text-align: center; display: grid; gap: var(--s3); justify-items: center; width: min(22rem, 100%); overflow-wrap: anywhere; }
+.conn-card h3 { font-size: var(--t-section); }
+.conn-card p { color: var(--fg-2); }
+.spinner { width: 1.75rem; height: 1.75rem; border: 3px solid var(--line-strong); border-top-color: var(--accent); border-radius: 50%; animation: spin .9s linear infinite; }
+
+@media (width < 900px) {
+  .shell { grid-template-columns: var(--nav-w) minmax(0, 1fr); }
+  .col { grid-column: 2; }
+  .projects-sidebar { position: fixed; inset: 0 auto 0 var(--nav-w); width: min(18rem, calc(100vw - var(--nav-w) - 3rem)); z-index: 12; box-shadow: var(--shadow); }
+  .projects-sidebar:not(.open) { display: none; }
+  .projects-backdrop:not([hidden]) { display: block; position: fixed; inset: 0; z-index: 11; background: var(--scrim); }
+  .btn-projects, .btn-projects-close { display: inline-flex; }
+}
+@media (width < 640px) {
+  :root { --nav-w: 0px; }
+  .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+  .col { grid-column: 1; grid-row: 1; }
+  .nav { grid-row: 2; flex-direction: row; gap: 0; border-right: none; border-top: 1px solid var(--line); padding: 0 var(--s1); }
+  .nav > button { flex: 1; min-width: 0; width: auto; height: 3rem; flex-direction: column; gap: 0; }
+  .nav > [data-view="settings"] { margin-top: 0; }
+  .nav .tip { position: static; translate: none; padding: 0; background: none; color: inherit; visibility: visible; }
+  .nav-dot { right: calc(50% - 1rem); }
+  .nav-count:not(:empty) { right: calc(50% - 1.5rem); }
+  /* The connection overlay covers the offline state here; the text stays for screen readers. */
+  .nav-foot { position: absolute; width: 1px; height: 1px; min-width: 0; min-height: 0; overflow: hidden; clip-path: inset(50%); }
+  .projects-sidebar { inset: 0 auto 3rem 0; }
+  .toasts { right: var(--s2); }
+}

@@ -35,7 +35,7 @@ Allow the main DeepSeek profile to plan work in its own chat and dispatch indepe
 
 ## UI direction
 
-- Keep the existing dark operator-console palette and typography.
+- Use the palette and typography from `src/desktop-ui/styles/tokens.css` (light and dark themes).
 - Encode chat, task and agent/profile provenance with labels and node metadata rather than decorative effects.
 - Preserve keyboard operation, visible focus, reduced-motion behavior and mobile layouts.
 

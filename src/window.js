@@ -17,7 +17,10 @@ function createWindow(panel, { userDataDir = path.join(os.homedir(), '.deepseek-
 
   async function launch() {
     await closing;
-    const options = { headless, viewport: null, args: ['--window-size=1120,680'] };
+    // colorScheme: null lets the page follow the system theme instead of Playwright's default light.
+    const options = { headless, viewport: null, colorScheme: null, args: ['--window-size=1120,680'] };
+    // Chromium blocks ES module scripts on file:// without this flag.
+    options.args.push('--allow-file-access-from-files');
     if (!headless) {
       options.args.push('--class=deepseek-agent');
       options.args.push(`--app=${BOOT_URL}`);
