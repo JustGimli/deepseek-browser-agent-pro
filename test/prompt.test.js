@@ -21,7 +21,10 @@ test('main prompt: desktop panel, planning, tools, live subagent limits, extra i
     assert.match(p, /ask_user only/);
     assert.match(p, /multi_edit/);
     assert.match(p, /```tool_call/);
-    assert.match(p, /ONE tool call per response/);
+    assert.ok(!/ONE tool call per response|ENTIRE response is ONE/.test(p));
+    assert.match(p, /INDEPENDENT calls/);
+    assert.match(p, /browser_\* actions one per response/);
+    assert.match(p, /"src\/index\.js"\}\}\n```\n```tool_call\n\{"name": "read_file"/);
     assert.match(p, /ALWAYS SAY MOO/);
     assert.ok(!/SUBAGENT MODE/.test(p));
   } finally { config.MAX_SUBAGENTS = save.m; config.SUBAGENT_RATE = save.r; config.EXTRA_INSTRUCTIONS = save.e; }
@@ -83,4 +86,15 @@ test('prompt: one fenced example, forbids DSML / <tool_call> formats, explains J
 
 test('subagent prompt: browser tools are off limits', () => {
   assert.match(new ConversationManager().buildFirstMessage('t', '', { index: 1, total: 2 }), /browser_\* tools are NOT available/);
+});
+
+test('addToolResults: one message; the summary lists every call of a reply', () => {
+  const c = new ConversationManager();
+  c.addAssistantMessage(call('read_file', { path: 'a.js' }) + '\n' + call('run_command', { command: 'npm test' }));
+  const msg = c.addToolResults([{ name: 'read_file', result: 'AAA', isError: false }, { name: 'run_command', result: 'boom', isError: true }]);
+  assert.strictEqual(msg, '[TOOL RESULT: read_file | SUCCESS]\nAAA\n[END TOOL RESULT]\n[TOOL RESULT: run_command | ERROR]\nboom\n[END TOOL RESULT]\n\n' +
+    'Continue with the next step, or provide your final response if the task is complete.');
+  const s = c.buildLocalSummary('t');
+  assert.match(s, /TOOL CALLS SO FAR \(2\)/);
+  assert.match(s, /1\. read_file\(a\.js\) -> AAA\n2\. run_command\(npm test\) -> ERROR: boom/);
 });

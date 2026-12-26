@@ -310,6 +310,59 @@ test('project runs reserve profiles, count as busy, and block working-directory 
   assert.equal(agent.busy, false);
 });
 
+// An agent whose first reply holds `calls`, then answers in prose
+function seriesAgent(t, calls, runtimeConfig = config) {
+  const agent = new Agent({ runtimeConfig });
+  const sent = [], ran = [];
+  const reply = calls.map(([name, args = {}]) => 'tool_call\n' + JSON.stringify({ name, args })).join('\n');
+  let replies = 0;
+  agent.browser = { sendMessage: async msg => sent.push(msg), waitForResponse: async () => (replies++ ? 'Done.' : reply), newChat: async () => {}, page: { url: () => '' } };
+  const tool = (name, execute, retrySafe) => {
+    registerTool(name, { parameters: {}, retrySafe, execute: async args => { ran.push(name); return execute(args, agent); } });
+    t.after(() => delete TOOLS[name]);
+  };
+  return { agent, sent, ran, tool };
+}
+
+test('several reads in one reply: one message with all results', async t => {
+  const s = seriesAgent(t, [['audit_read', { n: 1 }], ['audit_read', { n: 2 }], ['audit_read', { n: 3 }]]);
+  s.tool('audit_read', ({ n }) => `content ${n}`, true);
+  assert.equal(await s.agent.run('read'), 'Done.');
+  assert.equal(s.sent.length, 2);
+  assert.match(s.sent[1], /content 1[\s\S]*content 2[\s\S]*content 3/);
+  assert.equal(s.sent[1].match(/\[TOOL RESULT: audit_read/g).length, 3);
+});
+
+test('after a failure a later write is skipped but a later read runs', async t => {
+  const s = seriesAgent(t, [['audit_fail'], ['audit_write'], ['audit_read']]);
+  s.tool('audit_fail', () => { throw new Error('nope'); }, true);
+  s.tool('audit_write', () => 'written');
+  s.tool('audit_read', () => 'content', true);
+  await s.agent.run('go');
+  assert.deepEqual(s.ran, ['audit_fail', 'audit_read']);
+  assert.match(s.sent[1], /audit_write \| ERROR\]\nNot run: an earlier call in this response failed\./);
+  assert.equal(s.agent._unsafeToolAttempted, false);
+});
+
+test('stop in the middle of a series runs nothing further and sends nothing', async t => {
+  const s = seriesAgent(t, [['audit_stop'], ['audit_next']]);
+  s.tool('audit_stop', (_, agent) => { agent.stop(); return 'ok'; });
+  s.tool('audit_next', () => 'ran');
+  assert.equal(await s.agent.run('go'), 'Stopped by user.');
+  assert.deepEqual(s.ran, ['audit_stop']);
+  assert.equal(s.sent.length, 1);
+});
+
+test('once results fill the message the remaining calls are not run', async t => {
+  const s = seriesAgent(t, [['audit_big'], ['audit_next'], ['audit_next']], { ...config, CONTEXT_LIMIT: 20_000 });
+  s.tool('audit_big', () => 'x'.repeat(16_000), true);
+  s.tool('audit_next', () => 'ran', true);
+  s.agent.conversation.primed = true; // no system prompt, so nothing rolls over
+  await s.agent.run('go');
+  assert.deepEqual(s.ran, ['audit_big']);
+  assert.equal(s.sent[1].match(/Not run: the results above already fill this message\. Send this call again\./g).length, 2);
+});
+
 test('the message being sent is not counted twice toward the rollover', async () => {
   const runtimeConfig = { ...config, CONTEXT_ROLLOVER: 0.9 };
   const agent = new Agent({ runtimeConfig });

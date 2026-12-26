@@ -84,11 +84,14 @@ function buildSystemPrompt(subagentInfo, runtimeConfig = config) {
     '',
     'HOW TO CALL TOOLS',
     '─────────────────',
-    'To use a tool, your ENTIRE response is ONE fenced block tagged "tool_call" — no text',
-    'before or after it. Example:',
+    'A response that uses tools consists ONLY of fenced blocks tagged "tool_call", one call',
+    'per block — no text before, between or after them. Example (two files read at once):',
     '',
     FENCE + 'tool_call',
     '{"name": "read_file", "args": {"path": "src/index.js"}}',
+    FENCE,
+    FENCE + 'tool_call',
+    '{"name": "read_file", "args": {"path": "package.json"}}',
     FENCE,
     '',
     'RULES:',
@@ -97,7 +100,14 @@ function buildSystemPrompt(subagentInfo, runtimeConfig = config) {
     '  syntax, or bare JSON without the fence: those are not executed.',
     '- Strings are JSON strings: write newlines as \\n, escape " as \\" and \\ as \\\\; no comments,',
     '  no trailing commas, no backtick strings. Put file contents in "content" the same way.',
-    '- ONE tool call per response. After the result, call the next tool or give the final answer.',
+    '- Put INDEPENDENT calls together in one response as consecutive blocks (reading several',
+    '  files, searches, listings, unrelated edits): they run in order and all results come',
+    '  back in one message. Send a call alone when it needs an earlier call\'s result.',
+    '- browser_* actions one per response: [ref] numbers change after each action.',
+    '- If a call fails, the calls after it that change anything are skipped.',
+    '- NEVER write tool results yourself: stop after the last block and wait for them.',
+    '- read_file returns the whole file by default: do not page or pass start_line unless the',
+    '  result says there is more.',
     '- If a result says your call could not be parsed, resend it in exactly this format.',
     '- Never describe a call in prose instead of making it. Act, do not narrate.',
     '',
@@ -281,13 +291,13 @@ class ConversationManager {
       try { r = parseResponse(m.content); } catch { return; }
       if (r.type === 'final') { lastProse = r.content; return; }
       if (r.type !== 'tool_call') return;
-      const args = r.args || {};
-      const main = args.path ?? args.command ?? args.url ?? args.query ?? args.pattern ?? args.question ?? args.from ?? args.ref ?? Object.values(args).find(v => typeof v === 'string') ?? '';
-      const next = this.messages[i + 1];
-      const res  = next && next.role === 'user' && /^\[TOOL RESULT: /.test(next.content)
-        ? next.content.replace(/^\[TOOL RESULT: ([^\]|]+)\s*\|\s*(\w+)\]\n?/, (_, n, st) => (st === 'ERROR' ? 'ERROR: ' : '')).replace(/\n?\[END TOOL RESULT\][\s\S]*$/, '')
-        : '(no result recorded)';
-      steps.push(`${r.name}(${clip(main, 80)}) -> ${clip(res, 200)}`);
+      r.calls.forEach((c, j) => {
+        const args = c.args || {};
+        const main = args.path ?? args.command ?? args.url ?? args.query ?? args.pattern ?? args.question ?? args.from ?? args.ref ?? Object.values(args).find(v => typeof v === 'string') ?? '';
+        const done = this.messages[i + 1]?.results?.[j];
+        const res  = done ? (done.isError ? 'ERROR: ' : '') + done.result : '(no result recorded)';
+        steps.push(`${c.name}(${clip(main, 80)}) -> ${clip(res, 200)}`);
+      });
     });
 
     const head = ['ORIGINAL TASK:', clip(originalTask, 1500), '', 'TOOL CALLS SO FAR (' + steps.length + '):'];
@@ -312,16 +322,18 @@ class ConversationManager {
    * Add a tool result as a user-turn message (feeding results back to the AI).
    */
   addToolResult(toolName, result, isError) {
-    const status  = isError ? 'ERROR' : 'SUCCESS';
+    return this.addToolResults([{ name: toolName, result, isError }]);
+  }
+
+  /** All results of one reply in one message; `results` is kept for buildLocalSummary. */
+  addToolResults(results) {
     const content = [
-      '[TOOL RESULT: ' + toolName + ' | ' + status + ']',
-      String(result),
-      '[END TOOL RESULT]',
+      ...results.map(r => `[TOOL RESULT: ${r.name} | ${r.isError ? 'ERROR' : 'SUCCESS'}]\n${String(r.result)}\n[END TOOL RESULT]`),
       '',
       'Continue with the next step, or provide your final response if the task is complete.',
     ].join('\n');
 
-    this.messages.push({ role: 'user', content: content });
+    this.messages.push({ role: 'user', content, results });
     return content;
   }
 

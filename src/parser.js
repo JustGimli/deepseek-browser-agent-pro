@@ -4,7 +4,9 @@
 const { TOOLS } = require('./tools');
 
 const isTool = name => typeof name === 'string' && Object.hasOwn(TOOLS, name);
-const call   = (name, args, raw) => ({ type: 'tool_call', name, args, raw });
+// name/args repeat the first call for callers that only care about one
+const toolCalls = (calls, raw) => ({ type: 'tool_call', name: calls[0].name, args: calls[0].args, calls, raw });
+const call      = (name, args, raw) => toolCalls([{ name, args }], raw);
 
 /** JSON.parse, then a repaired retry (trailing commas, unquoted keys); null if neither works */
 function parseJson(str) {
@@ -27,7 +29,7 @@ function asCall(obj, raw, knownOnly = false) {
  * Parse a raw DeepSeek response string.
  *
  * Returns one of:
- *   { type: 'tool_call', name: string, args: object, raw: string }
+ *   { type: 'tool_call', name: string, args: object, calls: {name, args}[], raw: string }
  *   { type: 'final',     content: string,            raw: string }
  *   { type: 'error',     message: string,            raw: string }
  */
@@ -37,31 +39,18 @@ function parseResponse(rawText) {
   // ── DSML: DeepSeek's native tool-call markup ──────────────────────────────
   //  Rendered as text like:  < | DSML | invoke name="read_file"> ... parameter name="path" string="true">x</ | DSML | parameter>
   const dsml = parseDsml(text);
-  if (dsml) return dsml.error ? { type: 'error', message: dsml.error, raw: rawText } : call(dsml.name, dsml.args, rawText);
-
-  // ── Bare "tool_call\n{ ... }" — the ```tool_call fence got lost in the DOM ─
-  const bare = text.match(/^tool_call\s*\n([\s\S]+)$/i);
-  const bareCall = bare && asCall(parseJson(bare[1].trim()), rawText);
-  if (bareCall) return bareCall;
+  if (dsml) return dsml.error ? { type: 'error', message: dsml.error, raw: rawText } : toolCalls(dsml.calls, rawText);
 
   // ── Read mid-stream: a tool_call whose JSON/fence was cut off part-way ────
   //  Not the model's fault — the DOM was scraped before DeepSeek finished.
   //  Signal "incomplete" so the agent re-reads instead of reporting an error.
   if (looksIncompleteToolCall(text)) return { type: 'incomplete', raw: rawText };
 
-  // ── PRIMARY: ```tool_call fenced block (fence rebuilt by getFullText) ─────
-  //  Invalid JSON here is a real error worth reporting back to the model.
-  const fenced = toolCallFence(text);
-  if (fenced) {
-    const body = fenced.body;
-    let obj, err = '';
-    try { obj = JSON.parse(body); } catch (e) { err = e.message; obj = parseJson(body); }
-    if (!obj) {
-      return { type: 'error', message: 'tool_call block had invalid JSON: ' + err + '\nContent: ' + body.slice(0, 300), raw: rawText };
-    }
-    const fencedCall = asCall(obj, rawText);
-    if (fencedCall) return fencedCall;
-  }
+  // ── PRIMARY: ```tool_call blocks (fence rebuilt by getFullText), or bare ────
+  //  "tool_call\n{…}" ones when the fence got lost. Invalid JSON here is a real
+  //  error worth reporting back to the model.
+  const blocks = parseBlocks(toolCallBlocks(text), rawText);
+  if (blocks) return blocks;
 
   // ── XML-ish <tool_call>…</tool_call> (name as attribute / child tag, args as JSON or tags) ──
   const xml = parseXmlCall(text);
@@ -133,40 +122,76 @@ function parseXmlCall(text) {
 // Opening tag of a DSML parameter (name, other attributes). The second branch accepts a tag that lost `parameter name="`.
 const DSML_PARAM  = '(?:parameter\\s+name="|DSML[｜|\\s]*)([\\w.-]+)"([^>]*)>';
 const DSML_INVOKE = /invoke\s+name="/i;
+// The only things allowed between one call and the next, or after the last one
+const DSML_CLOSE  = /^\s*<\/[｜|\s]*DSML[｜|\s]*invoke>/i;
+const DSML_NEXT   = /^\s*<[｜|\s]*DSML[｜|\s]*invoke\s+name="([\w.-]+)"\s*>/i;
+const DSML_END    = /^\s*<\/[｜|\s]*DSML[｜|\s]*(?:function_|tool_)?calls>\s*(?:$|\[TOOL RESULT)/i;
 
-/** Parse DeepSeek-native DSML invoke/parameter markup. Returns {name,args}, {error} or null. */
+/**
+ * Parse DeepSeek-native DSML invoke/parameter markup. Returns {calls}, {error} or null.
+ * A file's content may itself contain this markup and calls can run shell commands, so
+ * later invokes count only if the whole tail is clean: strictly parsed parameters,
+ * closing tag, next invoke, …, closing wrapper. Anything else keeps just the first call.
+ */
 function parseDsml(text) {
   const inv = text.match(/DSML[^>]*?invoke\s+name="([\w.-]+)"\s*>([\s\S]*)/i);
   if (!inv) return null;
-  const name = inv[1];
+  let current = parseInvoke(inv[1], inv[2]);
+  if (current.error) return current;
+  const calls = [{ name: current.name, args: current.args }];
+  let rest = inv[2];
+
+  while (current.end !== undefined) {
+    const close = DSML_CLOSE.exec(rest.slice(current.end));
+    if (!close) break;
+    rest = rest.slice(current.end + close[0].length);
+    if (DSML_END.test(rest)) return { calls };
+    const next = DSML_NEXT.exec(rest);
+    if (!next) break;
+    rest = rest.slice(next[0].length);
+    current = parseInvoke(next[1], rest);
+    if (current.error) return { error: `Call ${calls.length + 1} of this response failed to parse, so NOTHING was executed. ${current.error}` };
+    calls.push({ name: current.name, args: current.args });
+  }
+  return { calls: calls.slice(0, 1) };
+}
+
+/**
+ * One invoke, `rest` being everything after its opening tag → {name, args, end} or {error}.
+ * end: where its strictly parsed parameters stop; absent when a fallback had to guess or a
+ * parameter is raw text.
+ */
+function parseInvoke(name, rest) {
+  if (DSML_CLOSE.test(rest)) return { name, args: {}, end: 0 };
   // "args" holds the whole argument set, unless the tool declares a parameter of that name
   const wrapsArgs = key => key === 'args' && !(isTool(name) && TOOLS[name].parameters?.args);
 
   const args = {};
   const re   = new RegExp(DSML_PARAM + '([\\s\\S]*?)<\\/[^>]*parameter>', 'gi');
-  let rest = inv[2], end = 0, m;
+  let end = 0, m, raw = false;
   while ((m = re.exec(rest)) !== null) {
     // Stop at the next invoke. Only the gap is tested: a file's content may itself contain invoke markup.
     if (DSML_INVOKE.test(rest.slice(end, m.index))) { rest = rest.slice(0, m.index); break; }
     end = re.lastIndex;
     const [, key, attrs, body] = m;
-    if (wrapsArgs(key)) return parseDsmlArgs(name, body);
+    if (wrapsArgs(key)) return { ...parseDsmlArgs(name, body), end };
     const isString = /string="true"/i.test(attrs);
+    // Raw text may be file content that ends in fake markup: nothing after this call can be trusted
+    raw ||= isString && key !== 'args';
     let val = body;
     if (!isString) { try { val = JSON.parse(body); } catch { val = body.trim(); } }
     // A single "args" parameter holding a JSON object is the whole argument set
-    if (key === 'args' && val && typeof val === 'object' && !Array.isArray(val)) return { name, args: val };
+    if (key === 'args' && val && typeof val === 'object' && !Array.isArray(val)) return { name, args: val, end };
     args[key] = val;
   }
+  if (Object.keys(args).length) return { name, args, end: raw ? undefined : end };
   // Fallback: closing tags mangled by the DOM — take the first JSON object after the invoke
-  if (!Object.keys(args).length) {
-    const obj = extractLargestJsonObject(rest);
-    if (obj) return { name, args: obj.args && typeof obj.args === 'object' ? obj.args : obj };
-  }
+  const obj = extractLargestJsonObject(rest);
+  if (obj) return { name, args: obj.args && typeof obj.args === 'object' ? obj.args : obj };
   // Last resort: "name=..." parameters whose value runs up to the next tag / DSML marker
   const loose = new RegExp(DSML_PARAM + '([\\s\\S]*?)(?=\\s*(?:<|[|｜]?\\s*DSML|$))', 'gi');
   end = 0;
-  if (!Object.keys(args).length) while ((m = loose.exec(rest)) !== null) {
+  while ((m = loose.exec(rest)) !== null) {
     if (DSML_INVOKE.test(rest.slice(end, m.index))) break;
     end = loose.lastIndex;
     const [, key, , body] = m;
@@ -255,11 +280,12 @@ function attemptJsonFix(str) {
 }
 
 /**
- * Scan the JSON object starting at text[i] ('{'), skipping braces and backticks inside
+ * Scan the JSON object (or array) starting at text[i], skipping braces and backticks inside
  * strings. Returns { end, inStr }: end is the index just past its closing '}', or -1 if
  * the text runs out first; inStr tells whether it ran out inside a string.
  */
 function scanObject(text, i) {
+  const [open, close] = text[i] === '[' ? '[]' : '{}';
   let depth = 0, inStr = false, escape = false;
   for (let j = i; j < text.length; j++) {
     const ch = text[j];
@@ -269,29 +295,64 @@ function scanObject(text, i) {
       else if (ch === '"')  inStr = false;
     }
     else if (ch === '"')    inStr = true;
-    else if (ch === '{')    depth++;
-    else if (ch === '}' && --depth === 0) return { end: j + 1, inStr: false };
+    else if (ch === open)   depth++;
+    else if (ch === close && --depth === 0) return { end: j + 1, inStr: false };
   }
   return { end: -1, inStr };
 }
 
+// A ```tool_call fence, or a bare "tool_call" line followed by JSON
+const BLOCK = /```tool_call\s*|^[ \t]*tool_call[ \t]*\n\s*(?=[[{])/gim;
+
 /**
- * The ```tool_call block → { body } or { incomplete: true }; null if there is none.
+ * Every tool_call block in order → { body } or { incomplete: true }.
  * The JSON is scanned rather than regex-matched up to the next ```, because a file's
- * content may itself contain ``` (e.g. README code blocks) inside a JSON string.
+ * content may itself contain ``` or even "```tool_call" inside a JSON string.
+ * A "[TOOL RESULT" between blocks was made up by the model: nothing after it counts.
  */
-function toolCallFence(text) {
-  const open = /```tool_call\s*/i.exec(text);
-  if (!open) return null;
-  const start = open.index + open[0].length;
-  if (text[start] === '{') {
-    const { end, inStr } = scanObject(text, start);
-    if (end > 0) return { body: text.slice(start, end) };
-    if (inStr)   return { incomplete: true };
+function toolCallBlocks(text) {
+  const blocks = [];
+  for (let pos = 0; ;) {
+    BLOCK.lastIndex = pos;
+    const open = BLOCK.exec(text);
+    if (!open || (blocks.length && text.slice(pos, open.index).includes('[TOOL RESULT'))) return blocks;
+    const start = open.index + open[0].length;
+    if (text[start] === '{' || text[start] === '[') {
+      const { end, inStr } = scanObject(text, start);
+      if (end > 0) { blocks.push({ body: text.slice(start, end) }); pos = end; continue; }
+      if (inStr)   return [...blocks, { incomplete: true }];
+    }
+    // Not balanced JSON: take it up to the closing fence (malformed → real error)
+    let close = text.indexOf('```', start);
+    if (close < 0) {
+      if (open[0].startsWith('`')) return [...blocks, { incomplete: true }];
+      close = text.length;
+    }
+    blocks.push({ body: text.slice(start, close).trim() });
+    pos = close + 3;
   }
-  // Not a balanced object: take it up to the closing fence (malformed JSON → real error)
-  const close = text.indexOf('```', start);
-  return close < 0 ? { incomplete: true } : { body: text.slice(start, close).trim() };
+}
+
+/** Blocks → tool_call, or error if any of them is broken (then none runs); null if there is no call */
+function parseBlocks(blocks, raw) {
+  const calls = [];
+  for (const [i, { body, incomplete }] of blocks.entries()) {
+    if (incomplete) return { type: 'incomplete', raw };
+    const fail = (what, n = i + 1, of = blocks.length) =>
+      ({ type: 'error', message: `Call ${n} of ${of}: ${what}\nNOTHING was executed.\nContent: ${body.slice(0, 300)}`, raw });
+    let obj, err = '';
+    try { obj = JSON.parse(body); } catch (e) { err = e.message; obj = parseJson(body); }
+    if (!obj) return fail('tool_call block had invalid JSON: ' + err);
+    const list = Array.isArray(obj) ? obj : [obj];
+    for (const [j, item] of list.entries()) {
+      const one = asCall(item, raw);
+      if (one) calls.push(...one.calls);
+      else if (Array.isArray(obj)) return fail('this array element is not a tool call', j + 1, list.length);
+      else if (blocks.length > 1) return fail('this tool_call block has no tool "name"');
+    }
+    if (!list.length) return fail('tool_call block is an empty array');
+  }
+  return calls.length ? toolCalls(calls, raw) : null;
 }
 
 /**
@@ -307,11 +368,11 @@ function endsInUnterminatedString(str) {
 
 /**
  * True if `text` looks like a tool call that was captured mid-stream (incomplete):
- *   - a ```tool_call fence whose JSON / closing fence hasn't arrived yet, or
+ *   - any ```tool_call fence whose JSON / closing fence hasn't arrived yet, or
  *   - a tool-call object whose JSON ends inside an unterminated string.
  */
 function looksIncompleteToolCall(text) {
-  if (toolCallFence(text)?.incomplete) return true;
+  if (toolCallBlocks(text).some(b => b.incomplete)) return true;
   return /["'](?:name|tool|function)["']\s*:/.test(text) && endsInUnterminatedString(text);
 }
 

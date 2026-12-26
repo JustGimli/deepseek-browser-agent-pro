@@ -526,40 +526,9 @@ class DeepSeekAgent {
         incompleteRetries = 0;
         const note = extractCommentary(rawResponse);
         if (note) logger.thought(note);
-        logger.toolCall(parsed.name, parsed.args);
-        if (!Object.keys(parsed.args || {}).length) {
-          logger.dim('Empty args. Raw response: ' + JSON.stringify(rawResponse.slice(0, 600)));
-        }
-
-        let result;
-        let isError = false;
-        // A mutating tool may change state before throwing. Mark the attempt up
-        // front so automatic failover never blindly repeats a possible side effect.
-        if (!RETRY_SAFE_TOOLS.has(parsed.name) && TOOLS[parsed.name]?.retrySafe !== true) this._unsafeToolAttempted = true;
-
-        try {
-          this._ctrl.signal.throwIfAborted();
-          result  = await executeTool(parsed.name, parsed.args, {
-            signal: this._ctrl.signal,
-            isSubagent: !!this.options.subagentInfo,
-            agentId: this.id,
-            chatId: this.chatId,
-            taskId: this._taskId,
-            role: this.role,
-            projectTaskId: this.options.projectTaskId,
-            askUser: (question, options) => desktop.askUser(this.id, question, options, this._ctrl.signal),
-          });
-          logger.toolResult(result);
-        } catch (err) {
-          result  = `Error: ${err.message}`;
-          isError = true;
-          logger.toolResult(result, true);
-        }
-
-        // Feed result back
-        if (this._abort) return this._stopped();
-        const feedbackMsg = this.conversation.addToolResult(parsed.name, result, isError);
-        await this._send(feedbackMsg);
+        const results = await this._runCalls(parsed.calls);
+        if (!results) return this._stopped();
+        await this._send(this.conversation.addToolResults(results));
         continue;
       }
 
@@ -598,7 +567,7 @@ class DeepSeekAgent {
           const retry = this.conversation.addToolResult(
             'SYSTEM',
             'Your response appeared to contain a tool call but it could not be parsed. ' +
-            'Please respond with ONLY a ```tool_call code block and nothing else — no prose before or after it.',
+            'Please respond with ONLY ```tool_call code blocks and nothing else — no prose around them.',
             true
           );
           await this._send(retry);
@@ -624,6 +593,48 @@ class DeepSeekAgent {
   }
 
   // ── Helpers ────────────────────────────────────────────────────────────────
+
+  /** Run the calls of one reply in order → their results, or null if the user stopped. */
+  async _runCalls(calls) {
+    const budget = this.config.CONTEXT_LIMIT * 0.75; // chars: a quarter of the context
+    const results = [];
+    let failed = false, size = 0;
+    for (const { name, args } of calls) {
+      if (this._abort) return null;
+      logger.toolCall(name, args);
+      if (!Object.keys(args || {}).length) logger.dim(`Empty args for ${name}`);
+
+      const retrySafe = RETRY_SAFE_TOOLS.has(name) || TOOLS[name]?.retrySafe === true;
+      let result;
+      let isError = false;
+      try {
+        if (size > budget) throw new Error('Not run: the results above already fill this message. Send this call again.');
+        if (failed && !retrySafe) throw new Error('Not run: an earlier call in this response failed.');
+        // A mutating tool may change state before throwing. Mark the attempt up
+        // front so automatic failover never blindly repeats a possible side effect.
+        if (!retrySafe) this._unsafeToolAttempted = true;
+        this._ctrl.signal.throwIfAborted();
+        result = await executeTool(name, args, {
+          signal: this._ctrl.signal,
+          isSubagent: !!this.options.subagentInfo,
+          agentId: this.id,
+          chatId: this.chatId,
+          taskId: this._taskId,
+          role: this.role,
+          projectTaskId: this.options.projectTaskId,
+          askUser: (question, options) => desktop.askUser(this.id, question, options, this._ctrl.signal),
+        });
+        logger.toolResult(result);
+      } catch (err) {
+        result  = err.message.startsWith('Not run:') ? err.message : `Error: ${err.message}`;
+        isError = failed = true;
+        logger.toolResult(result, true);
+      }
+      results.push({ name, result, isError });
+      size += String(result).length;
+    }
+    return this._abort ? null : results;
+  }
 
   /** Ask the running task to stop (also aborts the in-page wait + generation). */
   stop() {

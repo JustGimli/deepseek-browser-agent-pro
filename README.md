@@ -135,6 +135,8 @@ Everything the terminal UI used to do lives in the panel (vanilla JS, no CDN, no
 - **Settings** — the settings below in Russian, saved into the active profile, plus the theme (system, light or dark), which is kept in the panel window and applies at once. Changing HEADLESS, PROXY or PROVIDER relaunches the browser and is refused while the agent is busy.
 - **Profiles** — create (**Новый профиль** opens a dialog), edit, activate and delete profiles, see [Profiles](#-profiles).
 
+One reply may contain several tool calls (```` ```tool_call ```` blocks, a JSON array or DeepSeek's DSML). They run in order and their results go back in one message; after a failure, later calls that could change something are skipped.
+
 When the chat reaches 90% of the context limit (`CONTEXT_ROLLOVER`), the agent summarizes it and continues in a new chat automatically.
 
 **App window.** The panel loads from a local file in its own Chromium app window (profile in `~/.deepseek-agent/panel-window`). Closing the window leaves the agent running; launch again to reopen it. The DeepSeek login browser has a separate persistent profile. See [Desktop app](#-desktop-app-linux-appimage) for the AppImage.

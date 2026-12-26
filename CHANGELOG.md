@@ -10,6 +10,7 @@ This project uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Several tool calls in one reply, as ```` ```tool_call ```` blocks, a JSON array or DeepSeek's DSML: they run in order and return one combined result message; after a failure, later calls that could change something are skipped
 - Light and dark themes (system, light or dark in Settings) and bundled Golos Text and JetBrains Mono fonts
 - Panel agent names («Главный агент», «Субагент N: task») with a filter by agent in the chat header
 - A work rail that groups the agent's consecutive steps in the chat; each step keeps the prompt and full response behind it
