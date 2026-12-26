@@ -1,8 +1,8 @@
 import { $, el } from '../../core/dom.js';
 import { home, setHome, parseCtx, shortPath, trunc, STATUS_LABEL } from '../../core/format.js';
 import { S, subscribe, notify } from '../../core/store.js';
-import { api } from '../../core/bridge.js';
-import { act } from '../../ui/toast.js';
+import { api } from '../../core/api.js';
+import { act } from '../../ui/act.js';
 
 let homeAsked = false;
 

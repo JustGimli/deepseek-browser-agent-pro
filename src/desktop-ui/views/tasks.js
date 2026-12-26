@@ -1,34 +1,37 @@
-import { $, el } from '../core/dom.js';
+import { $, el, setText, keyedList } from '../core/dom.js';
 import { ROLE_LABEL, PROJECT_TASK_STATUS, shortPath } from '../core/format.js';
 import { S, subscribe, upsertProjectTask } from '../core/store.js';
 import { actions } from '../core/actions.js';
-import { act } from '../ui/toast.js';
+import { act } from '../ui/act.js';
 
-const roleOptions = (selected) => Object.entries(ROLE_LABEL).map(([value, label]) => el('option', { value, text: label, selected: value === selected }));
-const profileOptions = (selected) => [el('option', { value: '', text: 'Автовыбор отдельного профиля', selected: !selected }),
-  ...(S.profiles?.profiles || []).map((p) => el('option', { value: p.name, text: p.name, selected: p.name === selected }))];
+const roleOptions = () => Object.entries(ROLE_LABEL).map(([value, label]) => el('option', { value, text: label }));
+/** Rebuild the options only when the list of profiles changes, keeping the selection (an open dropdown stays open). */
+function syncProfileOptions(select, value) {
+  const names = ['', ...(S.profiles?.profiles || []).map((p) => p.name)];
+  if ([...select.options].map((o) => o.value).join('\n') !== names.join('\n')) {
+    select.replaceChildren(...names.map((name) => el('option', { value: name, text: name || 'Автовыбор отдельного профиля' })));
+  }
+  select.value = names.includes(value) ? value : '';
+}
 
 function dependencyReady(task) {
   return (task.dependencies || []).every((id) => S.projectTasks.get(id)?.status === 'completed');
 }
+function placeholder(node) {
+  return { node, update() {} };
+}
+function dependencyRow(task) {
+  if (!task.id) return placeholder(el('span', { class: 'muted', text: 'Нет других задач' }));
+  const id = 'dep-' + task.id, text = el('span');
+  return {
+    node: el('label', { for: id }, el('input', { id, type: 'checkbox', name: 'dependency', value: task.id }), text),
+    update: (item) => setText(text, `${item.title} · ${PROJECT_TASK_STATUS[item.status] || item.status}`),
+  };
+}
 function renderTaskDependencies() {
   const wrap = $('pt-dependencies'); if (!wrap) return;
-  wrap.textContent = '';
   const tasks = [...S.projectTasks.values()];
-  if (!tasks.length) { wrap.append(el('span', { class: 'muted', text: 'Нет других задач' })); return; }
-  for (const task of tasks) {
-    const id = 'dep-' + task.id;
-    wrap.append(el('label', { for: id }, el('input', { id, type: 'checkbox', name: 'dependency', value: task.id }),
-      el('span', { text: `${task.title} · ${PROJECT_TASK_STATUS[task.status] || task.status}` })));
-  }
-}
-async function saveProjectTask(task, role, profile, button) {
-  button.disabled = true;
-  const result = await act('PATCH', '/api/project-tasks/' + encodeURIComponent(task.id), {
-    role: role.value, profile: profile.value || null, expectedRevision: task.revision,
-  }, 'Задача обновлена');
-  button.disabled = false;
-  if (result?.task) { upsertProjectTask(result.task); renderProjectTasks(); }
+  keyedList(wrap, tasks.length ? tasks : [{}], (task) => task.id || '', dependencyRow);
 }
 async function runProjectTask(task, button) {
   button.disabled = true;
@@ -42,49 +45,89 @@ async function stopProjectTask(task, button) {
   if (result?.task) upsertProjectTask(result.task);
   renderProjectTasks();
 }
-function projectTaskCard(task) {
-  const role = el('select', { name: task.id + '-role', 'aria-label': 'Роль для задачи ' + task.title }, ...roleOptions(task.role));
-  const profile = el('select', { name: task.id + '-profile', 'aria-label': 'Профиль для задачи ' + task.title }, ...profileOptions(task.profile));
+function projectTaskCard({ id }) {
+  let task, saved = {};
+  const title = el('h3'), status = el('span', { class: 'task-status' });
+  const brief = el('p', { class: 'task-brief' });
+  const depsText = el('span'), deps = el('div', { class: 'task-deps' }, el('strong', { text: 'Зависит от: ' }), depsText);
+  const warning = el('div', { class: 'task-warning' });
+  const role = el('select', { name: id + '-role' }, ...roleOptions());
+  const profile = el('select', { name: id + '-profile' });
+  const error = el('div', { class: 'task-error', role: 'alert' });
+  const output = el('pre'), result = el('details', { class: 'task-result' }, el('summary', { text: 'Результат агента' }), output);
+  const openChat = el('button', { type: 'button', class: 'ghost', text: 'Открыть чат', onclick: () => actions.selectChat(task.chatId).then(() => actions.show('chat')) });
   const save = el('button', { type: 'button', class: 'ghost', text: 'Сохранить назначение' });
-  const ready = dependencyReady(task), running = task.status === 'running', stopping = task.status === 'stopping', active = running || stopping;
-  role.disabled = active; profile.disabled = active; save.disabled = active;
-  save.addEventListener('click', () => saveProjectTask(task, role, profile, save));
-  const run = el('button', { type: 'button', class: active ? 'danger' : 'primary', text: stopping ? 'Останавливается…' : running ? 'Остановить' : 'Запустить', disabled: stopping || (!running && !ready),
-    title: !ready && !active ? 'Сначала завершите зависимости' : running ? 'Остановить этого проектного агента' : 'Назначить выбранную роль указанному или автоматически выбранному профилю' });
-  run.addEventListener('click', () => running ? stopProjectTask(task, run) : runProjectTask(task, run));
-  const deps = (task.dependencies || []).map((id) => S.projectTasks.get(id)?.title || id);
-  const actions = el('div', { class: 'task-actions' }, save, run);
-  if (task.chatId) actions.prepend(el('button', { type: 'button', class: 'ghost', text: 'Открыть чат', onclick: () => actions.selectChat(task.chatId).then(() => actions.show('chat')) }));
-  const article = el('article', { class: 'task-card st-' + task.status },
-    el('div', { class: 'task-card-head' },
-      el('div', null, el('h3', { text: task.title }), el('span', { class: 'task-id', text: task.id })),
-      el('span', { class: 'task-status', text: PROJECT_TASK_STATUS[task.status] || task.status })),
-    task.brief ? el('p', { class: 'task-brief', text: task.brief }) : null,
-    deps.length ? el('div', { class: 'task-deps' }, el('strong', { text: 'Зависит от: ' }), deps.join(', ')) : null,
-    !ready ? el('div', { class: 'task-warning', text: 'Ожидает завершения зависимостей' }) : null,
+  const run = el('button', { type: 'button' });
+  save.addEventListener('click', async () => {
+    save.disabled = true;
+    const response = await act('PATCH', '/api/project-tasks/' + encodeURIComponent(id), {
+      role: role.value, profile: profile.value || null, expectedRevision: task.revision,
+    }, 'Задача обновлена');
+    save.disabled = false;
+    if (response?.task) { upsertProjectTask(response.task); saved = {}; renderProjectTasks(); }
+  });
+  run.addEventListener('click', () => (task.status === 'running' ? stopProjectTask : runProjectTask)(task, run));
+  const node = el('article', null,
+    el('div', { class: 'task-card-head' }, el('div', null, title, el('span', { class: 'task-id', text: id })), status),
+    brief, deps, warning,
     el('div', { class: 'task-assign' }, el('label', null, el('span', { text: 'Роль' }), role), el('label', null, el('span', { text: 'Профиль' }), profile)),
-    task.error ? el('div', { class: 'task-error', role: 'alert', text: task.error }) : null,
-    task.result ? el('details', { class: 'task-result' }, el('summary', { text: 'Результат агента' }), el('pre', { text: task.result })) : null,
-    actions);
-  return article;
+    error, result,
+    el('div', { class: 'task-actions' }, openChat, save, run));
+  const optional = (element, content, textNode = element) => { element.hidden = !content; setText(textNode, content || ''); };
+  return {
+    node,
+    update(item) {
+      task = item;
+      const ready = dependencyReady(task), running = task.status === 'running', stopping = task.status === 'stopping', active = running || stopping;
+      node.className = 'task-card st-' + task.status;
+      setText(title, task.title || '');
+      setText(status, PROJECT_TASK_STATUS[task.status] || task.status);
+      optional(brief, task.brief);
+      optional(deps, (task.dependencies || []).map((dep) => S.projectTasks.get(dep)?.title || dep).join(', '), depsText);
+      optional(warning, ready ? '' : 'Ожидает завершения зависимостей');
+      optional(error, task.error);
+      optional(result, task.result, output);
+      role.setAttribute('aria-label', 'Роль для задачи ' + task.title);
+      profile.setAttribute('aria-label', 'Профиль для задачи ' + task.title);
+      // A selection follows the task only when the saved value changes, so an unsaved choice survives.
+      // A running task shows what it actually runs with.
+      if (active) saved = {};
+      if (saved.role !== task.role) role.value = task.role;
+      const savedProfile = task.profile || '';
+      syncProfileOptions(profile, saved.profile !== savedProfile ? savedProfile : profile.value);
+      saved = { role: task.role, profile: savedProfile };
+      role.disabled = profile.disabled = save.disabled = active;
+      openChat.hidden = !task.chatId;
+      run.className = active ? 'danger' : 'primary';
+      setText(run, stopping ? 'Останавливается…' : running ? 'Остановить' : 'Запустить');
+      run.disabled = stopping || (!running && !ready);
+      run.title = !ready && !active ? 'Сначала завершите зависимости' : running ? 'Остановить этого проектного агента' : 'Назначить выбранную роль указанному или автоматически выбранному профилю';
+    },
+  };
+}
+function emptyBoard() {
+  const title = el('h3'), text = el('p');
+  return {
+    node: el('div', { class: 'task-empty', role: 'status' }, title, text),
+    update({ total }) {
+      setText(title, total ? 'Нет задач в этом фильтре' : 'План проекта пуст');
+      setText(text, total ? 'Выберите другой статус.' : 'Добавьте задачу выше или попросите агента составить план проекта.');
+    },
+  };
 }
 export function renderProjectTasks() {
   if (!$('project-task-list')) return;
   const tasks = [...S.projectTasks.values()].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+  const active = tasks.filter((task) => ['pending', 'blocked', 'running', 'stopping', 'interrupted'].includes(task.status)).length;
+  $('nav-task-count').textContent = active ? String(active) : '';
+  if ($('view-tasks').hidden) return;
   const visibleTasks = tasks.filter((task) => !S.taskFilter || task.status === S.taskFilter || (S.taskFilter === 'failed' && ['failed', 'stopped', 'interrupted', 'blocked'].includes(task.status)));
   $('project-task-project').textContent = S.project ? `${S.project.name} · ${shortPath(S.project.path, 72)}` : 'Текущий проект';
-  const active = tasks.filter((task) => ['pending', 'blocked', 'running', 'stopping', 'interrupted'].includes(task.status)).length;
   $('project-task-summary').textContent = tasks.length ? `${active} активных · ${tasks.length} всего` : 'Задач пока нет';
-  $('nav-task-count').textContent = active ? String(active) : '';
-  $('pt-profile').replaceChildren(...profileOptions($('pt-profile').value));
+  syncProfileOptions($('pt-profile'), $('pt-profile').value);
   renderTaskDependencies();
-  const list = $('project-task-list'); list.textContent = '';
-  if (!visibleTasks.length) {
-    list.append(el('div', { class: 'task-empty', role: 'status' }, el('h3', { text: tasks.length ? 'Нет задач в этом фильтре' : 'План проекта пуст' }),
-      el('p', { text: tasks.length ? 'Выберите другой статус.' : 'Добавьте задачу выше или попросите агента составить план проекта.' })));
-    return;
-  }
-  for (const task of visibleTasks) list.append(projectTaskCard(task));
+  keyedList($('project-task-list'), visibleTasks.length ? visibleTasks : [{ total: tasks.length }], (task) => task.id || '',
+    (task) => (task.id ? projectTaskCard(task) : emptyBoard()));
 }
 async function createProjectTask(e) {
   e.preventDefault();

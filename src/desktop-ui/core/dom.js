@@ -23,3 +23,26 @@ export const icon = (name, cls) => {
   const u = svgEl('use', {}); u.setAttribute('href', '#i-' + name); s.append(u);
   return s;
 };
+export const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
+
+const keyed = new WeakMap();
+/** Reconcile parent's children with items. create(item) returns { node, update(item) }; rows are kept by key. */
+export function keyedList(parent, items, keyOf, create) {
+  const old = keyed.get(parent) || new Map(), rows = new Map();
+  for (const item of items) {
+    const key = keyOf(item);
+    const row = old.get(key) || create(item);
+    row.update(item);
+    rows.set(key, row);
+  }
+  for (const [key, row] of old) if (!rows.has(key)) row.node.remove();
+  let at = parent.firstChild;
+  for (const { node } of rows.values()) {
+    if (node === at) at = at.nextSibling;
+    // moveBefore keeps focus and open state of a row that changes place.
+    else if (parent.moveBefore && node.parentNode === parent) parent.moveBefore(node, at);
+    else parent.insertBefore(node, at);
+  }
+  while (at) { const next = at.nextSibling; at.remove(); at = next; }
+  keyed.set(parent, rows);
+}

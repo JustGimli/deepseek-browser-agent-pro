@@ -1,8 +1,8 @@
 import { $ } from '../../core/dom.js';
 import { S, subscribe } from '../../core/store.js';
 import { actions } from '../../core/actions.js';
-import { act, toast } from '../../ui/toast.js';
-import { renderStatus } from './header.js';
+import { act } from '../../ui/act.js';
+import { toast } from '../../ui/toast.js';
 import { scrollEnd } from './timeline.js';
 import { openModelDialog } from './model-dialog.js';
 
@@ -20,10 +20,6 @@ export function renderChatContext() {
   if (selected) context.textContent = `${selected.archivedAt ? 'Архивный чат' : 'Локальный чат'}: ${selected.title || selected.id}`;
   input.disabled = !!selected;
   input.placeholder = 'Опишите задачу…';
-  renderStatus();
-  if (selected) {
-    $('btn-continue').disabled = true;
-  }
   autoGrow();
 }
 

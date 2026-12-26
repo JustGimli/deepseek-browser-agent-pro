@@ -1,6 +1,6 @@
 import { $, el } from '../../core/dom.js';
 import { S } from '../../core/store.js';
-import { act } from '../../ui/toast.js';
+import { act } from '../../ui/act.js';
 
 let askNodes = new Map();
 /** The timeline was cleared: forget the cards that went with it. */
@@ -18,6 +18,9 @@ function askNode(a) {
   card.append(el('form', { onsubmit: (e) => { e.preventDefault(); if (inp.value.trim()) answer(inp.value.trim()); } }, inp, el('button', { class: 'primary', type: 'submit', text: 'Ответить' })));
   return card;
 }
+export function updateTitle() {
+  document.title = (S.asks.size ? '(' + S.asks.size + ') ' : '') + 'DeepSeek Agent';
+}
 /** follow() keeps the timeline pinned to the bottom after a card is added. */
 export function syncAsks(follow) {
   const b = $('messages');
@@ -30,5 +33,4 @@ export function syncAsks(follow) {
     b.append(n);
     follow();
   }
-  document.title = (S.asks.size ? '(' + S.asks.size + ') ' : '') + 'DeepSeek Agent';
 }

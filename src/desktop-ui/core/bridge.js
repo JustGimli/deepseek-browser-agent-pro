@@ -1,7 +1,5 @@
 import { loadSnapshot, onEvent, publish } from './store.js';
 
-export const api = (method, path, body) => window.desktopBridge.call(method, path, body);
-
 const conn = { attempt: 0, timer: 0, generation: 0 };
 export async function connect() {
   clearTimeout(conn.timer);

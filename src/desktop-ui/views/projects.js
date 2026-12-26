@@ -1,51 +1,80 @@
-import { $, el, icon } from '../core/dom.js';
+import { $, el, icon, setText, keyedList } from '../core/dom.js';
 import { STATUS_LABEL } from '../core/format.js';
 import { S, subscribe } from '../core/store.js';
 import { actions } from '../core/actions.js';
-import { act } from '../ui/toast.js';
+import { act } from '../ui/act.js';
 import { confirmDialog } from '../ui/dialog.js';
 
+function chatRow(projectId) {
+  let chat;
+  const title = el('span'), archivedMark = el('small', { text: 'архив' }), dot = el('i', { 'aria-hidden': 'true' }), state = el('span', { class: 'visually-hidden' });
+  const open = el('button', { type: 'button', class: 'project-chat', onclick: async () => { if (await actions.selectProjectChat(projectId, chat.id)) { closeProjects(); actions.show('chat'); } } });
+  const summary = el('summary', { title: 'Действия с чатом' }, '⋯');
+  const menuAction = (fn) => () => { menu.open = false; fn(projectId, chat); };
+  const toggleArchive = el('button', { type: 'button', onclick: menuAction(changeChatArchive) });
+  const menu = el('details', { class: 'project-chat-actions' }, summary,
+    el('div', { class: 'project-chat-menu' }, toggleArchive, el('button', { type: 'button', class: 'danger-text', text: 'Удалить', onclick: menuAction(deleteProjectChat) })));
+  const node = el('div', { class: 'project-chat-row' }, open, menu);
+  return {
+    node,
+    update(item) {
+      chat = item.chat;
+      const current = projectId === S.project?.id && !S.archive && chat.id === S.status.chatId;
+      const selected = S.archive?.project.id === projectId && S.archive.chat.id === chat.id;
+      const stale = chat.status === 'running' && !current;
+      const status = current && S.status.busy ? 'running' : stale ? 'idle' : chat.status || 'idle';
+      const name = chat.title || 'Новый чат';
+      node.classList.toggle('archived', !!chat.archivedAt);
+      if (selected || current) open.setAttribute('aria-current', 'page'); else open.removeAttribute('aria-current');
+      open.title = chat.title || chat.id;
+      setText(title, name);
+      const mark = chat.archivedAt ? archivedMark : dot;
+      if (open.children[1] !== mark) open.replaceChildren(title, mark, state);
+      dot.className = 'dot st st-' + status;
+      setText(state, stale ? 'последняя запись: работал' : STATUS_LABEL[status] || status);
+      summary.setAttribute('aria-label', 'Действия с чатом: ' + name);
+      setText(toggleArchive, chat.archivedAt ? 'Восстановить' : 'Архивировать');
+    },
+  };
+}
+function projectGroup({ id }) {
+  const label = el('span');
+  const heading = el('button', { type: 'button', class: 'project-heading', 'data-project': id, onclick: () => {
+    if (!S.expandedProjects.delete(id)) S.expandedProjects.add(id);
+    renderProjects();
+  } }, icon('folder'), label);
+  const node = el('section', { class: 'project-group' });
+  const createRow = (row) => {
+    if (row.key === 'heading') return { node: heading, update() {} };
+    if (row.key === 'empty') { const n = el('div', { class: 'project-empty' }); return { node: n, update: (item) => setText(n, item.text) }; }
+    return chatRow(id);
+  };
+  return {
+    node,
+    update(project) {
+      const chatsById = new Map((project.chats || []).map(chat => [chat.id, chat]));
+      if (project.id === S.project?.id) for (const chat of S.chats.values()) chatsById.set(chat.id, { ...chatsById.get(chat.id), ...chat });
+      const chats = [...chatsById.values()].filter(chat => S.showArchived || !chat.archivedAt)
+        .sort((a, b) => String(b.updatedAt || b.ts || '').localeCompare(String(a.updatedAt || a.ts || '')));
+      const expanded = S.expandedProjects.has(project.id);
+      heading.setAttribute('aria-expanded', String(expanded));
+      heading.title = project.path;
+      setText(label, project.name || project.path);
+      const rows = [{ key: 'heading' }];
+      if (expanded) {
+        if (!chats.length) rows.push({ key: 'empty', text: [...chatsById.values()].some(chat => chat.archivedAt) ? 'Чаты в архиве' : 'Чатов пока нет' });
+        for (const chat of chats) rows.push({ key: 'chat:' + chat.id, chat });
+      }
+      keyedList(node, rows, (row) => row.key, createRow);
+    },
+  };
+}
 export function renderProjects() {
-  const list = $('project-list'), scroll = list.scrollTop;
-  list.textContent = '';
   $('btn-show-archived').setAttribute('aria-pressed', String(S.showArchived));
   const projects = S.projects.slice();
   if (S.project && !projects.some(project => project.id === S.project.id)) projects.unshift({ ...S.project, chats: [] });
   S.expandedProjects ||= new Set(S.project ? [S.project.id] : []);
-  for (const project of projects) {
-    const chatsById = new Map((project.chats || []).map(chat => [chat.id, chat]));
-    if (project.id === S.project?.id) for (const chat of S.chats.values()) chatsById.set(chat.id, { ...chatsById.get(chat.id), ...chat });
-    const chats = [...chatsById.values()].filter(chat => S.showArchived || !chat.archivedAt)
-      .sort((a, b) => String(b.updatedAt || b.ts || '').localeCompare(String(a.updatedAt || a.ts || '')));
-    const expanded = S.expandedProjects.has(project.id);
-    const group = el('section', { class: 'project-group' });
-    const heading = el('button', { type: 'button', class: 'project-heading', 'data-project': project.id, 'aria-expanded': String(expanded), title: project.path, onclick: () => {
-      if (expanded) S.expandedProjects.delete(project.id); else S.expandedProjects.add(project.id);
-      renderProjects();
-      [...document.querySelectorAll('.project-heading')].find(item => item.dataset.project === project.id)?.focus();
-    } }, icon('folder'), el('span', { text: project.name || project.path }));
-    group.append(heading);
-    if (expanded) {
-      if (!chats.length) group.append(el('div', { class: 'project-empty', text: [...chatsById.values()].some(chat => chat.archivedAt) ? 'Чаты в архиве' : 'Чатов пока нет' }));
-      for (const chat of chats) {
-        const current = project.id === S.project?.id && !S.archive && chat.id === S.status.chatId;
-        const selected = S.archive?.project.id === project.id && S.archive.chat.id === chat.id;
-        const stale = chat.status === 'running' && !current;
-        const state = current && S.status.busy ? 'running' : stale ? 'idle' : chat.status || 'idle';
-        const title = chat.title || 'Новый чат';
-        group.append(el('div', { class: 'project-chat-row' + (chat.archivedAt ? ' archived' : '') },
-          el('button', { type: 'button', class: 'project-chat', 'aria-current': selected || current ? 'page' : null, title: chat.title || chat.id, onclick: async () => { if (await actions.selectProjectChat(project.id, chat.id)) { closeProjects(); actions.show('chat'); } } },
-            el('span', { text: title }), chat.archivedAt ? el('small', { text: 'архив' }) : el('i', { class: 'dot st st-' + state, 'aria-hidden': 'true' }), el('span', { class: 'visually-hidden', text: stale ? 'последняя запись: работал' : STATUS_LABEL[state] || state })),
-          el('details', { class: 'project-chat-actions' },
-            el('summary', { 'aria-label': 'Действия с чатом: ' + title, title: 'Действия с чатом' }, '⋯'),
-            el('div', { class: 'project-chat-menu' },
-              el('button', { type: 'button', text: chat.archivedAt ? 'Восстановить' : 'Архивировать', onclick: () => changeChatArchive(project.id, chat) }),
-              el('button', { type: 'button', class: 'danger-text', text: 'Удалить', onclick: () => deleteProjectChat(project.id, chat) })))));
-      }
-    }
-    list.append(group);
-  }
-  list.scrollTop = scroll;
+  keyedList($('project-list'), projects, (project) => project.id, projectGroup);
 }
 
 const projectChatPath = (projectId, id) => `/api/projects/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(id)}`;

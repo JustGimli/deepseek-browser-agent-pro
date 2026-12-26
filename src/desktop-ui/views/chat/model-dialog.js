@@ -1,6 +1,6 @@
 import { $, el } from '../../core/dom.js';
 import { S, publish } from '../../core/store.js';
-import { api } from '../../core/bridge.js';
+import { api } from '../../core/api.js';
 import { actions } from '../../core/actions.js';
 import { toast } from '../../ui/toast.js';
 import { renderStatus } from './header.js';

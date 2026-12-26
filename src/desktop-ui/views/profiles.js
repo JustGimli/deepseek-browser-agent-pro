@@ -1,8 +1,9 @@
-import { $, el, icon } from '../core/dom.js';
+import { $, el, icon, setText, keyedList } from '../core/dom.js';
 import { plural } from '../core/format.js';
 import { S, subscribe, notify } from '../core/store.js';
-import { api } from '../core/bridge.js';
-import { act, toast } from '../ui/toast.js';
+import { api } from '../core/api.js';
+import { act } from '../ui/act.js';
+import { toast } from '../ui/toast.js';
 import { confirmDialog } from '../ui/dialog.js';
 import { proxyToggle, validProxy } from '../ui/field.js';
 
@@ -25,45 +26,28 @@ function profileRuntime(p, active) {
   if (!s.browserReady) return { label: 'не готов', action: 'Перезапустить', disabled: false };
   return { label: 'запущен', action: 'Запущен', disabled: true };
 }
-function syncProfileRuntime() {
-  for (const p of S.profiles?.profiles || []) {
-    const card = [...document.querySelectorAll('#profiles-list .profile')].find(card => card.dataset.profile === p.name);
-    if (!card) continue;
-    const runtime = profileRuntime(p, p.name === S.profiles.active);
-    card.querySelector('.profile-runtime').textContent = runtime.label;
-    const button = card.querySelector('.profile-activate');
-    button.textContent = runtime.action;
-    button.disabled = runtime.disabled || !!(p.pauseUntil && Date.parse(p.pauseUntil) > Date.now());
-    const secondary = card.querySelector('.profile-start');
-    if (secondary) {
-      secondary.textContent = runtime.secondary;
-      secondary.disabled = !!(p.pauseUntil && Date.parse(p.pauseUntil) > Date.now());
-      secondary.setAttribute('aria-label', `${runtime.secondary} профиль ${p.name}`);
-    }
-  }
-}
-function profileCard(p, active) {
-  const settings = p.settings || {};
-  const paused = p.pauseUntil && Date.parse(p.pauseUntil) > Date.now();
-  const runtime = profileRuntime(p, active);
-  const pauseText = paused ? 'Пауза до ' + new Date(p.pauseUntil).toLocaleString('ru-RU', { dateStyle: 'medium', timeStyle: 'short' }) : '';
-  const fieldBase = 'profile-' + p.name;
-  const advanced = Object.fromEntries(Object.entries(settings).filter(([key]) => !['PROXY', 'EXTRA_INSTRUCTIONS'].includes(key)));
-  const ta = el('textarea', { id: fieldBase + '-advanced', name: fieldBase + '-advanced', rows: 5, class: 'mono', spellcheck: 'false', autocomplete: 'off' }); ta.value = JSON.stringify(advanced, null, 2);
-  const proxy = el('input', { id: fieldBase + '-proxy', name: fieldBase + '-proxy', type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: settings.PROXY ? 'Прокси сохранён — оставьте пустым без изменений…' : 'http://user:password@host:port…' });
+const isPaused = (p) => !!(p.pauseUntil && Date.parse(p.pauseUntil) > Date.now());
+
+function profileCard({ name }) {
+  let p, active;
+  const fieldBase = 'profile-' + name;
+  const url = '/api/profiles/' + encodeURIComponent(name);
+  const ta = el('textarea', { id: fieldBase + '-advanced', name: fieldBase + '-advanced', rows: 5, class: 'mono', spellcheck: 'false', autocomplete: 'off' });
+  const proxy = el('input', { id: fieldBase + '-proxy', name: fieldBase + '-proxy', type: 'password', autocomplete: 'off', spellcheck: 'false' });
   const proxyBtn = el('button', { class: 'ghost', type: 'button', 'aria-pressed': 'false' }, icon('eye'), el('span', { text: 'Показать' }));
   proxyBtn.addEventListener('click', () => proxyToggle(proxy, proxyBtn));
-  const clearId = 'clear-proxy-' + p.name;
+  const clearId = 'clear-proxy-' + name;
   const clearProxy = el('input', { type: 'checkbox', id: clearId, name: clearId });
   const instructions = el('textarea', { id: fieldBase + '-instructions', name: fieldBase + '-instructions', rows: 3, maxlength: '65536', autocomplete: 'off', placeholder: 'Особые инструкции для этого аккаунта…' });
-  instructions.value = settings.EXTRA_INSTRUCTIONS || '';
   const err = el('div', { class: 'e', role: 'alert' });
-  const tags = el('div', { class: 'tags' });
-  tags.append(el('span', { class: 'tag', title: 'Прокси профиля', text: 'прокси ' + (p.proxy || 'напрямую') }));
-  const n = Object.keys(settings).length;
-  tags.append(el('span', { class: 'tag', text: n ? n + ' ' + plural(n, 'переопределение', 'переопределения', 'переопределений') : 'настройки по умолчанию' }));
-  const url = '/api/profiles/' + encodeURIComponent(p.name);
+  let reset = false; // after a save the form takes the saved values again
+  const followed = new Map(); // field -> the saved value it was last given
+  const follow = (field, value, prop = 'value') => {
+    if (reset || !followed.has(field) || field[prop] === followed.get(field)) field[prop] = value;
+    followed.set(field, value);
+  };
   const save = async () => {
+    const settings = p.settings || {};
     err.textContent = '';
     let s; try { s = JSON.parse(ta.value || '{}'); } catch (x) { err.textContent = 'Некорректный JSON: ' + x.message; ta.focus(); return; }
     if (!s || typeof s !== 'object' || Array.isArray(s)) { err.textContent = 'Расширенные настройки должны быть JSON-объектом.'; ta.focus(); return; }
@@ -75,65 +59,85 @@ function profileCard(p, active) {
     else if (settings.PROXY) s.PROXY = settings.PROXY;
     if (instructions.value.trim()) s.EXTRA_INSTRUCTIONS = instructions.value.trim();
     if (await act('PUT', url, { settings: s }, 'Профиль сохранён')) {
-      const current = [...$('profiles-list').querySelectorAll('.profile')].find(card => card.dataset.profile === p.name);
-      if (current) current.querySelector('details').open = false;
+      details.open = false;
+      if (proxy.type === 'text') proxyToggle(proxy, proxyBtn);
+      reset = true;
       reloadProfiles();
     }
   };
   const activate = async () => { if (await act('POST', url + '/activate', undefined, 'Профиль активируется: войдите в открывшемся окне Chromium')) reloadProfiles(); };
   const startOrStop = async () => {
-    const running = !!S.status.profileBrowsers?.[p.name] || !!S.status.profileStarting?.includes(p.name);
+    const running = !!S.status.profileBrowsers?.[name] || !!S.status.profileStarting?.includes(name);
     await act('POST', url + (running ? '/stop' : '/start'), undefined,
       running ? 'Браузер закрыт' : 'Браузер запускается: при необходимости войдите в Chromium');
   };
   const remove = async () => {
-    if (!(await confirmDialog('Удалить профиль «' + p.name + '»?', 'Профиль исчезнет из списка. Папка сессии останется на диске.', 'Удалить'))) return;
+    if (!(await confirmDialog('Удалить профиль «' + name + '»?', 'Профиль исчезнет из списка. Папка сессии останется на диске.', 'Удалить'))) return;
     if (await act('DELETE', url, undefined, 'Профиль удалён')) reloadProfiles();
   };
-  const locked = active || p.name === 'default';
-  return el('article', { class: 'card profile' + (active ? ' active' : ''), 'data-profile': p.name },
-    el('h3', null, p.name, active ? el('span', { class: 'badge', text: 'выбран' }) : null, el('span', { class: 'tag profile-runtime', role: 'status', text: runtime.label }), paused ? el('span', { class: 'tag', text: 'пауза' }) : null),
-    paused ? el('p', { class: 'muted', text: pauseText }) : null,
-    el('div', { class: 'path', text: p.sessionDir || '', title: 'Папка сессии браузера' }), tags,
-    el('details', null, el('summary', { text: 'Настроить профиль' }), el('div', null,
-      el('label', { class: 'f', for: fieldBase + '-proxy', text: 'Прокси' }), el('div', { class: 'secret-field' }, proxy, proxyBtn),
-      el('label', { class: 'check-inline', for: clearId }, clearProxy, el('span', { text: 'Очистить сохранённый прокси' })),
-      el('label', { class: 'f', for: fieldBase + '-instructions', text: 'Отдельный промпт' }), instructions,
-      el('label', { class: 'f', for: fieldBase + '-advanced', text: 'Расширенные настройки (JSON)' }), ta, err,
-      el('div', { class: 'row' }, el('button', { type: 'button', text: 'Сохранить настройки', onclick: save })))),
-    el('div', { class: 'row' },
-      el('button', { class: 'primary profile-activate', type: 'button', text: runtime.action, disabled: paused || runtime.disabled, title: paused ? pauseText : null, onclick: activate }),
-      active ? null : el('button', { class: 'profile-start', type: 'button', text: runtime.secondary, 'aria-label': `${runtime.secondary} профиль ${p.name}`, disabled: paused, onclick: startOrStop }),
-      el('button', { class: 'danger', type: 'button', text: 'Удалить', disabled: locked, title: active ? 'Активный профиль удалить нельзя' : p.name === 'default' ? 'Профиль default удалить нельзя' : null, onclick: remove })));
+  const badge = el('span', { class: 'badge' }), runtimeTag = el('span', { class: 'tag profile-runtime', role: 'status' }), pauseTag = el('span', { class: 'tag' });
+  const pauseNote = el('p', { class: 'muted' }), path = el('div', { class: 'path', title: 'Папка сессии браузера' });
+  const proxyTag = el('span', { class: 'tag', title: 'Прокси профиля' }), overrides = el('span', { class: 'tag' });
+  const details = el('details', null, el('summary', { text: 'Настроить профиль' }), el('div', null,
+    el('label', { class: 'f', for: fieldBase + '-proxy', text: 'Прокси' }), el('div', { class: 'secret-field' }, proxy, proxyBtn),
+    el('label', { class: 'check-inline', for: clearId }, clearProxy, el('span', { text: 'Очистить сохранённый прокси' })),
+    el('label', { class: 'f', for: fieldBase + '-instructions', text: 'Отдельный промпт' }), instructions,
+    el('label', { class: 'f', for: fieldBase + '-advanced', text: 'Расширенные настройки (JSON)' }), ta, err,
+    el('div', { class: 'row' }, el('button', { type: 'button', text: 'Сохранить настройки', onclick: save }))));
+  const activateBtn = el('button', { class: 'primary profile-activate', type: 'button', onclick: activate });
+  const startBtn = el('button', { class: 'profile-start', type: 'button', onclick: startOrStop });
+  const removeBtn = el('button', { class: 'danger', type: 'button', text: 'Удалить', onclick: remove });
+  const node = el('article', { 'data-profile': name },
+    el('h3', null, name, badge, runtimeTag, pauseTag), pauseNote, path, el('div', { class: 'tags' }, proxyTag, overrides), details,
+    el('div', { class: 'row' }, activateBtn, startBtn, removeBtn));
+  return {
+    node,
+    update(item) {
+      ({ p, active } = item);
+      const settings = p.settings || {};
+      const paused = isPaused(p);
+      const runtime = profileRuntime(p, active);
+      const pauseText = paused ? 'Пауза до ' + new Date(p.pauseUntil).toLocaleString('ru-RU', { dateStyle: 'medium', timeStyle: 'short' }) : '';
+      node.className = 'card profile' + (active ? ' active' : '');
+      badge.hidden = !active; setText(badge, active ? 'выбран' : '');
+      setText(runtimeTag, runtime.label);
+      pauseTag.hidden = pauseNote.hidden = !paused; setText(pauseTag, paused ? 'пауза' : ''); setText(pauseNote, pauseText);
+      setText(path, p.sessionDir || '');
+      setText(proxyTag, 'прокси ' + (p.proxy || 'напрямую'));
+      const n = Object.keys(settings).length;
+      setText(overrides, n ? n + ' ' + plural(n, 'переопределение', 'переопределения', 'переопределений') : 'настройки по умолчанию');
+      const advanced = Object.fromEntries(Object.entries(settings).filter(([key]) => !['PROXY', 'EXTRA_INSTRUCTIONS'].includes(key)));
+      follow(ta, JSON.stringify(advanced, null, 2));
+      follow(proxy, '');
+      follow(clearProxy, false, 'checked');
+      follow(instructions, (settings.EXTRA_INSTRUCTIONS || '').replace(/\r\n?/g, '\n')); // textareas normalise line ends
+      if (reset) err.textContent = '';
+      reset = false;
+      proxy.placeholder = settings.PROXY ? 'Прокси сохранён — оставьте пустым без изменений…' : 'http://user:password@host:port…';
+      setText(activateBtn, runtime.action);
+      activateBtn.disabled = paused || !!runtime.disabled;
+      activateBtn.title = pauseText;
+      startBtn.hidden = active;
+      setText(startBtn, active ? '' : runtime.secondary);
+      startBtn.setAttribute('aria-label', `${runtime.secondary} профиль ${name}`);
+      startBtn.disabled = paused;
+      removeBtn.disabled = active || name === 'default';
+      removeBtn.title = active ? 'Активный профиль удалить нельзя' : name === 'default' ? 'Профиль default удалить нельзя' : '';
+    },
+  };
+}
+function loadingRow() {
+  return { node: el('p', { class: 'muted', text: 'Загрузка…' }), update() {} };
 }
 export function renderProfiles() {
-  const list = $('profiles-list');
-  const focused = document.activeElement?.id;
-  const drafts = new Map([...list.querySelectorAll('.profile')].flatMap(card => {
-    const details = card.querySelector('details');
-    return details?.open ? [[card.dataset.profile, [...details.querySelectorAll('input, textarea')].map(field => ({ value: field.value, checked: field.checked }))]] : [];
-  }));
-  list.textContent = '';
   const P = S.profiles;
-  if (!P) { list.append(el('p', { class: 'muted', text: 'Загрузка…' })); return; }
-  for (const p of P.profiles || []) {
-    const card = profileCard(p, p.name === P.active);
-    const draft = drafts.get(p.name);
-    if (draft) {
-      const details = card.querySelector('details');
-      details.open = true;
-      [...details.querySelectorAll('input, textarea')].forEach((field, index) => {
-        if (!draft[index]) return;
-        field.value = draft[index].value;
-        if (field.type === 'checkbox') field.checked = draft[index].checked;
-      });
-    }
-    list.append(card);
-  }
-  if (focused && list.contains($(focused))) $(focused).focus();
   clearTimeout(renderProfiles.pauseTimer);
-  const next = P.profiles.map(p => Date.parse(p.pauseUntil)).filter(time => time > Date.now()).sort((a, b) => a - b)[0];
+  const next = (P?.profiles || []).map(p => Date.parse(p.pauseUntil)).filter(time => time > Date.now()).sort((a, b) => a - b)[0];
+  // The status bar shows the pause too, so the timer runs even while this view is hidden.
   if (next) renderProfiles.pauseTimer = setTimeout(() => { renderProfiles(); notify('status'); }, Math.min(next - Date.now() + 100, 2_147_483_647));
+  if ($('view-profiles').hidden) return;
+  keyedList($('profiles-list'), P ? (P.profiles || []).map(p => ({ p, name: p.name, active: p.name === P.active })) : [{}],
+    (item) => item.name || '', (item) => (item.name ? profileCard(item) : loadingRow()));
 }
 async function createProfile(e) {
   e.preventDefault();
@@ -164,6 +168,5 @@ async function createProfile(e) {
 export function init() {
   $('profile-create').addEventListener('submit', createProfile);
   $('pc-proxy-toggle').addEventListener('click', () => proxyToggle($('pc-proxy'), $('pc-proxy-toggle')));
-  subscribe('profiles', renderProfiles);
-  subscribe('runtime', syncProfileRuntime);
+  subscribe(['profiles', 'runtime'], renderProfiles);
 }

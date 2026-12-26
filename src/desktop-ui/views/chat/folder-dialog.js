@@ -1,7 +1,7 @@
 import { $, el, icon } from '../../core/dom.js';
 import { home, setHome, shortPath } from '../../core/format.js';
 import { S } from '../../core/store.js';
-import { api } from '../../core/bridge.js';
+import { api } from '../../core/api.js';
 import { toast } from '../../ui/toast.js';
 
 const dir = { cur: null, hidden: false, seq: 0 };

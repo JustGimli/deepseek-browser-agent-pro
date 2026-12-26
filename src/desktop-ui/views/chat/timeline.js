@@ -1,14 +1,16 @@
 import { $, el, icon } from '../../core/dom.js';
 import { agentColor, fmtDur, oneLine, trunc, STATUS_LABEL } from '../../core/format.js';
-import { S, ACTIVE, subscribe, visible } from '../../core/store.js';
+import { S, ACTIVE, subscribe, visible, notify } from '../../core/store.js';
 import { copyButton } from '../../ui/button.js';
 import { markdown } from '../../ui/markdown.js';
 import { createToolCard, setToolState, toolSection } from './tool-card.js';
-import { resetAsks, syncAsks } from './asks.js';
+import { resetAsks, syncAsks, updateTitle } from './asks.js';
 
 const MAX_NODES = 1500;
 const chat = { stick: true, unseen: 0, sys: null, pending: new Map() };
 const box = () => $('messages');
+let target = null; // detached container while the whole timeline is rebuilt
+let queue = []; // live { ev } and { settle: agentId }, in arrival order
 
 function agentTag(id) {
   if (S.filter || !id || id === 'main') return null;
@@ -17,17 +19,32 @@ function agentTag(id) {
   return t;
 }
 function appendNode(n, isSys) {
-  const b = box();
-  if (n.classList.contains('user') || S.filter) b.querySelector('.empty')?.remove(); // hint stays until the first user message
+  const b = target || box();
+  // hint stays until the first user message
+  if (n.classList.contains('user') || S.filter) { if (b.firstElementChild?.classList.contains('empty')) b.firstElementChild.remove(); }
   if (!isSys) chat.sys = null;
-  const firstAsk = b.querySelector('.ask');
-  firstAsk ? b.insertBefore(n, firstAsk) : b.append(n);
+  let ask = null; // ask cards stay last
+  for (let c = b.lastElementChild; c?.classList.contains('ask'); c = c.previousElementSibling) ask = c;
+  b.insertBefore(n, ask);
 }
-function afterAppend(live) {
-  const b = box();
-  while (b.children.length > MAX_NODES) b.firstChild.remove();
+function trim(b) {
+  while (b.children.length > MAX_NODES) b.firstElementChild.remove();
+}
+function clearTimeline() {
+  box().textContent = ''; chat.sys = null; chat.pending = new Map(); resetAsks();
+}
+function flushQueue() {
+  let ops = queue; queue = [];
+  if (ops.length > MAX_NODES) { ops = ops.slice(-MAX_NODES); clearTimeline(); syncAsks(follow); } // the rest would be trimmed anyway
+  let added = 0;
+  for (const op of ops) {
+    if (!op.ev) settleTools(op.settle, 'lost');
+    else if (addEvent(op.ev)) added++;
+  }
+  if (!added) return;
+  trim(box());
   if (chat.stick) scrollEnd();
-  else if (live) { chat.unseen++; updateJump(); }
+  else { chat.unseen += added; updateJump(); }
 }
 export function scrollEnd() {
   const b = box();
@@ -99,10 +116,10 @@ function addFinal(ev) {
   head.append(copyButton(() => text, 'Копировать'));
   appendNode(el('article', { class: 'final' }, head, markdown(text)));
 }
-function addEvent(ev, live) {
+function addEvent(ev) {
   const text = ev.text == null ? '' : String(ev.text);
   if (ev.type === 'log') {
-    if (/^\s*Task:/i.test(text)) return; // already shown as the user message
+    if (/^\s*Task:/i.test(text)) return false; // already shown as the user message
     if (ev.level === 'warn' || ev.level === 'error') addAlert(ev); else addSys(ev);
   } else if (ev.role === 'user' || ev.role === 'assistant') {
     const n = el('div', { class: 'msg ' + ev.role }); const tag = agentTag(ev.agentId);
@@ -114,7 +131,7 @@ function addEvent(ev, live) {
     if (ev.phase === 'result' || (ev.phase == null && !ev.name)) finishTool(ev); else startTool(ev);
   } else if (ev.role === 'final') addFinal(ev);
   else addSys({ level: 'info', text });
-  afterAppend(live);
+  return true;
 }
 
 function emptyState() {
@@ -125,10 +142,18 @@ function emptyState() {
     el('h2', { text: 'Что нужно сделать?' }));
 }
 export function renderMessages() {
+  const source = S.archive?.messages || S.messages;
+  // Drop queued events this render already includes. An archive view may still be owed newer ones.
+  const covered = new Set(source);
+  queue = S.archive ? queue.filter((op) => op.ev && !covered.has(op.ev) && visible(op.ev)) : [];
+  clearTimeline();
   const b = box();
-  b.textContent = ''; chat.sys = null; chat.pending = new Map(); resetAsks();
-  const visibleMessages = (S.archive?.messages || S.messages).filter(visible);
-  for (const ev of visibleMessages) addEvent(ev, false);
+  const visibleMessages = source.filter(visible);
+  target = new DocumentFragment();
+  for (const ev of visibleMessages) addEvent(ev);
+  trim(target);
+  b.append(target);
+  target = null;
   const archiveTasks = S.archive ? [...(S.archive.tasks || []), ...(S.archive.projectTasks || [])] : [];
   if (archiveTasks.length) b.prepend(el('section', { class: 'chat-task-history' },
     el('h3', { text: 'Задачи чата' }),
@@ -150,8 +175,11 @@ export function init() {
     if (chat.stick) chat.unseen = 0;
     updateJump();
   }, { passive: true });
-  subscribe('event', (ev) => { if (visible(ev)) addEvent(ev, true); });
+  const enqueue = (op) => { queue.push(op); notify('timeline'); };
+  subscribe('event', (ev) => { if (visible(ev)) enqueue({ ev }); });
+  subscribe('timeline', flushQueue);
+  subscribe('ask-count', updateTitle);
   subscribe('messages', renderMessages);
   subscribe('asks', () => syncAsks(follow));
-  subscribe('settle', (agentId) => settleTools(agentId, 'lost'));
+  subscribe('settle', (agentId) => enqueue({ settle: agentId }));
 }

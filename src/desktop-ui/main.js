@@ -1,8 +1,9 @@
 import { $ } from './core/dom.js';
-import { S, subscribe, notify } from './core/store.js';
+import { S, subscribe, notify, flush } from './core/store.js';
 import { connect, retry } from './core/bridge.js';
 import { actions } from './core/actions.js';
-import { act, toast } from './ui/toast.js';
+import { act } from './ui/act.js';
+import { toast } from './ui/toast.js';
 import * as dialog from './ui/dialog.js';
 import * as projects from './views/projects.js';
 import * as tasks from './views/tasks.js';
@@ -26,13 +27,14 @@ function setOnline(ok, text) {
 }
 
 function show(view) {
+  flush(); // while the old view is still the visible one, so nothing renders twice
   if (view !== 'chat') $('chat-status-details').open = false;
   document.querySelectorAll('#nav > button').forEach((b) => { if (b.dataset.view === view) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   document.querySelectorAll('.view').forEach((v) => { v.hidden = v.id !== 'view-' + view; });
   if (view === 'graph') graph.renderGraph();
   if (view === 'tasks') tasks.renderProjectTasks();
   if (view === 'settings') settings.refreshSettings();
-  if (view === 'profiles') profiles.reloadProfiles();
+  if (view === 'profiles') { profiles.renderProfiles(); profiles.reloadProfiles(); }
   if (view === 'chat') { todos.renderTodos(); if (!S.selectedChatId) $('input').focus(); }
 }
 
@@ -44,14 +46,16 @@ async function selectProjectChat(projectId, id) {
   if (request !== S.selectionSeq) return false;
   $('chat-status-details').open = false;
   S.archive = bundle; S.selectedChatId = id; S.filter = ''; graph.refit();
-  notify('agents', 'messages', 'todos', 'context', 'projects', 'graph');
+  notify('status', 'agents', 'messages', 'todos', 'context', 'projects', 'graph');
+  flush();
   return true;
 }
 const selectChat = (id) => selectProjectChat(S.project?.id, id);
 function showLiveChat() {
   $('chat-status-details').open = false;
   S.selectionSeq++; S.archive = null; S.selectedChatId = null; S.filter = ''; graph.refit();
-  notify('agents', 'messages', 'todos', 'context', 'projects', 'graph');
+  notify('status', 'agents', 'messages', 'todos', 'context', 'projects', 'graph');
+  flush();
 }
 
 Object.assign(actions, { show, selectProjectChat, selectChat, showLiveChat, focusApiSettings: settings.focusApiSettings });

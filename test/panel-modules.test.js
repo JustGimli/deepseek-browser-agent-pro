@@ -61,3 +61,26 @@ test('panel store keeps newer task revisions and caps messages', async () => {
   assert.equal(S.messages[0].n, 1);
   assert.equal(seen.length, MAX_MSGS + 1);
 });
+
+test('panel ui modules never reach the store', () => {
+  const reach = (file, seen = new Set()) => {
+    for (const dep of graph.get(file)) if (!seen.has(dep)) reach(dep, seen.add(dep));
+    return seen;
+  };
+  for (const file of graph.keys()) if (file.startsWith('ui/')) assert.ok(!reach(file).has('core/store.js'), file);
+});
+
+test('panel store batches notifications and isolates a throwing subscriber', async t => {
+  const { notify, subscribe, flush } = await load('core/store.js');
+  const error = t.mock.method(console, 'error', () => {});
+  let calls = 0;
+  subscribe('batch-a', () => { throw new Error('boom'); });
+  const count = () => { calls++; };
+  subscribe(['batch-b', 'batch-c'], count);
+  notify('batch-a', 'batch-b');
+  notify('batch-b', 'batch-c');
+  assert.equal(calls, 0);
+  flush();
+  assert.equal(calls, 1);
+  assert.equal(error.mock.callCount(), 1);
+});

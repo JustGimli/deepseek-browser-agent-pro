@@ -1,7 +1,8 @@
 import { $, el } from '../core/dom.js';
 import { same } from '../core/format.js';
 import { S, subscribe, notify } from '../core/store.js';
-import { act, toast } from '../ui/toast.js';
+import { act } from '../ui/act.js';
+import { toast } from '../ui/toast.js';
 
 const GROUPS = [
   { title: 'Подключение', hint: 'Браузер DeepSeek или OpenAI-совместимый API. Для API укажите адрес и ключ; модель можно выбрать прямо в чате.', keys: ['PROVIDER', 'API_BASE_URL', 'API_MODEL', 'API_KEY'] },
@@ -13,6 +14,7 @@ const GROUPS = [
 const RELAUNCH = new Set(['HEADLESS', 'PROXY', 'PROVIDER']);
 const API_BASE_URLS = ['https://api.quotum.org/v1', 'https://api.openai.com/v1', 'https://openrouter.ai/api/v1', 'https://api.deepseek.com', 'https://api.groq.com/openai/v1', 'http://localhost:11434/v1'];
 export const form = { fields: [], dirty: false, profile: null };
+let stale = false; // a render was skipped because the view was hidden
 
 const normalize = (type, v) => (type === 'boolean' ? !!v : type === 'number' || type === 'json' ? (v === undefined ? null : v) : v == null ? '' : String(v));
 
@@ -70,6 +72,8 @@ function readField(f) {
   return f;
 }
 export function renderSettings() {
+  stale = $('view-settings').hidden;
+  if (stale) { form.dirty = false; $('nav-settings-dot').hidden = true; return; } // edits are discarded either way
   const root = $('settings-form'); root.textContent = '';
   form.fields = [];
   form.profile = S.profiles?.active || S.status.profile || null;
@@ -145,6 +149,7 @@ export function focusApiSettings() {
 }
 /** Re-read settings when the view opens, unless the user has unsaved edits. */
 export function refreshSettings() {
+  if (stale) renderSettings();
   if (!form.dirty) act('GET', '/api/settings').then((s) => { if (s && !form.dirty) { S.settings = s; renderSettings(); notify('status'); } });
 }
 export function init() {

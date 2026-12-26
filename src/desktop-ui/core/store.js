@@ -18,7 +18,33 @@ export function subscribe(topics, fn) {
 export function publish(topic, payload) {
   for (const fn of subscribers.get(topic) || []) fn(payload);
 }
-export const notify = (...topics) => topics.forEach((topic) => publish(topic));
+
+// Flush order: the order loadSnapshot lists the topics in.
+const ORDER = ['fit', 'status', 'projects', 'agents', 'messages', 'timeline', 'asks', 'todos', 'graph', 'profiles', 'tasks', 'context', 'settings', 'runtime'];
+const dirty = new Set();
+let timer = 0, frame = 0;
+
+/** Mark topics dirty; their subscribers run once on the next frame. */
+export function notify(...topics) {
+  for (const topic of topics) dirty.add(topic);
+  if (timer) return;
+  // The timer covers hidden windows, where animation frames stop.
+  timer = setTimeout(flush, 100);
+  if (globalThis.requestAnimationFrame && !globalThis.document?.hidden) frame = requestAnimationFrame(flush);
+}
+
+/** Run pending work now, for callers that need the DOM right after a state change. */
+export function flush() {
+  clearTimeout(timer);
+  if (frame) cancelAnimationFrame(frame);
+  timer = frame = 0;
+  const topics = new Set([...ORDER.filter((topic) => dirty.has(topic)), ...dirty]);
+  const run = new Set([...topics].flatMap((topic) => subscribers.get(topic) || []));
+  dirty.clear();
+  for (const fn of run) {
+    try { fn(); } catch (error) { console.error(error); }
+  }
+}
 
 export const activeChatId = () => S.selectedChatId || S.status.chatId || null;
 const belongsToSelectedChat = (ev) => {
@@ -47,6 +73,7 @@ export function loadSnapshot(s) {
   if (!S.archive) S.selectedChatId = null;
   if (previousProfile && previousProfile !== (S.profiles?.active || S.status.profile)) publish('profile-reset');
   if (S.filter && !S.agents.has(S.filter)) S.filter = '';
+  publish('ask-count');
   notify('fit', 'status', 'projects', 'agents', 'messages', 'todos', 'graph', 'profiles', 'tasks', 'context', 'settings');
 }
 
@@ -80,11 +107,11 @@ export function onEvent(ev) {
       if (ev.type === 'message') notify('graph');
       return;
     case 'todo': S.todos.set(ev.agentId, ev.items || []); notify('todos'); return;
-    case 'ask': S.asks.set(ev.id, ev); notify('asks'); return;
-    case 'ask_done': S.asks.delete(ev.id); notify('asks'); return;
+    case 'ask': S.asks.set(ev.id, ev); publish('ask-count'); notify('asks'); return;
+    case 'ask_done': S.asks.delete(ev.id); publish('ask-count'); notify('asks'); return;
     case 'status': {
       const changed = S.status.chatId !== ev.chatId || S.status.busy !== ev.busy;
-      S.status = ev; notify('status'); if (changed) notify('projects'); notify('context', 'runtime'); return;
+      S.status = ev; notify('status', 'context', 'runtime'); if (changed) notify('projects'); return;
     }
     case 'storage_error': publish('storage-error', ev.error); return;
     default:
