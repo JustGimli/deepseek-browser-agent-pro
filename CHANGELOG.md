@@ -11,6 +11,7 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 - Several tool calls in one reply, as ```` ```tool_call ```` blocks, a JSON array or DeepSeek's DSML: they run in order and return one combined result message; after a failure, later calls that could change something are skipped
+- **Продолжить этот чат** sends the local history and continues an unfinished chat at once when it moves to a new DeepSeek chat; a finished chat only opens
 - The open chat continues in another profile with the history of its successful actions, under the same chat id and timeline; on a paused active profile any message moves it, and older chats continue in the active profile
 - Light and dark themes (system, light or dark in Settings) and bundled Golos Text and JetBrains Mono fonts
 - Panel agent names («Главный агент», «Субагент N: task») with a filter by agent in the chat header
@@ -33,6 +34,9 @@ This project uses [Semantic Versioning](https://semver.org/).
 - Profile and proxy settings are isolated per runtime; proxy credentials are masked in panel API responses
 
 ### Fixed
+- A saved chat whose DeepSeek URL no longer opens continues from the local history in a new chat
+- Old login prompts are no longer stored or replayed in the chat log
+- Another profile can be activated while the active one waits for a login, and cancelling a profile start no longer activates that profile
 - Only the last 12,000 characters of a chat's local history were carried into a new DeepSeek chat; it now gets up to half of the context
 - New messages were counted twice towards the context limit
 - Malformed DSML tool calls no longer lose their arguments: a tag missing `parameter name="` is read, and invalid or ambiguous `args` JSON is returned to the model as a parse error instead of being run or guessed

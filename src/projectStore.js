@@ -12,6 +12,10 @@ const ROLES = new Set(['architect', 'implementer', 'reviewer', 'tester', 'resear
 const TASK_STATUSES = new Set(['pending', 'blocked', 'running', 'stopping', 'completed', 'failed', 'stopped', 'interrupted']);
 const FINAL_STATUSES = new Set(['completed', 'failed', 'stopped', 'interrupted']);
 
+// A login prompt is true only while it is on screen: never replay it from the store.
+const LOGIN_PROMPT = /^Login (?:is still )?required for profile /;
+const isLoginPrompt = event => event.type === 'log' && LOGIN_PROMPT.test(event.text);
+
 const clone = value => JSON.parse(JSON.stringify(value));
 const now = () => new Date().toISOString();
 const text = (value, field, max, { optional = false } = {}) => {
@@ -104,6 +108,8 @@ class ProjectStore {
     const durableUrls = new Set(data.chats.filter(chat => !chat.legacy && chat.url).map(chat => chat.url));
     const withoutDuplicateLegacy = data.chats.filter(chat => !chat.legacy || !durableUrls.has(chat.url));
     if (withoutDuplicateLegacy.length !== data.chats.length) { data.chats = withoutDuplicateLegacy; changed = true; }
+    const kept = data.messages.filter(message => !isLoginPrompt(message));
+    if (kept.length !== data.messages.length) { data.messages = kept; changed = true; }
     const known = new Set([...data.chats.map(chat => chat.id), ...(data.deletedChats || [])]);
     for (const chat of this._legacyEntries(canonical)) {
       if (!known.has(chat.id) && !durableUrls.has(chat.url)) { data.chats.push(chat); known.add(chat.id); changed = true; }
@@ -186,7 +192,7 @@ class ProjectStore {
   }
 
   recordEvent(dir, event) {
-    if (!event || typeof event !== 'object') return;
+    if (!event || typeof event !== 'object' || isLoginPrompt(event)) return;
     const data = clone(this._load(dir));
     const ev = clone(event);
     if ((ev.id && ev.type === 'chat' && data.deletedChats?.includes(ev.id)) || (ev.chatId && data.deletedChats?.includes(ev.chatId))) return;

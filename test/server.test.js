@@ -21,7 +21,7 @@ function fakeAgent() {
     stop: () => calls.push(['stop']),
     continue: async () => { calls.push(['continue']); },
     newChat: async () => { calls.push(['newChat']); },
-    resume: async i => { calls.push(['resume', i]); },
+    resume: async i => { calls.push(['resume', i]); return false; },
     getHistory: () => [{ title: 't' }],
     restartBrowser: async () => { calls.push(['restart']); },
     startProfile: name => { calls.push(['startProfile', name]); return Promise.resolve(); },
@@ -374,6 +374,34 @@ test('typing continue transfers a paused chat to an available profile', async ()
   }
 });
 
+test('a cancelled profile start stops the transfer of a paused chat', async t => {
+  const profiles = require('../src/profiles');
+  const start = agent.startProfile;
+  const active = profiles.activeName();
+  profiles.create('paused-owner');
+  profiles.create('cancelled-target');
+  profiles.activate('paused-owner');
+  profiles.pause('paused-owner', new Date(Date.now() + 60_000).toISOString());
+  agent.startProfile = async name => { agent.calls.push(['startProfile', name]); return null; };
+  t.after(() => {
+    agent.startProfile = start;
+    profiles.activate(active);
+    profiles.remove('paused-owner');
+    profiles.remove('cancelled-target');
+  });
+  emit('chat', { id: 'chat-cancel', agentId: 'main', profile: 'paused-owner', title: 'Cancel', status: 'stopped' });
+  emit('message', { chatId: 'chat-cancel', agentId: 'main', role: 'user', text: 'Do E' });
+  agent.chatId = 'chat-cancel';
+  emit('status', { chatId: 'chat-cancel' });
+  agent.calls.length = 0;
+  for (let i = 0; i < 2; i++) { // the second try is not refused: the first one was cleaned up
+    assert.equal((await call('POST', '/api/continue')).value.transferring, true);
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.deepEqual(agent.calls.map(c => c[0]), ['startProfile', 'startProfile']);
+  assert.equal(profiles.activeName(), 'paused-owner');
+});
+
 test('continuing the main chat transfers a paused subagent to a free profile', async () => {
   const profiles = require('../src/profiles');
   profiles.create('source-child');
@@ -501,7 +529,15 @@ test("opening another profile's chat stays in the active profile", async t => {
   t.after(() => profiles.remove('elsewhere'));
   emit('chat', { id: 'chat-elsewhere', agentId: 'main', profile: 'elsewhere', title: 'Elsewhere', status: 'done', url: 'https://chat.deepseek.com/a/chat/s/e' });
   emit('message', { chatId: 'chat-elsewhere', agentId: 'main', role: 'user', text: 'Do C' });
-  assert.equal((await call('POST', '/api/chats/chat-elsewhere/resume')).ok, true);
+  agent.resume = async (chat, bundle) => { agent.calls.push(['resume', chat.id, bundle.messages.map(m => m.text).join('|')]); return true; };
+  assert.equal((await call('POST', '/api/chats/chat-elsewhere/resume')).value.continued, false);
   assert.equal(profiles.activeName(), 'default');
-  assert.deepEqual(agent.calls, [['resume', 'chat-elsewhere', 'Do C']]);
+  assert.deepEqual(agent.calls, [['resume', 'chat-elsewhere', 'Do C']], 'a done chat only opens');
+
+  agent.calls.length = 0;
+  emit('chat', { id: 'chat-unfinished', agentId: 'main', profile: 'elsewhere', title: 'Unfinished', status: 'stopped' });
+  emit('message', { chatId: 'chat-unfinished', agentId: 'main', role: 'user', text: 'Do D' });
+  assert.equal((await call('POST', '/api/chats/chat-unfinished/resume')).value.continued, true);
+  assert.equal(profiles.activeName(), 'default');
+  assert.deepEqual(agent.calls, [['resume', 'chat-unfinished', 'Do D'], ['continue']]);
 });

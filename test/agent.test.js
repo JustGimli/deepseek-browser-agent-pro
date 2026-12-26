@@ -43,6 +43,23 @@ test('resume refuses a saved chat when navigation stayed on another page', async
   await assert.rejects(agent.resume({ id: 'old', title: 'Old', url: 'https://chat.deepseek.com/a/chat/s/old' }), /Could not reopen/);
 });
 
+test('a saved chat that cannot be reopened continues from local history in a new chat', async t => {
+  const { bus } = require('../src/events');
+  const events = [];
+  const onEvent = event => { if (event.type === 'chat') events.push(event); };
+  bus.on('event', onEvent);
+  t.after(() => bus.off('event', onEvent));
+  const agent = new Agent();
+  const sent = [];
+  let newChats = 0;
+  agent.browser = { ...fakeBrowser(sent), newChat: async () => { newChats++; }, _navigate: async () => {}, page: { url: () => 'https://chat.deepseek.com/' } };
+  assert.equal(await agent.resume({ id: 'chat-gone', title: 'Gone', profile: agent.profileName, url }, { messages: talk, tasks: [] }), true);
+  assert.equal(newChats, 1);
+  assert.ok(events.some(event => event.id === 'chat-gone' && event.url === null));
+  await agent.run('продолжи');
+  assert.match(sent[0], /LOCAL HISTORY OF THIS CHAT[\s\S]*Previous request[\s\S]*продолжи/);
+});
+
 test('a resumed chat sends the local history of successful actions', async () => {
   const agent = new Agent();
   const originalChatId = agent.chatId;
@@ -80,7 +97,7 @@ test("resume of another profile's chat opens a new chat, never its URL, and forg
   const sent = [];
   let newChats = 0;
   agent.browser = { ...fakeBrowser(sent), newChat: async () => { newChats++; }, _navigate: async () => assert.fail("must not open another account's chat") };
-  await agent.resume({ id: 'chat-moved', title: 'Moved', profile: 'other', url }, { messages: talk, tasks: [] });
+  assert.equal(await agent.resume({ id: 'chat-moved', title: 'Moved', profile: 'other', url }, { messages: talk, tasks: [] }), true);
   assert.equal(newChats, 1);
   assert.equal(agent.chatId, 'chat-moved');
   assert.ok(events.some(event => event.id === 'chat-moved' && event.url === null && event.profile === agent.profileName));
@@ -95,7 +112,7 @@ test('resume in the same profile still opens the saved URL', async () => {
   const agent = new Agent();
   let opened;
   agent.browser = { _navigate: async to => { opened = to; }, page: { url: () => opened } };
-  await agent.resume({ id: 'same', title: 'Same', profile: agent.profileName, url }, { messages: talk, tasks: [] });
+  assert.equal(await agent.resume({ id: 'same', title: 'Same', profile: agent.profileName, url }, { messages: talk, tasks: [] }), false);
   assert.equal(opened, url);
   assert.equal(agent._resumeContext, null);
 });

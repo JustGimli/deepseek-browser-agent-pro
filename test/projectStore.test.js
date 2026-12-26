@@ -166,3 +166,22 @@ test('a corrupt project file is reported and never replaced with an empty store'
   assert.throws(() => store.snapshot(f.a), /corrupt/i);
   assert.equal(fs.readFileSync(file, 'utf8'), '{broken');
 });
+
+test('login prompts are neither recorded nor kept, other log lines stay', t => {
+  const f = fixture(); t.after(f.clean);
+  const store = new ProjectStore({ home: f.home });
+  const login = 'Login required for profile "p": log in to DeepSeek in the browser window.';
+  const again = 'Login is still required for profile "p". Finish signing in.';
+  store.recordEvent(f.a, { type: 'log', chatId: 'c', text: login });
+  store.recordEvent(f.a, { type: 'log', chatId: 'c', text: again });
+  store.recordEvent(f.a, { type: 'log', chatId: 'c', text: 'Browser failed' });
+  store.recordEvent(f.a, { type: 'message', chatId: 'c', role: 'user', text: login });
+  assert.deepEqual(store.snapshot(f.a).messages.map(m => m.text), ['Browser failed', login]);
+
+  const file = store.fileFor(f.a);
+  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  data.messages.push({ id: 'old', type: 'log', chatId: 'c', text: login });
+  fs.writeFileSync(file, JSON.stringify(data));
+  assert.deepEqual(new ProjectStore({ home: f.home }).snapshot(f.a).messages.map(m => m.text), ['Browser failed', login]);
+  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /"old"/);
+});

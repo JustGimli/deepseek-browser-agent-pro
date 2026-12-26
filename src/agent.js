@@ -386,15 +386,16 @@ class DeepSeekAgent {
     return loadHistory();
   }
 
-  /** Reopen the chat by stable id (or legacy numeric index). */
+  /** Reopen the chat by stable id (or legacy numeric index). True if local history goes into a new chat. */
   async resume(ref, bundle) {
     const history = loadHistory();
     const h = ref && typeof ref === 'object' ? ref : typeof ref === 'string' ? history.find(item => item.id === ref) : history[ref];
     if (!h) throw new Error('No such chat.');
     // A saved URL opens only in the account that owns it
     const ours = !h.profile || h.profile === this.profileName;
-    const url = this.browser instanceof ApiBrowser || !ours ? null : h.url;
-    const carried = url ? '' : buildHistory(bundle, this._historyBudget());
+    let url = this.browser instanceof ApiBrowser || !ours ? null : h.url;
+    let dead = !ours; // the saved URL must not be opened again
+    let carried = url ? '' : buildHistory(bundle, this._historyBudget());
     if (!url && !carried) {
       throw new Error(!ours && h.url
         ? `This chat belongs to profile "${h.profile}" and has no local history: activate that profile to reopen it.`
@@ -402,8 +403,15 @@ class DeepSeekAgent {
     }
     if (url) {
       await this.browser._navigate(h.url);
-      if (this.browser.page.url() !== h.url) throw new Error('Could not reopen the saved DeepSeek chat.');
-    } else await this.browser.newChat();
+      if (this.browser.page.url() !== h.url) {
+        carried = buildHistory(bundle, this._historyBudget());
+        if (!carried) throw new Error('Could not reopen the saved DeepSeek chat.');
+        logger.warn('Could not reopen the saved DeepSeek chat: continuing in a new one with the local history.');
+        url = null;
+        dead = true;
+      }
+    }
+    if (!url) await this.browser.newChat();
     this.conversation = new ConversationManager(this.config);
     this._resumeContext = this._history = carried || null;
     this.chatId = h.id || `chat-${Date.now().toString(36)}-${++chatCounter}`;
@@ -419,8 +427,8 @@ class DeepSeekAgent {
       logger.warn(`Working folder of this chat no longer exists (${h.dir}) — keeping ${this.config.WORKING_DIR}`);
     }
     this.publishStatus();
-    if (!ours && h.url) {
-      // The URL belongs to the other account: forget it, so that no later resume opens it
+    if (dead && h.url) {
+      // Another account's chat or a gone one: forget the URL, so that no later resume opens it
       const list = loadHistory();
       const kept = list.filter(item => item.id !== this.chatId && item.url !== h.url);
       if (kept.length !== list.length) writeHistory(kept);
@@ -429,6 +437,7 @@ class DeepSeekAgent {
     this._setState('idle');
     logger.success(`Resumed: ${h.title}`);
     this._showContext();
+    return !!carried;
   }
 
   /** Push the slow-changing status fields (profile, headless, subagents, dir) to the panel */

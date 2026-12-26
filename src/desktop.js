@@ -309,7 +309,7 @@ async function start(agent, opts = {}) {
     logger.warn(`Profile "${chat.profile}" is paused. Transferring chat to "${target.name}".`);
     exclusive(async () => {
       if (target.name !== profiles.activeName()) {
-        await agent.startProfile(target.name);
+        if (await agent.startProfile(target.name) === null) return; // the user cancelled the start
         profiles.activate(target.name);
         await agent.restartBrowser();
       } else if (!agent.ready) await agent.restartBrowser();
@@ -443,16 +443,20 @@ async function start(agent, opts = {}) {
       if (urlOnly && chat.profile && !profiles.list().profiles.some(profile => profile.name === chat.profile)) throw new HttpError(409, `The recorded profile ${chat.profile} no longer exists.`);
       const paused = urlOnly ? chat.profile && isPaused(chat.profile) : isPaused(profiles.activeName());
       if ((chat.agentId && chat.agentId !== 'main') || paused) return sendJson(200, transferPausedChat(chat));
+      let carried;
       await resetThen(() => exclusive(async () => {
         if (urlOnly && chat.profile && chat.profile !== profiles.activeName()) {
           profiles.activate(chat.profile);
           await agent.restartBrowser();
           profilesChanged();
         }
-        await agent.resume(chat, bundle);
+        carried = await agent.resume(chat, bundle);
       }));
       if (chat.archivedAt) { projectStore.setChatArchived(config.WORKING_DIR, chat.id, false); resetState(); }
-      return sendJson(200, { ok: true, id: chat.id });
+      // A new DeepSeek chat knows nothing yet: send the history now unless there is nothing left to do.
+      const continued = !!carried && chat.status !== 'done';
+      if (continued) agent.continue().catch(err => logger.error(`Task failed: ${err.message}`));
+      return sendJson(200, { ok: true, id: chat.id, continued });
     }
 
     if (route('GET', '/api/history')) {
@@ -580,9 +584,15 @@ async function start(agent, opts = {}) {
         return sendJson(200, { ok: true });
       }
       if (pm[2] === '/activate' && m === 'POST') {
+        // A login wait keeps the browser "restarting": close it, so that a dead account can be left.
+        const { loginRequired, loginProfile } = getStatus();
+        if (loginRequired && loginProfile === profiles.activeName() && name !== loginProfile && !agent.busy) {
+          await agent.browser.close();
+          for (let i = 0; i < 100 && (switching || agent.starting); i++) await new Promise(resolve => setTimeout(resolve, 50));
+        }
         idleOnly();
         background('Profile switch', async () => {
-          await agent.startProfile(name);
+          if (await agent.startProfile(name) === null) return; // the user cancelled the start
           await resetThen(() => profiles.activate(name));
           await restartKeepingChat();
           profilesChanged();
