@@ -42,6 +42,7 @@
     <symbol id="i-board" viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="16" rx="2"/><rect x="14" y="4" width="7" height="9" rx="2"/><path d="M6 8h1M17 8h1M6 12h1"/></symbol>
     <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.5"/></symbol>
     <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></symbol>
+    <symbol id="i-agents" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.7a3.5 3.5 0 0 1 0 6.6M17.5 14a6.5 6.5 0 0 1 4 6"/></symbol>
     <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
   </defs>
 </svg>
@@ -76,44 +77,49 @@
         <h2 class="visually-hidden">Чат агентов</h2>
         <div class="chat-top">
           <button id="btn-projects" class="ghost icon-only btn-projects" type="button" aria-label="Открыть проекты" aria-controls="projects-sidebar" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg></button>
-          <strong id="chat-title">Текущий чат</strong>
-          <details id="chat-status-details" class="chat-status">
-            <summary><i class="dot" id="chat-status-dot"></i><span id="chat-status-label">Состояние чата</span></summary>
-            <div class="chat-status-popover">
-              <header id="statusbar" class="statusbar" aria-label="Состояние выбранного чата">
-                <span class="chip" id="st-profile" title="Профиль чата"><svg class="ico" aria-hidden="true"><use href="#i-profiles"/></svg><b>—</b></span>
-                <span class="chip" id="st-busy" title="Состояние чата"><i class="dot"></i><span>—</span></span>
-                <span class="chip ctx" id="st-ctx" title="Заполнение контекста чата"><span class="ctx-label">ctx</span><span class="bar"><i></i></span><b>—</b></span>
-                <span class="chip" id="st-headless" title="Режим браузера">—</span>
-                <label class="chip toggle" id="st-sub-wrap" title="Субагенты"><input type="checkbox" id="st-subagents"><span class="switch" aria-hidden="true"></span><span>субагенты</span><b id="st-subcount"></b></label>
-              </header>
-            </div>
-          </details>
-        </div>
-        <div class="toolbar">
-          <div id="agent-chips" class="chips" role="group" aria-label="Фильтр по агенту"></div>
-          <span id="chat-context" class="chat-context" hidden></span>
-          <button id="btn-live-chat" class="ghost" type="button" hidden>Текущий чат</button>
-          <span class="spacer"></span>
-          <button id="btn-todos" class="ghost" aria-pressed="false" aria-label="Список задач агента" title="Список задач агента"><svg class="ico" aria-hidden="true"><use href="#i-list"/></svg><span>Задачи</span><b id="todo-count" class="todo-count"></b></button>
-          <button id="btn-continue" class="ghost" aria-label="Продолжить прерванную работу" title="Продолжить прерванную работу"><svg class="ico" aria-hidden="true"><use href="#i-play"/></svg><span>Продолжить</span></button>
+          <strong id="chat-title">Новый чат</strong>
+          <div id="agent-chips" class="agent-filter"></div>
+          <button id="chat-status-btn" class="ghost chat-status" type="button" popovertarget="chat-status-pop" aria-haspopup="dialog" aria-expanded="false"><i class="dot" id="chat-status-dot" aria-hidden="true"></i><span class="lbl" id="chat-status-label">Состояние чата</span></button>
+          <div id="chat-status-pop" class="menu status-pop" popover role="dialog" aria-label="Состояние чата">
+            <dl id="statusbar">
+              <dt>Профиль</dt><dd id="st-profile"><b>—</b></dd>
+              <dt>Состояние</dt><dd id="st-busy"><i class="dot" aria-hidden="true"></i><span>—</span></dd>
+              <dt>Контекст</dt><dd id="st-ctx"><span class="bar" aria-hidden="true"><i></i></span><b>—</b><span id="st-tokens"></span><small>У лимита чат переносится в новый с кратким итогом.</small></dd>
+              <dt id="st-mode">Браузер</dt><dd><span id="st-headless">—</span><span id="st-model"></span></dd>
+              <dt>Субагенты</dt><dd id="st-subcount">—</dd>
+            </dl>
+          </div>
+          <button id="btn-todos" class="ghost" type="button" aria-pressed="false" aria-label="Список дел" title="Список дел" hidden><svg class="ico" aria-hidden="true"><use href="#i-list"/></svg><b id="todo-count" class="todo-count"></b></button>
+          <button id="btn-continue" class="ghost" type="button" aria-label="Продолжить прерванную работу" title="Продолжить прерванную работу" hidden><svg class="ico" aria-hidden="true"><use href="#i-play"/></svg><span class="lbl">Продолжить</span></button>
+          <button id="btn-live-chat" class="ghost" type="button" aria-label="К текущему чату" title="К текущему чату" hidden><svg class="ico" aria-hidden="true"><use href="#i-chat"/></svg><span class="lbl">К текущему чату</span></button>
         </div>
         <div class="chat-body">
           <div class="chat-main">
-            <div id="messages" class="messages" role="log" aria-live="polite" aria-label="Сообщения" tabindex="0"></div>
-            <button id="jump" class="pill" hidden><svg class="ico down" aria-hidden="true"><use href="#i-chevron"/></svg><span>К последним</span><b id="jump-n"></b></button>
+            <div class="chat-scroll">
+              <div id="messages" class="messages" role="log" aria-live="polite" aria-label="Сообщения" tabindex="0"></div>
+              <button id="jump" class="pill" hidden><svg class="ico down" aria-hidden="true"><use href="#i-chevron"/></svg><span>К последним</span><b id="jump-n"></b></button>
+            </div>
+            <form id="composer" class="composer">
+              <div class="composer-card">
+                <div id="history-resume" class="history-resume" hidden><span id="history-resume-text"></span><button id="btn-resume-chat" class="primary" type="button">Продолжить этот чат</button></div>
+                <div id="composer-box" class="composer-box">
+                  <textarea id="input" name="message" rows="1" aria-label="Задача или сообщение" placeholder="Опишите задачу…" autocomplete="off"></textarea>
+                </div>
+                <div class="composer-meta">
+                  <button type="button" id="btn-dir" class="ghost dir-chip" title="Рабочая папка чата"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg><span id="dir-text">—</span></button>
+                  <label class="composer-provider" title="Режим работы"><span class="visually-hidden">Режим работы</span><select id="composer-provider"><option value="browser">Браузер</option><option value="api">API</option></select></label>
+                  <button type="button" id="btn-model" class="ghost dir-chip" hidden><span id="model-text">Выберите модель</span></button>
+                  <label class="toggle composer-subagents" title="Режим субагентов"><input type="checkbox" id="composer-subagents"><span class="switch" aria-hidden="true"></span><span>Субагенты</span></label>
+                  <div class="composer-send">
+                  <button id="btn-stop" class="danger" type="button" aria-label="Остановить работу" title="Остановить (Esc)" hidden><svg class="ico" aria-hidden="true"><use href="#i-stop"/></svg><span class="lbl">Стоп</span></button>
+                  <button id="btn-send" class="primary" type="submit" disabled><svg class="ico" aria-hidden="true"><use href="#i-send"/></svg><span class="lbl" id="send-label">Отправить</span></button>
+                  </div>
+                </div>
+              </div>
+            </form>
           </div>
-          <aside id="todos" class="todos" aria-label="Задачи агента" hidden><h3>Задачи</h3><div id="todo-list"></div></aside>
+          <aside id="todos" class="todos" aria-label="Список дел" hidden><div class="todos-head"><h3>Список дел</h3><button type="button" id="btn-todos-close" class="ghost icon-only" aria-label="Закрыть список дел" title="Закрыть"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div><div id="todo-list"></div></aside>
         </div>
-        <form id="composer" class="composer">
-          <div class="composer-meta"><button type="button" id="btn-dir" class="ghost dir-chip" title="Рабочая папка чата"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg><span id="dir-text">—</span></button><label class="composer-provider" title="Режим работы"><span class="visually-hidden">Режим работы</span><select id="composer-provider"><option value="browser">Браузер</option><option value="api">API</option></select></label><button type="button" id="btn-model" class="ghost dir-chip" hidden><span id="model-text">Выберите модель</span></button><label class="chip toggle composer-subagents" title="Режим сабагентов"><input type="checkbox" id="composer-subagents"><span class="switch" aria-hidden="true"></span><span>Сабагенты</span></label></div>
-          <div id="history-resume" class="history-resume" hidden><span id="history-resume-text"></span><button id="btn-resume-chat" class="primary" type="button">Продолжить этот чат</button></div>
-          <div id="composer-box" class="composer-box">
-            <textarea id="input" name="message" rows="1" aria-label="Задача или сообщение" placeholder="Опишите задачу…" autocomplete="off"></textarea>
-            <button id="btn-stop" class="danger" type="button" aria-label="Остановить работу" title="Остановить (Esc)" hidden><svg class="ico" aria-hidden="true"><use href="#i-stop"/></svg><span>Стоп</span></button>
-            <button id="btn-send" class="primary" type="submit" aria-label="Отправить сообщение" disabled><svg class="ico" aria-hidden="true"><use href="#i-send"/></svg><span id="send-label">Отправить</span></button>
-          </div>
-        </form>
       </section>
 
       <section id="view-graph" class="view" aria-label="Граф агентов" hidden>
@@ -124,7 +130,7 @@
           <span class="muted" id="graph-count"></span>
           <button id="btn-zoom-out" class="ghost icon-only" aria-label="Уменьшить" title="Уменьшить"><svg class="ico" aria-hidden="true"><use href="#i-minus"/></svg></button>
           <button id="btn-zoom-in" class="ghost icon-only" aria-label="Увеличить" title="Увеличить"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg></button>
-          <button id="btn-fit" class="ghost btn-fit" title="Вписать граф"><svg class="ico" aria-hidden="true"><use href="#i-fit"/></svg><span>Вписать</span></button>
+          <button id="btn-fit" class="ghost" title="Вписать граф"><svg class="ico" aria-hidden="true"><use href="#i-fit"/></svg><span>Вписать</span></button>
         </div>
         <div id="graph-layout" class="graph-layout">
           <div id="graph-wrap" class="graph-wrap">
@@ -211,9 +217,9 @@
   <div class="dlg-head"><h3 id="dir-title">Рабочая папка чата</h3><button type="button" class="ghost icon-only" id="dir-close" aria-label="Закрыть"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <p id="dir-note" class="muted dir-note" hidden>Смена папки начнёт новый чат.</p>
   <form id="dir-form" class="dir-bar" novalidate>
-    <button type="button" id="dir-up" class="ghost" title="На уровень выше"><svg class="ico" aria-hidden="true"><use href="#i-up"/></svg><span>Вверх</span></button>
+    <button type="button" id="dir-up" class="ghost icon-only" aria-label="На уровень выше" title="На уровень выше"><svg class="ico" aria-hidden="true"><use href="#i-up"/></svg></button>
     <input id="dir-path" name="directory" aria-label="Путь к папке" autocomplete="off" spellcheck="false">
-    <button type="submit" class="ghost">Перейти</button>
+    <button type="submit" class="ghost icon-only" aria-label="Перейти" title="Перейти"><svg class="ico" aria-hidden="true"><use href="#i-chevron"/></svg></button>
   </form>
   <div class="e" id="dir-err" role="alert"></div>
   <label class="dir-hidden"><input type="checkbox" id="dir-show-hidden" name="show-hidden"> Скрытые папки</label>

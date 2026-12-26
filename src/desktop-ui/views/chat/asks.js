@@ -1,5 +1,6 @@
 import { $, el } from '../../core/dom.js';
-import { S } from '../../core/store.js';
+import { S, agentRef } from '../../core/store.js';
+import { agentColor } from '../../core/format.js';
 import { act } from '../../ui/act.js';
 
 let askNodes = new Map();
@@ -11,8 +12,11 @@ export function resetAsks() {
 function askNode(a) {
   const answer = (v) => act('POST', '/api/ask/' + encodeURIComponent(a.id), { answer: v });
   const inp = el('input', { type: 'text', 'aria-label': 'Свой ответ', placeholder: 'Свой ответ…', autocomplete: 'off' });
-  const card = el('div', { class: 'ask', role: 'group', 'aria-label': 'Вопрос агента' },
-    el('div', null, el('span', { class: 'agent-tag', text: a.agentId || 'main' }), 'спрашивает:'),
+  const ref = agentRef(a.agentId);
+  const who = el('span', { class: 'agent-tag', title: ref.hint, text: ref.short });
+  who.style.setProperty('--ag', agentColor(a.agentId));
+  const card = el('div', { class: 'ask', role: 'group', 'aria-label': 'Вопрос: ' + ref.name },
+    el('div', { class: 'ask-who' }, who, 'спрашивает'),
     el('div', { class: 'q', text: a.question }));
   if (a.options && a.options.length) card.append(el('div', { class: 'opts' }, ...a.options.map((o) => el('button', { type: 'button', text: o, onclick: () => answer(o) }))));
   card.append(el('form', { onsubmit: (e) => { e.preventDefault(); if (inp.value.trim()) answer(inp.value.trim()); } }, inp, el('button', { class: 'primary', type: 'submit', text: 'Ответить' })));

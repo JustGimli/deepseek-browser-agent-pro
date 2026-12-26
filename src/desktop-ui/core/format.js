@@ -11,6 +11,18 @@ export function fmtDur(ms) {
   if (ms < 60000) return (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + ' с';
   return Math.floor(ms / 60000) + ' мин ' + Math.round((ms % 60000) / 1000) + ' с';
 }
+/**
+ * The one way the panel names an agent. `index` is the 0-based position among subagents (-1: unknown),
+ * `title` the linked project task's title; without one the first line of the agent's task is used.
+ */
+export function agentName(agent, index, { short, title } = {}) {
+  if (agent.id === 'main') return 'Главный агент';
+  const base = index >= 0 ? 'Субагент ' + (index + 1) : 'Субагент';
+  // A retried subagent is handed a wrapper prompt that starts with "ORIGINAL TASK:".
+  const text = title || String(agent.task || '').replace(/^ORIGINAL TASK:\s*/, '').split('\n')[0].trim();
+  return short || !text ? base : base + ': ' + text;
+}
+
 const AGENT_COLORS = 8; // --agent-0 … --agent-7 in styles/tokens.css; 0 is the main agent
 export function agentColor(id) {
   let n = 0;

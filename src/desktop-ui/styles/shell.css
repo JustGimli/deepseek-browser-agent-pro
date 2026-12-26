@@ -90,6 +90,5 @@ button.project-heading:hover { background: var(--bg-hover); color: var(--fg); }
   .nav-foot { position: absolute; width: 1px; height: 1px; min-width: 0; min-height: 0; overflow: hidden; clip-path: inset(50%); }
   .projects-sidebar { inset: 0 auto 3rem 0; }
   .toolbar { padding: .375rem var(--s2); }
-  .toolbar > button:not(.btn-fit) > span { display: none; }
   .toasts { right: var(--s2); }
 }

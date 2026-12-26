@@ -122,7 +122,7 @@ test('panel rendering is batched and keeps view state', async t => {
         msg('tool', { phase: 'result', text: 'bad', isError: true }),
         msg('assistant', { text: 'end' }));
       window.store.flush();
-      return [...document.querySelector('#messages').children].map(node => node.matches('.tool')
+      return [...document.querySelectorAll('#messages .msg, #messages .tool')].map(node => node.matches('.tool')
         ? node.querySelector('.tool-name').textContent + ':' + ['run', 'ok', 'err', 'lost'].find(state => node.classList.contains(state))
         : node.textContent);
     });

@@ -1,4 +1,4 @@
-/* Reusable components: buttons, inputs, switch, chip, menu, dialog, toast, markdown, field. */
+/* Reusable components: buttons, inputs, switch, menu, dialog, toast, markdown, field. */
 
 /* buttons: neutral by default, .primary, .ghost, .danger (+ .filled for the destructive confirm) */
 button { font: inherit; line-height: 1.2; color: var(--fg); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: .375rem;
@@ -34,15 +34,7 @@ input:checked + .switch::after { transform: translateX(.75rem); background: var(
 input:disabled + .switch { opacity: .5; }
 .toggle:has(input:focus-visible), .tog:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-/* chip / tag */
-.chip { display: inline-flex; align-items: center; gap: .4375rem; min-height: var(--h-dense); padding: var(--s1) var(--s2); border: 1px solid var(--line); border-radius: var(--r-s); color: var(--fg-2); font-size: var(--t-dense); flex: none; }
-.chip b { color: var(--fg); font-weight: 600; }
-.chip.busy { color: var(--fg); border-color: var(--run); }
-.chip.busy .dot { background: var(--run); animation: pulse 1.2s ease-in-out infinite; }
-.chip.ctx .bar { width: 4rem; height: .375rem; border-radius: var(--r-s); background: var(--bg-hover); overflow: hidden; }
-.chip.ctx .bar i { display: block; height: 100%; width: 0; background: var(--ok); transition: width .15s; }
-.chip.ctx.mid .bar i { background: var(--warn); }
-.chip.ctx.high .bar i { background: var(--err); }
+/* tag */
 .tags { display: flex; gap: .375rem; flex-wrap: wrap; }
 .tag { font: var(--t-meta) var(--mono); background: var(--bg-hover); color: var(--fg-2); border-radius: var(--r-s); padding: .125rem .4375rem; overflow-wrap: anywhere; }
 .badge { font: 500 var(--t-meta) var(--sans); background: var(--accent); color: var(--on-accent); border-radius: var(--r-s); padding: .0625rem .375rem; }
@@ -54,6 +46,8 @@ input:disabled + .switch { opacity: .5; }
 .menu:popover-open { display: grid; gap: .125rem; }
 .menu button { justify-content: flex-start; text-align: left; background: transparent; }
 .menu button:hover:not(:disabled), .menu button:focus-visible { background: var(--bg-hover); }
+.menu button[aria-checked="true"] { background: var(--accent-bg); color: var(--fg); }
+.menu-head { padding: var(--s1) var(--s3); color: var(--fg-3); font-size: var(--t-meta); }
 
 /* dialog */
 dialog { background: var(--bg-raised); color: var(--fg); border: 1px solid var(--line); border-radius: var(--r-l); padding: var(--s4) var(--s6); width: min(35rem, calc(100vw - 1.5rem)); box-shadow: var(--shadow); overscroll-behavior: contain; }

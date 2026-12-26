@@ -1,6 +1,6 @@
 import { $, el, svgEl } from '../../core/dom.js';
 import { plural, trunc, oneLine, STATUS_LABEL } from '../../core/format.js';
-import { S, subscribe } from '../../core/store.js';
+import { S, subscribe, agentRef } from '../../core/store.js';
 import { NODE, layout, edgePath } from './layout.js';
 import { renderDetail } from './detail.js';
 import { statusDot } from '../../ui/status.js';
@@ -66,7 +66,8 @@ export function renderGraph() {
     const st = a.status || 'idle', task = oneLine(a.title || a.task || '');
     const kindLabel = a.type === 'chat' ? 'Чат' : a.type === 'task' ? 'Задача' : 'Агент';
     const logicalAgent = a.agentId || a.id;
-    const title = a.type === 'agent' ? a.label || logicalAgent : a.title || a.id;
+    const who = a.type === 'chat' && !a.agentId ? null : agentRef(logicalAgent);
+    const title = a.title || a.id;
     const attrs = { class: `gnode type-${a.type} st-${st}` + (graph.selectedId === a.id ? ' sel' : ''), role: 'button', tabindex: 0, 'data-node-id': a.id, 'aria-label': `${kindLabel} ${title}, ${STATUS_LABEL[st] || st}. ${task}`, transform: `translate(${p.x},${p.y})` };
     const g = svgEl('g', attrs);
     g.append(svgEl('rect', { class: 'halo', width: NODE.w, height: NODE.h, rx: 12 }));
@@ -77,8 +78,8 @@ export function renderGraph() {
     const cut = title.length > 23 ? Math.max(title.lastIndexOf(' ', 23), 12) : title.length;
     g.append(svgEl('text', { class: 'title', x: 14, y: 45 }, trunc(title.slice(0, cut), 23)));
     g.append(svgEl('text', { class: 'title', x: 14, y: 62 }, trunc(title.slice(cut).trim(), 23)));
-    g.append(svgEl('text', { class: 'sub', x: 14, y: 79 }, trunc([a.profile, a.agentLabel || a.agentId].filter(Boolean).join(' · '), 30)));
-    g.append(svgEl('title', {}, `${kindLabel}: ${title} [${STATUS_LABEL[st] || st}]\n${task}`));
+    g.append(svgEl('text', { class: 'sub', x: 14, y: 79 }, trunc([a.profile, who?.short].filter(Boolean).join(' · '), 30)));
+    g.append(svgEl('title', {}, `${kindLabel}: ${title} [${STATUS_LABEL[st] || st}]\n${task}${who ? '\n' + who.hint : ''}`));
     const go = () => { graph.selectedId = a.id; renderGraph(); };
     g.addEventListener('click', go);
     g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); document.querySelectorAll('.gnode').forEach((node) => { if (node.dataset.nodeId === a.id) node.focus(); }); } });

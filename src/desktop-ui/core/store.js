@@ -1,3 +1,5 @@
+import { agentName, ROLE_LABEL } from './format.js';
+
 export const S = {
   agents: new Map(), chats: new Map(), tasks: new Map(), links: [], messages: [], todos: new Map(), asks: new Map(),
   projectTasks: new Map(), project: null, projects: [], status: {}, settings: null, profiles: null,
@@ -53,6 +55,23 @@ const belongsToSelectedChat = (ev) => {
   return ev.chatId === id || (!ev.chatId && !S.selectedChatId);
 };
 export const visible = (ev) => belongsToSelectedChat(ev) && (!S.filter || (ev.agentId || 'main') === S.filter);
+
+/** Names of agent `id`, resolved against the open archive or the live agents; `hint` is the tooltip. */
+export function agentRef(id = 'main') {
+  let list = S.archive?.agents;
+  if (!list?.some((a) => a.id === id)) list = [...S.agents.values()];
+  const subs = list.filter((a) => a.id !== 'main');
+  const index = subs.findIndex((a) => a.id === id);
+  const agent = subs[index] || { id };
+  const task = agent.projectTaskId && (S.archive?.projectTasks?.find((t) => t.id === agent.projectTaskId) || S.projectTasks.get(agent.projectTaskId));
+  const name = agentName(agent, index, { title: task?.title });
+  const retry = /\(retry (\d+)\)/.exec(agent.label || '')?.[1];
+  return {
+    name,
+    short: agentName(agent, index, { short: true }),
+    hint: [name, id, ROLE_LABEL[agent.role], retry && 'повтор ' + retry].filter(Boolean).join(' · '),
+  };
+}
 
 export function loadSnapshot(s) {
   const previousProfile = S.profiles?.active || S.status.profile;

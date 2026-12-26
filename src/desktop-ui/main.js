@@ -28,7 +28,6 @@ function setOnline(ok, text) {
 
 function show(view) {
   flush(); // while the old view is still the visible one, so nothing renders twice
-  if (view !== 'chat') $('chat-status-details').open = false;
   $('shell').dataset.view = view; // the projects column belongs to the chat
   document.querySelectorAll('#nav > button').forEach((b) => { if (b.dataset.view === view) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   document.querySelectorAll('.view').forEach((v) => { v.hidden = v.id !== 'view-' + view; });
@@ -45,7 +44,6 @@ async function selectProjectChat(projectId, id) {
   const bundle = await act('GET', `/api/projects/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(id)}`);
   if (!bundle) return false;
   if (request !== S.selectionSeq) return false;
-  $('chat-status-details').open = false;
   S.archive = bundle; S.selectedChatId = id; S.filter = ''; graph.refit();
   notify('status', 'agents', 'messages', 'todos', 'context', 'projects', 'graph');
   flush();
@@ -53,7 +51,6 @@ async function selectProjectChat(projectId, id) {
 }
 const selectChat = (id) => selectProjectChat(S.project?.id, id);
 function showLiveChat() {
-  $('chat-status-details').open = false;
   S.selectionSeq++; S.archive = null; S.selectedChatId = null; S.filter = ''; graph.refit();
   notify('status', 'agents', 'messages', 'todos', 'context', 'projects', 'graph');
   flush();
@@ -63,9 +60,11 @@ Object.assign(actions, { show, selectProjectChat, selectChat, showLiveChat, focu
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && $('projects-sidebar').classList.contains('open') && !document.querySelector('dialog[open]')) { e.preventDefault(); projects.closeProjects(); return; }
-  if (e.key === 'Escape' && S.status.busy && !document.querySelector('dialog[open]')) { e.preventDefault(); act('POST', '/api/stop'); }
+  // Dialogs and popovers close themselves; then the to-do overlay; only then does Escape stop the agent.
+  if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('dialog[open], :popover-open')) return;
+  if (todos.closeOverlay()) e.preventDefault();
+  else if (S.status.busy) { e.preventDefault(); act('POST', '/api/stop'); }
 });
-document.addEventListener('click', (event) => { if (!event.target.closest('#chat-status-details')) $('chat-status-details').open = false; });
 $('conn-retry').addEventListener('click', retry);
 document.querySelectorAll('#nav > button').forEach((b) => b.addEventListener('click', () => show(b.dataset.view)));
 subscribe('connection', ({ ok, text, detail }) => {
@@ -75,5 +74,5 @@ subscribe('connection', ({ ok, text, detail }) => {
 subscribe('storage-error', (error) => toast('Не удалось сохранить проект: ' + (error || 'неизвестная ошибка'), 'bad'));
 
 for (const module of [dialog, projects, tasks, settings, profiles, header, timeline, todos, composer, folderDialog, modelDialog, graph]) module.init();
-header.renderStatus(); header.renderAgentChips(); todos.renderTodos(); timeline.renderMessages(); settings.renderSettings(); composer.autoGrow();
+header.renderStatus(); header.renderAgentFilter(); todos.renderTodos(); timeline.renderMessages(); settings.renderSettings(); composer.syncSend();
 connect();
