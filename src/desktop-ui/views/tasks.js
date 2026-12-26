@@ -119,7 +119,10 @@ export function renderProjectTasks() {
   if (!$('project-task-list')) return;
   const tasks = [...S.projectTasks.values()].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
   const active = tasks.filter((task) => ['pending', 'blocked', 'running', 'stopping', 'interrupted'].includes(task.status)).length;
-  $('nav-task-count').textContent = active ? String(active) : '';
+  const badge = $('nav-task-count');
+  badge.textContent = active > 9 ? '9+' : String(active || '');
+  if (active) badge.parentElement.setAttribute('aria-description', 'Активных задач: ' + active);
+  else badge.parentElement.removeAttribute('aria-description');
   if ($('view-tasks').hidden) return;
   const visibleTasks = tasks.filter((task) => !S.taskFilter || task.status === S.taskFilter || (S.taskFilter === 'failed' && ['failed', 'stopped', 'interrupted', 'blocked'].includes(task.status)));
   $('project-task-project').textContent = S.project ? `${S.project.name} · ${shortPath(S.project.path, 72)}` : 'Текущий проект';

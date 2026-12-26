@@ -23,6 +23,8 @@ export const icon = (name, cls) => {
   const u = svgEl('use', {}); u.setAttribute('href', '#i-' + name); s.append(u);
   return s;
 };
+/** Window-width query; 900px is where the projects column stops being a drawer. */
+export const atLeast = (px = 900) => matchMedia(`(min-width: ${px}px)`);
 export const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
 
 const keyed = new WeakMap();

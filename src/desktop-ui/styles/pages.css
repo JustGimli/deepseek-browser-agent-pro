@@ -82,7 +82,7 @@
 .task-empty { text-align: center; padding: 2.875rem var(--s4); color: var(--fg-2); border: 1px dashed var(--line-strong); border-radius: var(--r-l); }
 .task-empty h3 { color: var(--fg); margin-bottom: .3125rem; }
 
-@media (max-width: 720px) {
+@media (width < 640px) {
   .page { padding: var(--s4) var(--s3) var(--s8); }
   .form-grid, .task-assign { grid-template-columns: minmax(0, 1fr); }
   .page-head, .task-card-head { flex-direction: column; }

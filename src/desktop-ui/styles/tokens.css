@@ -39,7 +39,7 @@
   --s1: .25rem; --s2: .5rem; --s3: .75rem; --s4: 1rem; --s6: 1.5rem; --s8: 2rem;
   --r-s: .25rem; --r: .375rem; --r-l: .625rem;
   --h: 2rem; --h-dense: 1.75rem;
-  --nav-w: 11.5rem;
+  --nav-w: 3.5rem;
 }
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] { color-scheme: dark; }

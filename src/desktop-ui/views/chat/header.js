@@ -68,11 +68,11 @@ export function renderStatus() {
   $('model-text').textContent = settings.API_MODEL ? 'Модель: ' + settings.API_MODEL : 'Выберите модель';
   model.title = settings.API_MODEL ? 'Модель API: ' + settings.API_MODEL + ' (нажмите, чтобы сменить)' : 'Выберите модель API';
   $('login-banner').hidden = !s.loginRequired;
-  $('login-profile').textContent = s.loginProfile ? ` для профиля «${s.loginProfile}»` : '';
+  $('login-profile').textContent = s.loginProfile ? ` (профиль «${s.loginProfile}»)` : '';
   $('btn-stop').hidden = !busy;
   $('composer').classList.toggle('busy', busy);
   $('send-label').textContent = busy ? 'В очередь' : 'Отправить';
-  $('btn-continue').disabled = busy || !!archived; $('btn-new').disabled = !!s.busy;
+  $('btn-continue').disabled = busy || !!archived;
 }
 
 export function init() {

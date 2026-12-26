@@ -1,20 +1,27 @@
-import { $, el, icon, setText, keyedList } from '../core/dom.js';
+import { $, el, icon, setText, keyedList, atLeast } from '../core/dom.js';
 import { STATUS_LABEL } from '../core/format.js';
 import { S, subscribe } from '../core/store.js';
 import { actions } from '../core/actions.js';
 import { act } from '../ui/act.js';
 import { confirmDialog } from '../ui/dialog.js';
+import { iconButton } from '../ui/button.js';
+import { menu } from '../ui/menu.js';
+
+const NOTABLE = new Set(['running', 'waiting', 'error', 'failover']);
 
 function chatRow(projectId) {
   let chat;
   const title = el('span'), archivedMark = el('small', { text: 'архив' }), dot = el('i', { 'aria-hidden': 'true' }), state = el('span', { class: 'visually-hidden' });
-  const open = el('button', { type: 'button', class: 'project-chat', onclick: async () => { if (await actions.selectProjectChat(projectId, chat.id)) { closeProjects(); actions.show('chat'); } } });
-  const summary = el('summary', { title: 'Действия с чатом' }, icon('more'));
-  const menuAction = (fn) => () => { menu.open = false; fn(projectId, chat); };
-  const toggleArchive = el('button', { type: 'button', onclick: menuAction(changeChatArchive) });
-  const menu = el('details', { class: 'project-chat-actions' }, summary,
-    el('div', { class: 'project-chat-menu' }, toggleArchive, el('button', { type: 'button', class: 'danger', text: 'Удалить', onclick: menuAction(deleteProjectChat) })));
-  const node = el('div', { class: 'project-chat-row' }, open, menu);
+  const open = el('button', { type: 'button', class: 'project-chat', onclick: async () => {
+    if (await actions.selectProjectChat(projectId, chat.id)) { closeProjects(); actions.show('chat'); }
+  } }, title, archivedMark, dot, state);
+  const more = iconButton({ label: 'Действия с чатом', icon: 'more', class: 'project-chat-more' });
+  const list = menu(more, [
+    { label: 'Архивировать', onclick: () => changeChatArchive(projectId, chat) },
+    { label: 'Удалить', danger: true, onclick: () => deleteProjectChat(projectId, chat) },
+  ]);
+  const archiveLabel = list.firstChild.lastChild;
+  const node = el('div', { class: 'project-chat-row' }, open, more, list);
   return {
     node,
     update(item) {
@@ -28,12 +35,14 @@ function chatRow(projectId) {
       if (selected || current) open.setAttribute('aria-current', 'page'); else open.removeAttribute('aria-current');
       open.title = chat.title || chat.id;
       setText(title, name);
-      const mark = chat.archivedAt ? archivedMark : dot;
-      if (open.children[1] !== mark) open.replaceChildren(title, mark, state);
+      archivedMark.hidden = !chat.archivedAt;
       dot.className = 'dot st st-' + status;
+      dot.hidden = !!chat.archivedAt || !NOTABLE.has(status);
       setText(state, stale ? 'последняя запись: работал' : STATUS_LABEL[status] || status);
-      summary.setAttribute('aria-label', 'Действия с чатом: ' + name);
-      setText(toggleArchive, chat.archivedAt ? 'Восстановить' : 'Архивировать');
+      more.setAttribute('aria-label', 'Действия с чатом: ' + name);
+      more.title = 'Действия с чатом';
+      list.setAttribute('aria-label', 'Действия с чатом: ' + name);
+      setText(archiveLabel, chat.archivedAt ? 'Восстановить' : 'Архивировать');
     },
   };
 }
@@ -42,7 +51,7 @@ function projectGroup({ id }) {
   const heading = el('button', { type: 'button', class: 'project-heading', 'data-project': id, onclick: () => {
     if (!S.expandedProjects.delete(id)) S.expandedProjects.add(id);
     renderProjects();
-  } }, icon('folder'), label);
+  } }, icon('chevron', 'chev'), icon('folder'), label);
   const node = el('section', { class: 'project-group' });
   const createRow = (row) => {
     if (row.key === 'heading') return { node: heading, update() {} };
@@ -90,15 +99,18 @@ async function deleteProjectChat(projectId, chat) {
 }
 
 export function closeProjects() {
-  $('projects-sidebar').classList.remove('open');
-  $('projects-sidebar').removeAttribute('role');
-  $('projects-sidebar').removeAttribute('aria-modal');
+  const sidebar = $('projects-sidebar');
+  if (!sidebar.classList.contains('open')) return;
+  sidebar.classList.remove('open');
+  sidebar.removeAttribute('role');
+  sidebar.removeAttribute('aria-modal');
   $('projects-backdrop').hidden = true;
   $('col').inert = false; $('nav').inert = false;
   $('btn-projects').setAttribute('aria-expanded', 'false');
+  $('btn-projects').focus();
 }
 function openProjects() {
-  if (window.innerWidth > 1160) return;
+  if (atLeast().matches) return;
   $('projects-sidebar').classList.add('open');
   $('projects-sidebar').setAttribute('role', 'dialog');
   $('projects-sidebar').setAttribute('aria-modal', 'true');
@@ -108,11 +120,24 @@ function openProjects() {
   $('btn-projects-close').focus();
 }
 
+function renderNewChat() {
+  const busy = !!S.status.busy;
+  $('btn-new').disabled = busy;
+  $('btn-new').title = busy ? 'Нельзя начать новый чат, пока агент работает' : '';
+}
+async function newChat() {
+  if (!await act('POST', '/api/new-chat')) return;
+  closeProjects();
+  actions.showLiveChat();
+}
+
 export function init() {
   $('btn-projects').addEventListener('click', openProjects);
+  $('btn-new').addEventListener('click', newChat);
   $('btn-show-archived').addEventListener('click', () => { S.showArchived = !S.showArchived; renderProjects(); });
-  $('btn-projects-close').addEventListener('click', () => { closeProjects(); $('btn-projects').focus(); });
-  $('projects-backdrop').addEventListener('click', () => { closeProjects(); $('btn-projects').focus(); });
-  window.addEventListener('resize', () => { if (window.innerWidth > 1160 && $('projects-sidebar').classList.contains('open')) closeProjects(); });
+  $('btn-projects-close').addEventListener('click', closeProjects);
+  $('projects-backdrop').addEventListener('click', closeProjects);
+  atLeast().addEventListener('change', (e) => { if (e.matches) closeProjects(); });
   subscribe('projects', renderProjects);
+  subscribe('status', renderNewChat);
 }

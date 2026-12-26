@@ -29,6 +29,7 @@ function setOnline(ok, text) {
 function show(view) {
   flush(); // while the old view is still the visible one, so nothing renders twice
   if (view !== 'chat') $('chat-status-details').open = false;
+  $('shell').dataset.view = view; // the projects column belongs to the chat
   document.querySelectorAll('#nav > button').forEach((b) => { if (b.dataset.view === view) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   document.querySelectorAll('.view').forEach((v) => { v.hidden = v.id !== 'view-' + view; });
   if (view === 'graph') graph.renderGraph();
@@ -61,7 +62,7 @@ function showLiveChat() {
 Object.assign(actions, { show, selectProjectChat, selectChat, showLiveChat, focusApiSettings: settings.focusApiSettings });
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && $('projects-sidebar').classList.contains('open')) { projects.closeProjects(); $('btn-projects').focus(); return; }
+  if (e.key === 'Escape' && $('projects-sidebar').classList.contains('open') && !document.querySelector('dialog[open]')) { e.preventDefault(); projects.closeProjects(); return; }
   if (e.key === 'Escape' && S.status.busy && !document.querySelector('dialog[open]')) { e.preventDefault(); act('POST', '/api/stop'); }
 });
 document.addEventListener('click', (event) => { if (!event.target.closest('#chat-status-details')) $('chat-status-details').open = false; });

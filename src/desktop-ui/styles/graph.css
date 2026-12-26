@@ -53,10 +53,10 @@
 .gnode:focus-visible { outline: none; }
 .gnode:focus-visible .card { stroke: var(--accent); stroke-width: 3; }
 
-@media (max-width: 700px) {
+@media (width < 640px) {
   .graph-layout { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) minmax(165px, 30%); }
   .graph-detail { border-left: 0; border-top: 1px solid var(--line); padding: var(--s3); }
 }
-@media (max-width: 720px) {
+@media (width < 640px) {
   .graph-tip { display: none; }
 }

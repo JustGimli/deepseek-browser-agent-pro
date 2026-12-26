@@ -64,7 +64,6 @@ export function init() {
   });
   $('btn-stop').addEventListener('click', () => act('POST', '/api/stop'));
   $('btn-continue').addEventListener('click', () => act('POST', '/api/continue', { agentId: S.filter || undefined }));
-  $('btn-new').addEventListener('click', async () => { if (await act('POST', '/api/new-chat')) actions.showLiveChat(); });
   $('btn-live-chat').addEventListener('click', () => actions.showLiveChat());
   $('btn-resume-chat').addEventListener('click', resumeSelectedChat);
   subscribe('context', renderChatContext);

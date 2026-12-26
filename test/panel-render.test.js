@@ -57,12 +57,12 @@ test('panel rendering is batched and keeps view state', async t => {
     const same = await page.evaluate(() => {
       window.send({ type: 'chat', id: 'one', title: 'First', status: 'done', ts: 2 }, { type: 'chat', id: 'two', title: 'Second', status: 'done', ts: 1 });
       window.store.flush();
-      const find = () => [...document.querySelectorAll('.project-chat-row')].find(row => row.textContent.includes('Second')).querySelector('details');
+      const find = () => [...document.querySelectorAll('.project-chat-row')].find(row => row.textContent.includes('Second')).querySelector('.menu');
       const menu = find();
-      menu.open = true;
+      menu.showPopover();
       window.send({ type: 'chat', id: 'one', title: 'Renamed', status: 'running', updatedAt: '2030-01-01' });
       window.store.flush();
-      return { sameNode: find() === menu, open: menu.open, renamed: document.querySelector('#project-list').textContent.includes('Renamed') };
+      return { sameNode: find() === menu, open: menu.matches(':popover-open'), renamed: document.querySelector('#project-list').textContent.includes('Renamed') };
     });
     assert.deepEqual(same, { sameNode: true, open: true, renamed: true });
   });

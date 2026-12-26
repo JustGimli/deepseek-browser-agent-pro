@@ -1,4 +1,4 @@
-import { $, el, icon } from '../../core/dom.js';
+import { $, el, icon, atLeast } from '../../core/dom.js';
 import { S, subscribe } from '../../core/store.js';
 
 export function renderTodos() {
@@ -15,7 +15,7 @@ export function renderTodos() {
   }
   if (!total) list.append(el('div', { class: 'todos-empty', text: 'Агент ещё не составил список задач.' }));
   $('todo-count').textContent = total ? done + '/' + total : '';
-  const show = S.todosOpen == null ? total > 0 && window.innerWidth > 1160 : S.todosOpen;
+  const show = S.todosOpen == null ? total > 0 && atLeast(1280).matches : S.todosOpen;
   $('todos').hidden = !show;
   $('btn-todos').setAttribute('aria-pressed', String(show));
 }

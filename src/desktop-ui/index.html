@@ -46,19 +46,19 @@
   </defs>
 </svg>
 
-<div id="shell" class="shell">
+<div id="shell" class="shell" data-view="chat">
   <nav id="nav" class="nav" aria-label="Разделы">
-    <div class="brand" aria-hidden="true"><span class="brand-mark">DS</span><span class="brand-name">Agent</span></div>
-    <button data-view="chat" aria-current="page"><svg class="ico" aria-hidden="true"><use href="#i-chat"/></svg><span>Чат</span></button>
-    <button data-view="graph"><svg class="ico" aria-hidden="true"><use href="#i-graph"/></svg><span>Граф</span></button>
-    <button data-view="tasks"><svg class="ico" aria-hidden="true"><use href="#i-board"/></svg><span>Задачи</span><b class="nav-count" id="nav-task-count"></b></button>
-    <button data-view="settings"><svg class="ico" aria-hidden="true"><use href="#i-settings"/></svg><span>Настройки</span><i class="nav-dot" id="nav-settings-dot" hidden title="Есть несохранённые изменения"></i></button>
-    <button data-view="profiles"><svg class="ico" aria-hidden="true"><use href="#i-profiles"/></svg><span>Профили</span></button>
-    <div class="nav-foot" id="conn-chip" role="status"><i class="dot"></i><span id="conn-text">подключение…</span></div>
+    <button type="button" data-view="chat" aria-label="Чат" aria-current="page"><svg class="ico" aria-hidden="true"><use href="#i-chat"/></svg><span class="tip" aria-hidden="true">Чат</span></button>
+    <button type="button" data-view="graph" aria-label="Граф"><svg class="ico" aria-hidden="true"><use href="#i-graph"/></svg><span class="tip" aria-hidden="true">Граф</span></button>
+    <button type="button" data-view="tasks" aria-label="Задачи"><svg class="ico" aria-hidden="true"><use href="#i-board"/></svg><span class="tip" aria-hidden="true">Задачи</span><b class="nav-count" id="nav-task-count" aria-hidden="true"></b></button>
+    <button type="button" data-view="settings" aria-label="Настройки"><svg class="ico" aria-hidden="true"><use href="#i-settings"/></svg><span class="tip" aria-hidden="true">Настройки</span><i class="nav-dot" id="nav-settings-dot" hidden></i></button>
+    <button type="button" data-view="profiles" aria-label="Профили"><svg class="ico" aria-hidden="true"><use href="#i-profiles"/></svg><span class="tip" aria-hidden="true">Профили</span></button>
+    <div class="nav-foot" id="conn-chip" role="status" tabindex="0"><i class="dot" aria-hidden="true"></i><span class="tip" id="conn-text">подключение…</span><small aria-hidden="true">нет связи</small></div>
   </nav>
 
   <aside id="projects-sidebar" class="projects-sidebar" aria-label="Локальные проекты и чаты">
-    <div class="projects-head"><h2>Проекты</h2><button id="btn-show-archived" class="ghost" type="button" aria-pressed="false">Архив</button><button id="btn-projects-close" class="ghost icon-only btn-projects-close" type="button" aria-label="Закрыть проекты"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+    <div class="projects-top"><button id="btn-new" type="button"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg><span>Новый чат</span></button><button id="btn-projects-close" class="ghost icon-only btn-projects-close" type="button" aria-label="Закрыть проекты"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+    <div class="projects-head"><h2>Проекты</h2><button id="btn-show-archived" class="ghost" type="button" aria-pressed="false">Архив</button></div>
     <div id="project-list" class="project-list"></div>
   </aside>
   <div id="projects-backdrop" class="projects-backdrop" hidden></div>
@@ -66,8 +66,8 @@
   <div id="col" class="col">
     <div id="login-banner" class="login-banner" role="alert" hidden>
       <svg class="ico" aria-hidden="true"><use href="#i-alert"/></svg>
-      <div><strong>Сессия DeepSeek требует входа<span id="login-profile"></span>.</strong> Войдите в аккаунт в открытом окне Chromium, затем нажмите кнопку. Работа продолжится после проверки входа.</div>
-      <button id="btn-login" class="primary">Я залогинился</button>
+      <div><strong>Войдите в DeepSeek<span id="login-profile"></span>.</strong> Окно Chromium уже открыто: войдите там и нажмите кнопку.</div>
+      <button id="btn-login" class="primary" type="button">Я вошёл</button>
     </div>
 
     <main id="main-content" class="main" tabindex="-1">
@@ -97,7 +97,6 @@
           <span class="spacer"></span>
           <button id="btn-todos" class="ghost" aria-pressed="false" aria-label="Список задач агента" title="Список задач агента"><svg class="ico" aria-hidden="true"><use href="#i-list"/></svg><span>Задачи</span><b id="todo-count" class="todo-count"></b></button>
           <button id="btn-continue" class="ghost" aria-label="Продолжить прерванную работу" title="Продолжить прерванную работу"><svg class="ico" aria-hidden="true"><use href="#i-play"/></svg><span>Продолжить</span></button>
-          <button id="btn-new" class="ghost" aria-label="Начать новый чат" title="Начать новый чат"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg><span>Новый чат</span></button>
         </div>
         <div class="chat-body">
           <div class="chat-main">
@@ -186,7 +185,7 @@
         <div class="page">
           <h2>Профили</h2>
           <p class="lead">Профиль — это отдельная сессия браузера (свой логин DeepSeek) плюс свои переопределения настроек, например прокси. Активен всегда один профиль.</p>
-          <div class="note">После активации профиля откроется окно Chromium: войдите в DeepSeek внутри него, затем нажмите «Я залогинился» в жёлтой плашке сверху. Повторно входить не придётся: сессия хранится в папке профиля.</div>
+          <div class="note">После активации профиля откроется окно Chromium: войдите в DeepSeek внутри него, затем нажмите «Я вошёл» в жёлтой плашке сверху. Повторно входить не придётся: сессия хранится в папке профиля.</div>
           <div id="profiles-list" class="grid"></div>
           <form id="profile-create" class="card dashed" aria-labelledby="profile-create-title">
             <h3 id="profile-create-title">Новый профиль</h3>
@@ -245,7 +244,7 @@
     <div class="spinner" aria-hidden="true"></div>
     <h3 id="conn-title">Соединение потеряно</h3>
     <p id="conn-detail">Переподключаюсь к панели…</p>
-    <button id="conn-retry" class="ghost">Повторить сейчас</button>
+    <button id="conn-retry" class="primary" type="button">Повторить сейчас</button>
   </div>
 </div>
 <script type="module" src="main.js"></script>

@@ -5,6 +5,13 @@ import { act } from '../ui/act.js';
 import { toast } from '../ui/toast.js';
 import { getTheme, setTheme } from '../ui/theme.js';
 
+function markDirty(dirty) {
+  const dot = $('nav-settings-dot');
+  dot.hidden = !dirty;
+  if (dirty) dot.parentElement.setAttribute('aria-description', 'Есть несохранённые изменения');
+  else dot.parentElement.removeAttribute('aria-description');
+}
+
 const GROUPS = [
   { title: 'Подключение', hint: 'Браузер DeepSeek или OpenAI-совместимый API. Для API укажите адрес и ключ; модель можно выбрать прямо в чате.', keys: ['PROVIDER', 'API_BASE_URL', 'API_MODEL', 'API_KEY'] },
   { title: 'Браузер', hint: 'Окно DeepSeek, прокси и ожидание ответа.', keys: ['HEADLESS', 'PROXY', 'RESPONSE_TIMEOUT', 'STABLE_DELAY', 'SEND_DELAY', 'BUSY_MAX_RETRIES', 'BUSY_RETRY_DELAY'] },
@@ -86,7 +93,7 @@ function readField(f) {
 }
 export function renderSettings() {
   stale = $('view-settings').hidden;
-  if (stale) { form.dirty = false; $('nav-settings-dot').hidden = true; return; } // edits are discarded either way
+  if (stale) { form.dirty = false; markDirty(false); return; } // edits are discarded either way
   const root = $('settings-form'); root.textContent = '';
   form.fields = [];
   form.profile = S.profiles?.active || S.status.profile || null;
@@ -117,7 +124,7 @@ function refreshBar() {
   const changed = form.fields.filter((f) => !f.err && !same(f.value, f.orig)).length;
   const bad = form.fields.filter((f) => f.err).length;
   form.dirty = changed > 0 || bad > 0;
-  $('nav-settings-dot').hidden = !form.dirty;
+  markDirty(form.dirty);
   const st = $('save-state'); if (!st) return;
   $('savebar').classList.toggle('dirty', form.dirty);
   st.classList.toggle('bad', bad > 0);
