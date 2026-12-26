@@ -22,7 +22,8 @@ const { connectMcpServers,
 const { parseResponse,
         extractCommentary,
         looksLikeToolCall }        = require('./parser');
-const { ConversationManager }      = require('./prompt');
+const { ConversationManager,
+        buildHistory }             = require('./prompt');
 const { SubagentPool }             = require('./subagents');
 const desktop                      = require('./desktop');
 
@@ -31,10 +32,20 @@ let chatCounter = 0;
 let taskCounter = 0;
 const RETRY_SAFE_TOOLS = new Set(['read_file', 'list_directory', 'find_files', 'search_in_files', 'git_status', 'git_diff', 'git_log', 'read_url', 'todo_write', 'project_task_list']);
 
+/** Keep the start (the original task) and the newest part of a text that outgrew its budget */
+const clipMiddle = (text, max) => text.length <= max ? text
+  : `${text.slice(0, Math.floor(max / 4))}\n…\n${text.slice(Math.floor(max / 4) + 3 - max)}`;
 const browserClass = (settings, Browser = DeepSeekBrowser) => settings.PROVIDER === 'api' ? ApiBrowser : Browser;
 
 function loadHistory() {
   try { return JSON.parse(fs.readFileSync(HISTORY_FILE, 'utf8')); } catch { return []; }
+}
+
+function writeHistory(list) {
+  fs.mkdirSync(path.dirname(HISTORY_FILE), { recursive: true });
+  const tmp = HISTORY_FILE + '.tmp'; // write + rename: a crash never leaves a half-written history
+  fs.writeFileSync(tmp, JSON.stringify(list, null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, HISTORY_FILE);
 }
 
 // ─────────────────────────────────────────────
@@ -58,6 +69,7 @@ class DeepSeekAgent {
     this._running     = false;
     this._abort       = false;   // set by stop(): finish current wait, then end the task
     this._inbox       = [];      // messages typed while the agent is working
+    this._history     = null;    // history carried into this DeepSeek chat, repeated if it has to be replaced
     this._projectRuns = new Map();
     this.ready        = true;    // false while the browser is (re)starting or after it failed to start
     this.starting    = false;   // true during init() / restartBrowser()
@@ -312,25 +324,16 @@ class DeepSeekAgent {
     return this.run('Continue the previous task from exactly where you stopped. Do not redo finished steps.');
   }
 
-  /** Continue a paused profile's saved conversation in this profile's fresh chat. */
-  continueFromHistory(bundle, message) {
-    const entries = bundle.messages.filter(item => item.type === 'message' && item.role !== 'prompt' && !item.isError && typeof item.text === 'string');
-    if (!entries.length) throw new Error('The previous chat has no messages to transfer.');
-    this._chatTask = bundle.chat.title;
-    this._resumeContext = entries.map(item => JSON.stringify({ role: item.role, agent: item.agentId, tool: item.name, phase: item.phase, text: item.text })).join('\n');
-    return this.run([message, 'Continue from the last unfinished action. Do not redo completed steps; check the current state before changing files.'].filter(Boolean).join('\n\n'));
-  }
-
   continueSubagentFromHistory(bundle, reservedProfiles = []) {
     if (!this._subagentPool) throw new Error('Subagent pool is not ready.');
     const task = bundle.tasks.at(-1);
-    const entries = bundle.messages.filter(item => item.type === 'message' && item.role !== 'prompt' && !item.isError && typeof item.text === 'string');
-    if (!task || !entries.length) throw new Error('The previous subagent has no task or messages to transfer.');
+    const history = buildHistory({ messages: bundle.messages }, this._historyBudget());
+    if (!task || !history) throw new Error('The previous subagent has no task or messages to transfer.');
     const parentTaskId = bundle.links.find(link => link.to === task.id && ['spawn', 'failover'].includes(link.kind))?.from || null;
     const handoff = [
       'ORIGINAL TASK: ' + task.title,
-      'LOCAL HISTORY OF THE PREVIOUS SUBAGENT CHAT:',
-      ...entries.map(item => JSON.stringify({ role: item.role, agent: item.agentId, tool: item.name, phase: item.phase, text: item.text })),
+      'LOCAL HISTORY OF THE PREVIOUS SUBAGENT CHAT (failed calls are left out):',
+      history,
       'Continue from the last unfinished action. Do not redo completed steps; check the current state before changing files.',
     ].join('\n\n');
     const [spec] = this._subagentPool.assignTasks([{ task: handoff, role: task.role || 'implementer' }], {
@@ -354,6 +357,7 @@ class DeepSeekAgent {
     await this.browser.newChat();
     this.conversation = new ConversationManager(this.config);
     this._resumeContext = null;
+    this._history = null;
     this._pendingCleanupChatId = null;
     this.chatId = `chat-${Date.now().toString(36)}-${++chatCounter}`;
     this._taskId = null;
@@ -387,19 +391,21 @@ class DeepSeekAgent {
     const history = loadHistory();
     const h = ref && typeof ref === 'object' ? ref : typeof ref === 'string' ? history.find(item => item.id === ref) : history[ref];
     if (!h) throw new Error('No such chat.');
-    const localEntries = bundle?.messages?.filter(item => item.type === 'message' && item.role !== 'prompt' && typeof item.text === 'string') || [];
-    const url = this.browser instanceof ApiBrowser ? null : h.url;
-    if (!url && !localEntries.length && !bundle?.tasks?.length) throw new Error('This chat has no saved URL or local conversation to continue.');
+    // A saved URL opens only in the account that owns it
+    const ours = !h.profile || h.profile === this.profileName;
+    const url = this.browser instanceof ApiBrowser || !ours ? null : h.url;
+    const carried = url ? '' : buildHistory(bundle, this._historyBudget());
+    if (!url && !carried) {
+      throw new Error(!ours && h.url
+        ? `This chat belongs to profile "${h.profile}" and has no local history: activate that profile to reopen it.`
+        : 'This chat has no saved URL or local conversation to continue.');
+    }
     if (url) {
       await this.browser._navigate(h.url);
       if (this.browser.page.url() !== h.url) throw new Error('Could not reopen the saved DeepSeek chat.');
     } else await this.browser.newChat();
     this.conversation = new ConversationManager(this.config);
-    // shortcut: the last 12,000 characters are carried into a new DeepSeek chat; summarize longer histories if needed.
-    this._resumeContext = url ? null : [
-      ...(bundle?.tasks || []).map(task => `Task (${task.status}): ${task.title || task.id}`),
-      ...localEntries.map(item => `${item.role || 'message'}: ${item.text}`),
-    ].join('\n\n').slice(-12_000);
+    this._resumeContext = this._history = carried || null;
     this.chatId = h.id || `chat-${Date.now().toString(36)}-${++chatCounter}`;
     this._taskId = null;
     this.conversation.primed    = !!url;
@@ -413,6 +419,13 @@ class DeepSeekAgent {
       logger.warn(`Working folder of this chat no longer exists (${h.dir}) — keeping ${this.config.WORKING_DIR}`);
     }
     this.publishStatus();
+    if (!ours && h.url) {
+      // The URL belongs to the other account: forget it, so that no later resume opens it
+      const list = loadHistory();
+      const kept = list.filter(item => item.id !== this.chatId && item.url !== h.url);
+      if (kept.length !== list.length) writeHistory(kept);
+      emit('chat', { id: this.chatId, agentId: this.id, title: h.title, profile: this.profileName, url: null });
+    }
     this._setState('idle');
     logger.success(`Resumed: ${h.title}`);
     this._showContext();
@@ -454,7 +467,15 @@ class DeepSeekAgent {
     // ── 1. Build and send first message (or follow-up in an existing chat) ─
     logger.header(`Task: ${task.slice(0, 80)}${task.length > 80 ? '…' : ''}`);
 
-    const initialTask = this._resumeContext ? `LOCAL HISTORY OF THIS CHAT:\n${this._resumeContext}\n\nNEW USER MESSAGE:\n${task}` : task;
+    const initialTask = this._resumeContext ? [
+      'LOCAL HISTORY OF THIS CHAT:',
+      'This is the local record of this chat; failed calls are left out. Do not redo finished steps, and check the current state before changing files.',
+      '',
+      this._resumeContext,
+      '',
+      'NEW USER MESSAGE:',
+      task,
+    ].join('\n') : task;
     const wasPrimed = this.conversation.primed;
     const firstMsg = wasPrimed
       ? this.conversation.buildFollowUpMessage(task)
@@ -696,8 +717,12 @@ class DeepSeekAgent {
 
   /** Deterministic progress summary of this chat (no browser needed) */
   localSummary(original) {
-    return this.conversation.buildLocalSummary(original);
+    const summary = this.conversation.buildLocalSummary(original);
+    return this._history ? clipMiddle(`${this._history}\n\n${summary}`, this._historyBudget()) : summary;
   }
+
+  /** Chars of history a new chat may start with: half of the context (~3 chars/token) */
+  _historyBudget() { return this.config.CONTEXT_LIMIT * 1.5; }
 
   /** The chat hit a rate limit: back off, then continue in a fresh chat with a local progress summary */
   async _recoverFromLimit(err, attempt, currentTask) {
@@ -733,6 +758,7 @@ class DeepSeekAgent {
     this.chatId = `chat-${Date.now().toString(36)}-${++chatCounter}`;
     this._taskId = `task-${Date.now().toString(36)}-${++taskCounter}`;
     this.conversation = nextConversation;
+    this._history = clipMiddle(progress, this._historyBudget());
     this._chatTask = '↪ ' + original; // history marks the continuation chat
     emit('chat', { id: this.chatId, agentId: this.id, title: this._chatTask, profile: this.profileName, status: 'running' });
     emit('task', { id: this._taskId, chatId: this.chatId, agentId: this.id, agentLabel: this.label, profile: this.profileName, role: this.role, projectTaskId: this.options.projectTaskId || null, title: this._chatTask, status: 'running' });
@@ -765,10 +791,8 @@ class DeepSeekAgent {
       entry.dir   ||= this.config.WORKING_DIR;
       entry.chars   = this.conversation.chars;
       entry.updated = new Date().toISOString();
-      fs.mkdirSync(path.dirname(HISTORY_FILE), { recursive: true });
-      const tmp = HISTORY_FILE + '.tmp'; // write + rename: a crash never leaves a half-written history
-      fs.writeFileSync(tmp, JSON.stringify([entry, ...list.filter(h => h !== entry)].slice(0, 50), null, 2), { mode: 0o600 });
-      fs.renameSync(tmp, HISTORY_FILE);
+      // by id too: a chat moved to another account must not keep its old URL
+      writeHistory([entry, ...list.filter(h => h !== entry && h.id !== entry.id)].slice(0, 50));
       emit('chat', { id: this.chatId, agentId: this.id, title: entry.title, profile: this.profileName, status: 'running', url, dir: entry.dir, chars: entry.chars, updated: entry.updated });
     } catch {}
   }

@@ -2,7 +2,7 @@
 const test   = require('node:test');
 const assert = require('node:assert');
 const config = require('../src/config');
-const { ConversationManager } = require('../src/prompt');
+const { ConversationManager, buildHistory } = require('../src/prompt');
 
 const call = (name, args) => '```tool_call\n' + JSON.stringify({ name, args }) + '\n```';
 
@@ -97,4 +97,60 @@ test('addToolResults: one message; the summary lists every call of a reply', () 
   const s = c.buildLocalSummary('t');
   assert.match(s, /TOOL CALLS SO FAR \(2\)/);
   assert.match(s, /1\. read_file\(a\.js\) -> AAA\n2\. run_command\(npm test\) -> ERROR: boom/);
+});
+
+const msg = (role, text, extra) => ({ type: 'message', role, text, ...extra });
+const toolCall = (name, args) => msg('tool', JSON.stringify(args, null, 2), { name, phase: 'call' });
+const toolResult = (text, isError = false) => msg('tool', text, { isError, phase: 'result' });
+
+test('buildHistory keeps successful actions and drops failures, prompts, logs and raw replies', () => {
+  const history = buildHistory({ tasks: [], messages: [
+    msg('user', 'Fix the bug'),
+    msg('prompt', 'SECRET SYSTEM PROMPT'),
+    msg('response', 'I will read.\n' + call('read_file', { path: 'a.js' })),
+    msg('assistant', 'I will read.'),
+    toolCall('read_file', { path: 'a.js' }), toolResult('CONTENT OF A'),
+    toolCall('run_command', { command: 'boom' }), toolResult('Error: FAILED RUN', true),
+    { type: 'log', level: 'error', text: 'LOG LINE' },
+    msg('response', 'All fixed.'), msg('final', 'All fixed.'),
+    toolCall('write_file', { path: 'b.js' }),
+    toolCall('read_file', { path: 'c.js' }), toolResult('CONTENT OF C'),
+    msg('tool', 'OLD RESULT WITHOUT PHASE'),
+    msg('assistant', 'ERROR NOTE', { isError: true }),
+    toolCall('git_status', {}),
+  ] }, 100_000);
+  assert.match(history, /Fix the bug[\s\S]*I will read\.[\s\S]*read_file \{"path":"a\.js"\}[\s\S]*CONTENT OF A/);
+  assert.doesNotMatch(history, /SECRET|boom|FAILED RUN|LOG LINE|ERROR NOTE|```/);
+  assert.equal(history.match(/All fixed\./g).length, 1);
+  assert.equal(history.match(/I will read\./g).length, 1);
+  assert.match(history, /write_file \{"path":"b\.js"\}\n\(interrupted[\s\S]*c\.js/);
+  assert.match(history, /OLD RESULT WITHOUT PHASE[\s\S]*git_status \{\}\n\(interrupted/);
+});
+
+test('buildHistory falls back to the task list, and is empty when there is nothing', () => {
+  assert.equal(buildHistory({ messages: [msg('prompt', 'x')], tasks: [{ status: 'done', title: 'Old job' }] }, 1000), 'Task (done): Old job');
+  assert.equal(buildHistory({ messages: [], tasks: [] }, 1000), '');
+  assert.equal(buildHistory(undefined, 1000), '');
+});
+
+test('buildHistory over budget shortens the oldest results first and keeps every call', () => {
+  const messages = [msg('user', 'First task')];
+  for (let i = 0; i < 4; i++) messages.push(toolCall('read_file', { path: `f${i}` }), toolResult(`r${i}:` + String(i).repeat(3000) + `:r${i}end`));
+  const history = buildHistory({ messages }, 8000);
+  assert.ok(history.length <= 8000);
+  for (let i = 0; i < 4; i++) assert.match(history, new RegExp(`"f${i}"`));
+  assert.doesNotMatch(history, /r0end|r1end/);
+  assert.match(history, /:r2end/);
+  assert.match(history, /:r3end/);
+  assert.match(history, /shortened/);
+});
+
+test('buildHistory hard budget keeps the first task and never exceeds the limit', () => {
+  const messages = [msg('user', 'First task')];
+  for (let i = 0; i < 200; i++) messages.push(toolCall('write_file', { path: `f${i}`, content: 'z'.repeat(5000) }), toolResult('ok'));
+  const history = buildHistory({ messages }, 3000);
+  assert.ok(history.length <= 3000);
+  assert.match(history, /^User: First task\n\n\(… \d+ earlier entries omitted\)/);
+  assert.match(history, /f199/);
+  assert.ok(buildHistory({ messages: [msg('user', 'q'.repeat(50_000)), msg('final', 'w'.repeat(50_000))] }, 3000).length <= 3000);
 });

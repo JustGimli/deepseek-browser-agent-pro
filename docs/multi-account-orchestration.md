@@ -31,6 +31,7 @@ Allow the main DeepSeek profile to plan work in its own chat and dispatch indepe
 - Browser/profile resources are closed on success, cancellation and launch failure.
 - Rate history follows the account across active/inactive profile switches; automatic failover stops after any potentially mutating tool attempt.
 - Stored proxy credentials remain on disk with mode `0600`; panel responses expose masked values only and accept an unchanged mask when saving.
+- The main chat keeps its chat id and timeline when it moves to another profile (profile switch, reopening an older chat, or a message while the active profile is paused). The new DeepSeek chat receives the local history without failed calls, within half of the context; the other account's chat URL is dropped.
 - No dependency or storage-format migration is introduced.
 
 ## UI direction

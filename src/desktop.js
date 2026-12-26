@@ -249,12 +249,22 @@ async function start(agent, opts = {}) {
 
   const isPaused = name => profiles.list().profiles.some(profile => profile.name === name && Date.parse(profile.pauseUntil) > Date.now());
   const transfers = new Set();
-  const pausedChatForContinue = agentId => {
+  const hasHistory = bundle => !!bundle?.messages.some(item => item.type === 'message' && item.role !== 'prompt');
+  const hasTransferable = bundle => !!bundle?.messages.some(item => item.type === 'message' && item.role !== 'prompt' && !item.isError);
+  const movable = chat => !chat.archivedAt && !chat.transferredTo && !transfers.has(chat.id) && chat.status !== 'running';
+  /** On a paused active profile the open main chat moves, whatever its status. */
+  const openChatToMove = chats => {
+    const chat = chats.find(item => item.id === getStatus().chatId);
+    return chat && (!chat.agentId || chat.agentId === 'main') && movable(chat) &&
+      hasTransferable(projectStore.chatBundle(config.WORKING_DIR, chat.id)) ? chat : null;
+  };
+  const pausedChatForContinue = (agentId, continuing = true) => {
     const chats = projectStore.listChats(config.WORKING_DIR);
-    const eligible = chat => !chat.archivedAt && !chat.transferredTo && !transfers.has(chat.id) && !['done', 'running'].includes(chat.status);
+    const eligible = chat => movable(chat) && chat.status !== 'done';
     if (agentId && agentId !== 'main') return chats.find(chat => chat.agentId === agentId && eligible(chat));
     const active = profiles.activeName();
-    if (isPaused(active)) return chats.find(chat => chat.profile === active && eligible(chat));
+    if (isPaused(active)) return openChatToMove(chats) || (continuing ? chats.find(chat => chat.profile === active && eligible(chat)) : null);
+    if (!continuing) return null;
     const current = projectStore.chatBundle(config.WORKING_DIR, getStatus().chatId);
     if (!current) return null;
     const parentTasks = new Set(current.tasks.map(task => task.id));
@@ -265,7 +275,7 @@ async function start(agent, opts = {}) {
   const transferPausedChat = (chat, message) => {
     if (transfers.has(chat.id)) throw new HttpError(409, 'This chat is already being transferred.');
     const bundle = projectStore.chatBundle(config.WORKING_DIR, chat.id);
-    if (!bundle?.messages.some(item => item.type === 'message' && item.role !== 'prompt' && !item.isError)) throw new HttpError(409, 'This chat has no messages to transfer.');
+    if (!hasTransferable(bundle)) throw new HttpError(409, 'This chat has no messages to transfer.');
     if (chat.agentId && chat.agentId !== 'main') {
       let handoff;
       try { handoff = agent.continueSubagentFromHistory(bundle); }
@@ -291,33 +301,42 @@ async function start(agent, opts = {}) {
       }).catch(err => logger.error(`Subagent transfer failed: ${err.message}`)).finally(() => transfers.delete(chat.id));
       return { ok: true, transferring: true, profile: handoff.profile };
     }
-    const available = profiles.list().profiles.filter(profile => profile.name !== chat.profile && !(Date.parse(profile.pauseUntil) > Date.now()));
+    // The chat's own profile qualifies when it is not paused: here it is the active one that is.
+    const available = profiles.list().profiles.filter(profile => !(Date.parse(profile.pauseUntil) > Date.now()));
     const target = available.find(profile => profile.name === profiles.activeName()) || available[0];
     if (!target) throw new HttpError(409, 'No available profile to continue this chat.');
     transfers.add(chat.id);
     logger.warn(`Profile "${chat.profile}" is paused. Transferring chat to "${target.name}".`);
     exclusive(async () => {
-      if (target.name === profiles.activeName()) {
-        if (!agent.ready) await agent.restartBrowser();
-        await agent.newChat();
-      } else {
+      if (target.name !== profiles.activeName()) {
         await agent.startProfile(target.name);
         profiles.activate(target.name);
         await agent.restartBrowser();
-      }
+      } else if (!agent.ready) await agent.restartBrowser();
       profilesChanged();
-      agent.continueFromHistory(bundle, message).then(() => {
-        if (!agent._abort && !agent._hitIterationLimit && agent.chatId) emit('chat_cleanup', { id: chat.id, to: agent.chatId, projectDir: bundle.project.path });
-      }).catch(err => logger.error(`Transferred chat failed: ${err.message}`)).finally(() => transfers.delete(chat.id));
-    }).catch(err => { transfers.delete(chat.id); logger.error(`Chat transfer failed: ${err.message}`); });
+      await agent.resume(chat, bundle); // same chat id, so there is nothing to clean up
+      resetState();
+      const task = message ? agent.run(message) : agent.continue();
+      task.catch(err => logger.error(`Transferred chat failed: ${err.message}`));
+    }).catch(err => logger.error(`Chat transfer failed: ${err.message}`)).finally(() => transfers.delete(chat.id));
     return { ok: true, transferring: true, profile: target.name };
   };
-  const restartThenContinue = message => {
-    const previousId = agent.chatId;
+  /** Restart into the active profile and take the open chat along. False if it could not be carried. */
+  const restartKeepingChat = async () => {
+    const previousId = agent.chatId ?? getStatus().chatId;
     const bundle = previousId && projectStore.chatBundle(config.WORKING_DIR, previousId);
+    await agent.restartBrowser();
+    if (!bundle || agent.chatId === previousId) return true;
+    // Without local messages only the saved URL of this same profile can bring the chat back.
+    if (!hasHistory(bundle) && !(bundle.chat.url && bundle.chat.profile === agent.profileName)) return true;
+    try { await agent.resume(bundle.chat, bundle); }
+    catch (err) { logger.error(`Could not carry the chat over: ${err.message}`); return false; }
+    resetState();
+    return true;
+  };
+  const restartThenContinue = message => {
     background('Browser restart', async () => {
-      await agent.restartBrowser();
-      if (bundle && agent.chatId !== previousId) await agent.resume(bundle.chat, bundle);
+      if (!await restartKeepingChat()) return;
       const task = message ? agent.run(message) : agent.continue();
       task.catch(err => logger.error(`Task failed: ${err.message}`));
     });
@@ -337,7 +356,9 @@ async function start(agent, opts = {}) {
       notRestarting();
       const continuing = /^(?:продолж(?:ить|ай|и)|continue)(?:\b|\s|[.!?]|$)/i.test(text);
       if (continuing && transfers.size) throw new HttpError(409, 'Chat transfer is already in progress.');
-      const pausedChat = continuing && pausedChatForContinue(body.agentId);
+      // On a paused active profile any message moves the open chat, not only "continue".
+      const moving = continuing || (isPaused(profiles.activeName()) && (!body.agentId || body.agentId === 'main') && !(agent.mainBusy ?? agent.busy));
+      const pausedChat = moving && pausedChatForContinue(body.agentId, continuing);
       if (continuing && body.agentId && body.agentId !== 'main' && !pausedChat) throw new HttpError(409, 'No stopped chat was found for the selected subagent.');
       if (pausedChat) {
         idleOnly();
@@ -416,11 +437,14 @@ async function start(agent, opts = {}) {
       const chat = projectStore.getChat(config.WORKING_DIR, cm[1]);
       if (!chat) throw new HttpError(404, 'No such chat.');
       const bundle = projectStore.chatBundle(config.WORKING_DIR, cm[1]);
-      if (!chat.url && !bundle.messages.some(item => item.type === 'message' && item.role !== 'prompt') && !bundle.tasks.length) throw new HttpError(409, 'This chat has no saved URL or local conversation to continue.');
-      if (chat.profile && !profiles.list().profiles.some(profile => profile.name === chat.profile)) throw new HttpError(409, `The recorded profile ${chat.profile} no longer exists.`);
-      if ((chat.agentId && chat.agentId !== 'main') || (chat.profile && isPaused(chat.profile))) return sendJson(200, transferPausedChat(chat));
+      if (!chat.url && !hasHistory(bundle) && !bundle.tasks.length) throw new HttpError(409, 'This chat has no saved URL or local conversation to continue.');
+      // With local history the chat continues in the active profile; a URL alone is bound to its own.
+      const urlOnly = !!chat.url && !hasHistory(bundle);
+      if (urlOnly && chat.profile && !profiles.list().profiles.some(profile => profile.name === chat.profile)) throw new HttpError(409, `The recorded profile ${chat.profile} no longer exists.`);
+      const paused = urlOnly ? chat.profile && isPaused(chat.profile) : isPaused(profiles.activeName());
+      if ((chat.agentId && chat.agentId !== 'main') || paused) return sendJson(200, transferPausedChat(chat));
       await resetThen(() => exclusive(async () => {
-        if (chat.profile && chat.profile !== profiles.activeName()) {
+        if (urlOnly && chat.profile && chat.profile !== profiles.activeName()) {
           profiles.activate(chat.profile);
           await agent.restartBrowser();
           profilesChanged();
@@ -441,7 +465,10 @@ async function start(agent, opts = {}) {
       idleOnly();
       const ref = typeof body.id === 'string' && body.id ? body.id : body.index;
       if (!(typeof ref === 'string' || (Number.isInteger(ref) && ref >= 0))) throw new HttpError(400, 'id or a non-negative index is required');
-      await resetThen(() => exclusive(() => agent.resume(ref)));
+      const history = agent.getHistory?.() || [];
+      const entry = typeof ref === 'string' ? history.find(item => item.id === ref) : history[ref];
+      const bundle = entry?.id && projectStore.chatBundle(entry.dir || config.WORKING_DIR, entry.id);
+      await resetThen(() => exclusive(() => agent.resume(ref, bundle || undefined)));
       return sendJson(200, { ok: true });
     }
 
@@ -557,7 +584,7 @@ async function start(agent, opts = {}) {
         background('Profile switch', async () => {
           await agent.startProfile(name);
           await resetThen(() => profiles.activate(name));
-          await agent.restartBrowser();
+          await restartKeepingChat();
           profilesChanged();
         });
         return sendJson(200, { ok: true, starting: true });

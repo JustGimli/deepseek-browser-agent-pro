@@ -1,6 +1,14 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+// history.json and profiles live under HOME: never the real one
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsa-agent-'));
+process.env.HOME = process.env.USERPROFILE = home;
+test.after(() => fs.rmSync(home, { recursive: true, force: true }));
 const Agent = require('../src/agent');
 const Browser = require('../src/browser');
 const config = require('../src/config');
@@ -35,15 +43,11 @@ test('resume refuses a saved chat when navigation stayed on another page', async
   await assert.rejects(agent.resume({ id: 'old', title: 'Old', url: 'https://chat.deepseek.com/a/chat/s/old' }), /Could not reopen/);
 });
 
-test('paused chat handoff sends every saved non-error message in a fresh chat', async () => {
+test('a resumed chat sends the local history of successful actions', async () => {
   const agent = new Agent();
   const originalChatId = agent.chatId;
   const sent = [];
-  agent.browser = {
-    sendMessage: async text => sent.push(text),
-    waitForResponse: async () => 'Continued.',
-    page: { url: () => '' },
-  };
+  agent.browser = fakeBrowser(sent);
   const bundle = { chat: { title: 'Original task' }, messages: [
     { type: 'message', role: 'user', text: 'Start here' },
     { type: 'message', role: 'prompt', text: 'Internal prompt' },
@@ -51,13 +55,118 @@ test('paused chat handoff sends every saved non-error message in a fresh chat', 
     { type: 'message', role: 'response', text: 'Read complete; next inspect file B' },
     { type: 'log', level: 'error', text: 'Browser failed' },
   ] };
-  assert.equal(await agent.continueFromHistory(bundle, 'Продолжить'), 'Continued.');
-  assert.equal(agent.chatId, originalChatId, 'the destination keeps its new chat ID');
-  assert.match(sent[0], /Start here.*Read complete; next inspect file B.*Продолжить/s);
-  assert.match(sent[0], /last unfinished action/);
+  await agent.resume({ id: originalChatId, title: 'Original task' }, bundle);
+  assert.equal(await agent.run('Продолжить'), 'Continued.');
+  assert.equal(agent.chatId, originalChatId);
+  assert.match(sent[0], /LOCAL HISTORY OF THIS CHAT[\s\S]*Start here[\s\S]*Read complete; next inspect file B[\s\S]*NEW USER MESSAGE:\nПродолжить/);
+  assert.match(sent[0], /must not be redone|Do not redo/);
   assert.doesNotMatch(sent[0], /Internal prompt|Error: unavailable|Browser failed/);
   assert.equal(agent._resumeContext, null);
 });
+
+const talk = [{ type: 'message', role: 'user', text: 'Previous request' }, { type: 'message', role: 'final', text: 'Previous result' }];
+const url = 'https://chat.deepseek.com/a/chat/s/old';
+
+test("resume of another profile's chat opens a new chat, never its URL, and forgets that URL", async t => {
+  const { bus } = require('../src/events');
+  const historyFile = path.join(home, '.deepseek-agent', 'history.json');
+  fs.mkdirSync(path.dirname(historyFile), { recursive: true });
+  fs.writeFileSync(historyFile, JSON.stringify([{ id: 'chat-moved', url, profile: 'other', title: 'Moved' }]));
+  const events = [];
+  const onEvent = event => { if (event.type === 'chat') events.push(event); };
+  bus.on('event', onEvent);
+  t.after(() => bus.off('event', onEvent));
+  const agent = new Agent();
+  const sent = [];
+  let newChats = 0;
+  agent.browser = { ...fakeBrowser(sent), newChat: async () => { newChats++; }, _navigate: async () => assert.fail("must not open another account's chat") };
+  await agent.resume({ id: 'chat-moved', title: 'Moved', profile: 'other', url }, { messages: talk, tasks: [] });
+  assert.equal(newChats, 1);
+  assert.equal(agent.chatId, 'chat-moved');
+  assert.ok(events.some(event => event.id === 'chat-moved' && event.url === null && event.profile === agent.profileName));
+  assert.deepEqual(JSON.parse(fs.readFileSync(historyFile, 'utf8')), []);
+  await agent.run('продолжи');
+  assert.match(sent[0], /Previous request[\s\S]*Previous result[\s\S]*продолжи/);
+  await assert.rejects(agent.resume({ id: 'x', title: 'X', profile: 'other', url }), /profile "other"/);
+  assert.equal(newChats, 1, 'nothing to carry: no new chat');
+});
+
+test('resume in the same profile still opens the saved URL', async () => {
+  const agent = new Agent();
+  let opened;
+  agent.browser = { _navigate: async to => { opened = to; }, page: { url: () => opened } };
+  await agent.resume({ id: 'same', title: 'Same', profile: agent.profileName, url }, { messages: talk, tasks: [] });
+  assert.equal(opened, url);
+  assert.equal(agent._resumeContext, null);
+});
+
+test('history.json keeps one entry per chat: a new URL replaces the old one', () => {
+  const historyFile = path.join(home, '.deepseek-agent', 'history.json');
+  fs.mkdirSync(path.dirname(historyFile), { recursive: true });
+  fs.writeFileSync(historyFile, JSON.stringify([{ id: 'chat-twice', url, title: 'Old' }]));
+  const agent = new Agent({ chatId: 'chat-twice' });
+  agent.browser = { page: { url: () => url + '-new' } };
+  agent._saveHistory();
+  assert.deepEqual(JSON.parse(fs.readFileSync(historyFile, 'utf8')).map(h => h.url), [url + '-new']);
+});
+
+test('a rate limit right after the transfer still carries the history to the next chat', async () => {
+  const agent = new Agent({ runtimeConfig: { ...config, SUBAGENT_RETRY_DELAY: 0 } });
+  const sent = [];
+  let waits = 0;
+  agent.browser = fakeBrowser(sent, async () => {
+    if (++waits < 3) throw Object.assign(new Error('DeepSeek rate limit'), { code: 'RATE_LIMIT' });
+    return 'Continued.';
+  });
+  await agent.resume({ id: 'chat-limited', title: 'Work' }, { messages: talk, tasks: [] });
+  await agent.run('продолжи');
+  assert.equal(sent.length, 3);
+  for (const message of sent) assert.match(message, /Previous request[\s\S]*Previous result/);
+  assert.ok(agent._history.length <= agent._historyBudget());
+});
+
+test('a long carried history never grows past the budget, keeping its start and newest part', () => {
+  const agent = new Agent({ runtimeConfig: { ...config, CONTEXT_LIMIT: 4000 } });
+  agent._history = 'FIRST TASK ' + 'x'.repeat(20_000) + ' NEWEST';
+  const summary = agent.localSummary('Task');
+  assert.ok(summary.length <= agent._historyBudget());
+  assert.match(summary, /^FIRST TASK[\s\S]*TOOL CALLS SO FAR/);
+  assert.match(summary, /NEWEST/);
+});
+
+test('a failed first send keeps the history for the next attempt', async () => {
+  const agent = new Agent();
+  const sent = [];
+  let fail = true;
+  agent.browser = { ...fakeBrowser(sent), sendMessage: async text => { if (fail) throw new Error('offline'); sent.push(text); } };
+  await agent.resume({ id: 'chat-retry', title: 'Work' }, { messages: talk, tasks: [] });
+  await assert.rejects(agent.run('go'), /offline/);
+  fail = false;
+  await agent.run('go again');
+  assert.match(sent[0], /Previous request[\s\S]*Previous result[\s\S]*go again/);
+});
+
+test('a 230,000 character history is sent whole and does not roll over', async () => {
+  const agent = new Agent({ runtimeConfig: { ...config, CONTEXT_LIMIT: 256_000 } });
+  const sent = [];
+  let newChats = 0;
+  agent.browser = { ...fakeBrowser(sent), newChat: async () => { newChats++; } };
+  agent._rollover = async () => assert.fail('must not roll over');
+  const messages = [talk[0]];
+  for (let i = 0; i < 23; i++) messages.push(
+    { type: 'message', role: 'tool', phase: 'call', name: 'read_file', text: `{"path":"f${i}"}` },
+    { type: 'message', role: 'tool', phase: 'result', text: `begin${i} ` + 'y'.repeat(10_000) + ` end${i}` });
+  await agent.resume({ id: 'chat-big', title: 'Big' }, { messages, tasks: [] });
+  await agent.run('продолжи');
+  assert.equal(newChats, 1);
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0].length > 230_000);
+  for (let i = 0; i < 23; i++) assert.ok(sent[0].includes(`begin${i} `) && sent[0].includes(` end${i}`), `result ${i}`);
+});
+
+function fakeBrowser(sent, waitForResponse = async () => 'Continued.') {
+  return { newChat: async () => {}, sendMessage: async text => sent.push(text), waitForResponse, page: { url: () => '' } };
+}
 
 test('paused subagent handoff keeps its role and parent link on another profile', async () => {
   const agent = new Agent();

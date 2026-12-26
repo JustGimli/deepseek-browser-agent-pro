@@ -363,4 +363,78 @@ class ConversationManager {
   }
 }
 
-module.exports = { ConversationManager };
+// ─────────────────────────────────────────────
+//  History of a saved chat, carried into a new DeepSeek chat
+// ─────────────────────────────────────────────
+
+const SHORT = 200; // what is left of an old result or long argument when over budget
+const shorten = (text, max) => text.length > max + 40 ? `${text.slice(0, max)}… [shortened ${text.length - max} chars]` : text;
+const INTERRUPTED = '(interrupted: no result was recorded, outcome unknown — check before repeating)';
+
+/** Saved messages of one chat → entries: what was said and the tool calls that succeeded. */
+function historyEntries(messages) {
+  const { parseResponse, looksLikeToolCall } = require('./parser');
+  const entries = [];
+  let open = null; // tool call still waiting for its result
+  const interrupted = () => { if (open) open.result = INTERRUPTED; open = null; };
+  const say = (who, text) => entries.push({ who, text: text.trim() });
+
+  for (const m of messages) {
+    if (m.type !== 'message' || typeof m.text !== 'string') continue;
+    if (m.role === 'tool') {
+      if ((m.phase || (m.name ? 'call' : 'result')) === 'call') {
+        interrupted();
+        let args = m.text;
+        try { args = JSON.stringify(JSON.parse(m.text)); } catch {}
+        entries.push(open = { call: `Tool ${m.name || '?'} `, args, result: null });
+      } else {
+        if (open && m.isError) entries.splice(entries.indexOf(open), 1);
+        else if (open) open.result = m.text;
+        else if (!m.isError) entries.push({ call: 'Tool result', args: '', result: m.text });
+        open = null;
+      }
+    } else if (m.isError) continue;
+    else if (m.role === 'user') say('User', m.text);
+    else if (m.role === 'assistant') say('Assistant', m.text);
+    else if (m.role === 'final') { if (entries.at(-1)?.text !== m.text.trim()) say('Assistant', m.text); }
+    else if (m.role === 'response') {
+      // Raw replies repeat the tool calls and answers recorded separately: keep plain prose only
+      const reply = parseResponse(m.text);
+      if (reply.type === 'final' && reply.content && !looksLikeToolCall(reply.content)) say('Assistant', reply.content);
+    }
+  }
+  interrupted();
+  return entries;
+}
+
+const render = e => e.call ? `${e.call}${e.args}\n${e.result === INTERRUPTED ? '' : 'Result: '}${e.result ?? INTERRUPTED}` : `${e.who}: ${e.text}`;
+
+/** Plain-text history of a chat bundle within maxChars; '' if there is nothing to carry. */
+function buildHistory(bundle, maxChars) {
+  const entries = historyEntries(bundle?.messages || []);
+  if (!entries.length) return (bundle?.tasks || []).map(task => `Task (${task.status}): ${task.title || task.id}`).join('\n').slice(0, maxChars);
+
+  const texts = entries.map(render);
+  let size = texts.reduce((n, text) => n + text.length + 2, -2);
+  const replace = (i, text) => { size += text.length - texts[i].length; texts[i] = text; };
+
+  // 1. Shorten old calls, oldest first: the newest results stay whole as long as possible
+  for (let i = 0; i < entries.length && size > maxChars; i++) {
+    const e = entries[i];
+    if (e.call) replace(i, render({ ...e, args: shorten(e.args, SHORT), result: e.result && shorten(e.result, SHORT) }));
+  }
+  if (size <= maxChars) return texts.join('\n\n');
+
+  // 2. Drop the oldest entries; the first user message (the task) always stays
+  const first = entries.findIndex(e => e.who === 'User');
+  texts.forEach((text, i) => replace(i, shorten(text, Math.floor(maxChars / (i === first ? 4 : 2)))));
+  const head = first < 0 ? [] : [texts[first]];
+  const rest = texts.filter((_, i) => i !== first);
+  if (first >= 0) size -= texts[first].length + 2;
+  const room = maxChars - (head[0]?.length || 0) - 60; // 60: the "omitted" line and separators
+  let omitted = 0;
+  while (size > room && omitted < rest.length) size -= rest[omitted++].length + 2;
+  return [...head, ...(omitted ? [`(… ${omitted} earlier entries omitted)`] : []), ...rest.slice(omitted)].join('\n\n').slice(0, maxChars);
+}
+
+module.exports = { ConversationManager, buildHistory };

@@ -12,12 +12,16 @@ function renderChatContext() {
   $('btn-live-chat').hidden = !selected;
   $('history-resume').hidden = !selected;
   $('composer-box').hidden = $('btn-send').hidden = !!selected;
-  const canResume = !!(selected?.url || S.archive?.messages?.some(item => item.type === 'message' && item.role !== 'prompt') || S.archive?.tasks?.length);
+  const hasText = !!S.archive?.messages?.some(item => item.type === 'message' && item.role !== 'prompt');
+  const canResume = !!(selected?.url || hasText || S.archive?.tasks?.length);
+  // Another account cannot open the saved DeepSeek chat: the local history goes to the active one.
+  const moved = hasText && !!selected?.profile && !!S.status.profile && selected.profile !== S.status.profile &&
+    (!selected.agentId || selected.agentId === 'main');
   $('btn-resume-chat').hidden = !canResume;
   $('btn-resume-chat').disabled = !!S.status.busy;
   $('btn-resume-chat').title = S.status.busy ? 'Дождитесь окончания работы агента' : '';
-  $('btn-resume-chat').textContent = selected?.url ? 'Продолжить этот чат' : 'Продолжить по локальной истории';
-  $('history-resume-text').textContent = (selected?.archivedAt ? 'Чат в архиве. ' : '') + (selected?.url ? 'Продолжите сохранённый чат DeepSeek.' : canResume ? 'Адрес чата DeepSeek не сохранился. Будет открыт новый чат с контекстом локальной переписки.' : 'У этого чата нет сохранённого адреса или переписки для продолжения.');
+  $('btn-resume-chat').textContent = selected?.url || moved ? 'Продолжить этот чат' : 'Продолжить по локальной истории';
+  $('history-resume-text').textContent = (selected?.archivedAt ? 'Чат в архиве. ' : '') + (moved ? `Чат продолжится в профиле «${S.status.profile}» с историей успешных действий.` : selected?.url ? 'Продолжите сохранённый чат DeepSeek.' : canResume ? 'Адрес чата DeepSeek не сохранился. Будет открыт новый чат с контекстом локальной переписки.' : 'У этого чата нет сохранённого адреса или переписки для продолжения.');
   input.disabled = !!selected;
   syncSend();
 }
