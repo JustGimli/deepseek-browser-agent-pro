@@ -22,6 +22,7 @@ This project uses [Semantic Versioning](https://semver.org/).
 - Profile and proxy settings are isolated per runtime; proxy credentials are masked in panel API responses
 
 ### Fixed
+- Malformed DSML tool calls no longer lose their arguments: a tag missing `parameter name="` is read, and invalid or ambiguous `args` JSON is returned to the model as a parse error instead of being run or guessed
 - The API model picker hides non-chat models, and HTTP errors from the API provider now include its reason
 - Saving an API key without a model no longer fails with "Browser restart failed: Set the API model and key in Settings."
 - The API provider cannot be enabled without a key, and a rejected key (HTTP 401/403) is reported as such

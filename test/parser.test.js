@@ -137,6 +137,55 @@ test('DSML: standard markup, string="true" keeps JSON-looking text as a string, 
   assert.deepStrictEqual([r.name, r.args], ['git_status', { path: '123' }]);
 });
 
+const dsml = (...invokes) => `<｜｜DSML｜｜ calls>\n${invokes.map(([name, body]) =>
+  `<｜｜DSML｜｜ invoke name="${name}">\n${body}\n</｜｜DSML｜｜ invoke>`).join('\n')}\n</｜｜DSML｜｜ calls>`;
+const dsmlParam = (name, str, body) => `<｜｜DSML｜｜ parameter name="${name}" string="${str}">${body}</｜｜DSML｜｜ parameter>`;
+const runDsml = (...bodies) => parseResponse(dsml(...bodies.map(b => ['run_command', b])));
+
+test('DSML: invalid "args" JSON is a parse error that says how to fix it', () => {
+  const r = runDsml(dsmlParam('args', false,
+    String.raw`{"command": "for f in a b; do printf '%6d %s\n' "f")" "$f"; done | sort -n", "timeout": 20000}`));
+  assert.strictEqual(r.type, 'error');
+  for (const part of ['run_command', '"args" parameter is not valid JSON', 'was not executed', String.raw`\ as \\`, '```tool_call']) {
+    assert.ok(r.message.includes(part), part);
+  }
+});
+
+test('DSML: parameter tag that lost `parameter name="` and has an extra brace', () => {
+  const r = runDsml(String.raw`<｜｜DSML｜｜ args" string="false">{"command": "grep -n 'async def \|def ' path/file.py", "timeout": 20000}}</｜｜DSML｜｜ parameter>`);
+  assert.deepStrictEqual([r.type, r.name, r.args],
+    ['tool_call', 'run_command', { command: String.raw`grep -n 'async def \|def ' path/file.py`, timeout: 20000 }]);
+  const plain = runDsml('<｜｜DSML｜｜ command" string="true">ls -la</｜｜DSML｜｜ parameter>');
+  assert.deepStrictEqual([plain.type, plain.args], ['tool_call', { command: 'ls -la' }]);
+});
+
+test('DSML: ambiguous "args" is a parse error, never a guess', () => {
+  for (const body of [String.raw`{"command": "grep 'a\|b\b' f"}`, '{"command": "ls"} -la']) {
+    assert.strictEqual(runDsml(dsmlParam('args', false, body)).type, 'error', body);
+  }
+});
+
+test('DSML: valid and empty "args" bodies', () => {
+  assert.deepStrictEqual(runDsml(dsmlParam('args', false, '{"command": "ls"}')).args, { command: 'ls' });
+  assert.deepStrictEqual(runDsml(dsmlParam('args', false, '')).args, {});
+});
+
+test('DSML: a second invoke never affects the first', () => {
+  const first = dsmlParam('command', true, 'ls');
+  for (const second of [dsmlParam('args', false, '{nope'), dsmlParam('command', true, 'rm x')]) {
+    const r = runDsml(first, second);
+    assert.deepStrictEqual([r.type, r.name, r.args], ['tool_call', 'run_command', { command: 'ls' }]);
+  }
+});
+
+test('DSML: a tool declaring its own "args" parameter keeps a non-object value', (t) => {
+  const { TOOLS, registerTool } = require('../src/tools');
+  registerTool('dsml_args_tool', { description: 'test', parameters: { args: { type: 'array' } }, execute: async () => '' });
+  t.after(() => delete TOOLS.dsml_args_tool);
+  const r = parseResponse(dsml(['dsml_args_tool', dsmlParam('args', false, '["-l"]')]));
+  assert.deepStrictEqual(r.args, { args: ['-l'] });
+});
+
 test('XML-ish <tool_call> variants (name attribute, arguments/parameters tags, function=, empty or missing args)', () => {
   const parse = s => parseResponse(s);
   const cases = [

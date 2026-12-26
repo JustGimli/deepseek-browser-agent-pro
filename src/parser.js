@@ -37,7 +37,7 @@ function parseResponse(rawText) {
   // ── DSML: DeepSeek's native tool-call markup ──────────────────────────────
   //  Rendered as text like:  < | DSML | invoke name="read_file"> ... parameter name="path" string="true">x</ | DSML | parameter>
   const dsml = parseDsml(text);
-  if (dsml) return call(dsml.name, dsml.args, rawText);
+  if (dsml) return dsml.error ? { type: 'error', message: dsml.error, raw: rawText } : call(dsml.name, dsml.args, rawText);
 
   // ── Bare "tool_call\n{ ... }" — the ```tool_call fence got lost in the DOM ─
   const bare = text.match(/^tool_call\s*\n([\s\S]+)$/i);
@@ -130,32 +130,79 @@ function parseXmlCall(text) {
   return args && typeof args === 'object' ? { name, args } : { error: `Tool "${name}" returned invalid JSON\nRaw input: ${argsText.slice(0, 200)}` };
 }
 
-/** Parse DeepSeek-native DSML invoke/parameter markup. Returns {name,args} or null. */
+// Opening tag of a DSML parameter (name, other attributes). The second branch accepts a tag that lost `parameter name="`.
+const DSML_PARAM  = '(?:parameter\\s+name="|DSML[｜|\\s]*)([\\w.-]+)"([^>]*)>';
+const DSML_INVOKE = /invoke\s+name="/i;
+
+/** Parse DeepSeek-native DSML invoke/parameter markup. Returns {name,args}, {error} or null. */
 function parseDsml(text) {
   const inv = text.match(/DSML[^>]*?invoke\s+name="([\w.-]+)"\s*>([\s\S]*)/i);
   if (!inv) return null;
+  const name = inv[1];
+  // "args" holds the whole argument set, unless the tool declares a parameter of that name
+  const wrapsArgs = key => key === 'args' && !(isTool(name) && TOOLS[name].parameters?.args);
 
   const args = {};
-  const re   = /parameter\s+name="([\w.-]+)"([^>]*)>([\s\S]*?)<\/[^>]*parameter>/gi;
-  let m;
-  while ((m = re.exec(inv[2])) !== null) {
+  const re   = new RegExp(DSML_PARAM + '([\\s\\S]*?)<\\/[^>]*parameter>', 'gi');
+  let rest = inv[2], end = 0, m;
+  while ((m = re.exec(rest)) !== null) {
+    // Stop at the next invoke. Only the gap is tested: a file's content may itself contain invoke markup.
+    if (DSML_INVOKE.test(rest.slice(end, m.index))) { rest = rest.slice(0, m.index); break; }
+    end = re.lastIndex;
     const [, key, attrs, body] = m;
+    if (wrapsArgs(key)) return parseDsmlArgs(name, body);
     const isString = /string="true"/i.test(attrs);
     let val = body;
     if (!isString) { try { val = JSON.parse(body); } catch { val = body.trim(); } }
     // A single "args" parameter holding a JSON object is the whole argument set
-    if (key === 'args' && val && typeof val === 'object' && !Array.isArray(val)) return { name: inv[1], args: val };
+    if (key === 'args' && val && typeof val === 'object' && !Array.isArray(val)) return { name, args: val };
     args[key] = val;
   }
   // Fallback: closing tags mangled by the DOM — take the first JSON object after the invoke
   if (!Object.keys(args).length) {
-    const obj = extractLargestJsonObject(inv[2]);
-    if (obj) return { name: inv[1], args: obj.args && typeof obj.args === 'object' ? obj.args : obj };
+    const obj = extractLargestJsonObject(rest);
+    if (obj) return { name, args: obj.args && typeof obj.args === 'object' ? obj.args : obj };
   }
   // Last resort: "name=..." parameters whose value runs up to the next tag / DSML marker
-  const loose = /parameter\s+name="([\w.-]+)"[^>]*>([\s\S]*?)(?=\s*(?:<|[|｜]?\s*DSML|$))/gi;
-  if (!Object.keys(args).length) while ((m = loose.exec(inv[2])) !== null) if (m[2].trim()) args[m[1]] = m[2].trim();
-  return { name: inv[1], args };
+  const loose = new RegExp(DSML_PARAM + '([\\s\\S]*?)(?=\\s*(?:<|[|｜]?\\s*DSML|$))', 'gi');
+  end = 0;
+  if (!Object.keys(args).length) while ((m = loose.exec(rest)) !== null) {
+    if (DSML_INVOKE.test(rest.slice(end, m.index))) break;
+    end = loose.lastIndex;
+    const [, key, , body] = m;
+    if (wrapsArgs(key)) return parseDsmlArgs(name, body);
+    if (body.trim()) args[key] = body.trim();
+  }
+  return { name, args };
+}
+
+/**
+ * Body of a DSML "args" parameter → {name, args}, or {error}. These arguments can end up
+ * in a shell, so anything ambiguous is an error rather than a guess.
+ */
+function parseDsmlArgs(name, body) {
+  let json = body.trim() || '{}';
+  const { end } = scanObject(json, 0);
+  if (end > 0 && /^[}\s]*$/.test(json.slice(end))) json = json.slice(0, end); // surplus closing braces
+
+  // \| can only mean a literal backslash, but next to it \n or \b may have been meant
+  // literally too. So backslashes are doubled only when no other escape could be either.
+  const escapes = json.match(/\\[\s\S]/g) || [];
+  const invalid = e => !'"\\/bfnrtu'.includes(e[1]);
+  if (escapes.some(invalid) && escapes.every(e => e === '\\"' || invalid(e))) json = json.replace(/\\([^"])/g, '\\\\$1');
+
+  // Not parseJson: its quote swapping can change shell quoting
+  const args = attemptJsonFix(json);
+  if (args && typeof args === 'object' && !Array.isArray(args)) return { name, args };
+
+  let reason = 'it is not a JSON object';
+  try { JSON.parse(body); } catch (e) { reason = e.message; }
+  return {
+    error: `The DSML call to "${name}" was not executed: its "args" parameter is not valid JSON (${reason}). ` +
+      'Inside a JSON string write " as \\", \\ as \\\\ and a newline as \\n. ' +
+      `Resend it without DSML markup, as one \`\`\`tool_call block: {"name": "${name}", "args": {...}}\n` +
+      `Content: ${body.slice(0, 300)}`,
+  };
 }
 
 /** Strip ```json ... ``` or ``` ... ``` fences */
