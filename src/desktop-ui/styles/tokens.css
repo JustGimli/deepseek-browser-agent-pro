@@ -1,0 +1,48 @@
+/* The only file with literal colours. light-dark(light, dark) follows color-scheme. */
+:root {
+  color-scheme: light dark;
+
+  --bg: light-dark(#ffffff, #17191d);
+  --bg-side: light-dark(#f3f4f6, #1e2126);
+  --bg-raised: light-dark(#ffffff, #23262c);
+  --bg-hover: light-dark(#e8eaee, #2d3138);
+  --bg-code: light-dark(#f3f4f6, #111316);
+  --line: light-dark(#dcdfe5, #30343c);
+  --line-strong: light-dark(#868d9b, #6f7683);
+  --fg: light-dark(#1b1e24, #e8eaed);
+  --fg-2: light-dark(#4a505c, #b3b8c2);
+  --fg-3: light-dark(#636a78, #979da9);
+  --accent: light-dark(#3451d1, #9db0ff);
+  --on-accent: light-dark(#ffffff, #12162b);
+  --accent-bg: light-dark(#e8ecfd, #2a3150);
+  --ok: light-dark(#17713a, #6fcf8e);
+  --warn: light-dark(#8a5300, #e9b44c);
+  --err: light-dark(#b3261e, #ff9a90);
+  --run: light-dark(#1d5fc2, #85b7ff);
+  --fail: light-dark(#a8450c, #f5a06a);
+  --idle: var(--fg-3);
+  --scrim: light-dark(rgb(20 24 32 / .4), rgb(0 0 0 / .6));
+  --shadow: 0 8px 28px light-dark(rgb(20 24 32 / .16), rgb(0 0 0 / .5));
+
+  --agent-0: light-dark(#3451d1, #9db0ff);
+  --agent-1: light-dark(#17713a, #6fcf8e);
+  --agent-2: light-dark(#8a5300, #e9b44c);
+  --agent-3: light-dark(#a8246e, #f49ac4);
+  --agent-4: light-dark(#0b6a7a, #5ed3e6);
+  --agent-5: light-dark(#a8450c, #f5a06a);
+  --agent-6: light-dark(#7335b8, #c9a4f5);
+  --agent-7: light-dark(#4d6a0a, #b5d66a);
+
+  --sans: 'Golos Text', system-ui, sans-serif;
+  --mono: 'JetBrains Mono', monospace;
+  --t-meta: .75rem; --t-dense: .8125rem; --t-body: .875rem; --t-section: 1rem; --t-page: 1.25rem;
+  --s1: .25rem; --s2: .5rem; --s3: .75rem; --s4: 1rem; --s6: 1.5rem; --s8: 2rem;
+  --r-s: .25rem; --r: .375rem; --r-l: .625rem;
+  --h: 2rem; --h-dense: 1.75rem;
+  --nav-w: 11.5rem;
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+@media (pointer: coarse) {
+  :root { --h: 2.75rem; --h-dense: 2.75rem; }
+}

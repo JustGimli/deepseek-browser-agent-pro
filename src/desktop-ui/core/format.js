@@ -11,11 +11,11 @@ export function fmtDur(ms) {
   if (ms < 60000) return (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + ' с';
   return Math.floor(ms / 60000) + ' мин ' + Math.round((ms % 60000) / 1000) + ' с';
 }
-const AGENT_COLORS = ['#7c9cff', '#4ade80', '#fbbf24', '#f472b6', '#22d3ee', '#fb923c', '#c084fc', '#a3e635'];
+const AGENT_COLORS = 8; // --agent-0 … --agent-7 in styles/tokens.css; 0 is the main agent
 export function agentColor(id) {
-  if (!id || id === 'main') return AGENT_COLORS[0];
-  const n = parseInt(String(id).replace(/\D/g, ''), 10) || 0;
-  return AGENT_COLORS[1 + (n % (AGENT_COLORS.length - 1))];
+  let n = 0;
+  if (id && id !== 'main') n = 1 + ((parseInt(String(id).replace(/\D/g, ''), 10) || 0) % (AGENT_COLORS - 1));
+  return `var(--agent-${n})`;
 }
 
 export const parseCtx = (c) => {

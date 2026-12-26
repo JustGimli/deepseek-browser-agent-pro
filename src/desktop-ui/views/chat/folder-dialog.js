@@ -3,6 +3,7 @@ import { home, setHome, shortPath } from '../../core/format.js';
 import { S } from '../../core/store.js';
 import { api } from '../../core/api.js';
 import { toast } from '../../ui/toast.js';
+import { openDialog } from '../../ui/dialog.js';
 
 const dir = { cur: null, hidden: false, seq: 0 };
 
@@ -46,7 +47,7 @@ function openDirPicker() {
   $('dir-list').textContent = '';
   $('dir-recent-title').hidden = true; $('dir-recent').textContent = '';
   $('dir-show-hidden').checked = dir.hidden;
-  $('dir-dialog').showModal();
+  openDialog($('dir-dialog'));
   loadDir(S.status.workingDir || null);
   $('dir-path').focus();
 }

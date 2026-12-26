@@ -10,7 +10,7 @@ export function setToolState(card, st) {
   card.stateNode.textContent = '';
   if (st === 'ok') card.stateNode.append(icon('check'));
   else if (st === 'err') card.stateNode.append(icon('x'));
-  else if (st === 'lost') card.stateNode.textContent = '–';
+  else if (st === 'lost') card.stateNode.append(icon('minus'));
   card.stateNode.title = TOOL_STATE_TITLE[st];
 }
 export function toolSection(title, text) {

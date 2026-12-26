@@ -9,11 +9,11 @@ function chatRow(projectId) {
   let chat;
   const title = el('span'), archivedMark = el('small', { text: 'архив' }), dot = el('i', { 'aria-hidden': 'true' }), state = el('span', { class: 'visually-hidden' });
   const open = el('button', { type: 'button', class: 'project-chat', onclick: async () => { if (await actions.selectProjectChat(projectId, chat.id)) { closeProjects(); actions.show('chat'); } } });
-  const summary = el('summary', { title: 'Действия с чатом' }, '⋯');
+  const summary = el('summary', { title: 'Действия с чатом' }, icon('more'));
   const menuAction = (fn) => () => { menu.open = false; fn(projectId, chat); };
   const toggleArchive = el('button', { type: 'button', onclick: menuAction(changeChatArchive) });
   const menu = el('details', { class: 'project-chat-actions' }, summary,
-    el('div', { class: 'project-chat-menu' }, toggleArchive, el('button', { type: 'button', class: 'danger-text', text: 'Удалить', onclick: menuAction(deleteProjectChat) })));
+    el('div', { class: 'project-chat-menu' }, toggleArchive, el('button', { type: 'button', class: 'danger', text: 'Удалить', onclick: menuAction(deleteProjectChat) })));
   const node = el('div', { class: 'project-chat-row' }, open, menu);
   return {
     node,

@@ -3,6 +3,7 @@ import { same } from '../core/format.js';
 import { S, subscribe, notify } from '../core/store.js';
 import { act } from '../ui/act.js';
 import { toast } from '../ui/toast.js';
+import { getTheme, setTheme } from '../ui/theme.js';
 
 const GROUPS = [
   { title: 'Подключение', hint: 'Браузер DeepSeek или OpenAI-совместимый API. Для API укажите адрес и ключ; модель можно выбрать прямо в чате.', keys: ['PROVIDER', 'API_BASE_URL', 'API_MODEL', 'API_KEY'] },
@@ -45,6 +46,18 @@ function buildField(s, v) {
   input.addEventListener('input', update); input.addEventListener('change', update);
   return f;
 }
+/** Kept in this browser, applied at once: not a profile setting and not part of the save bar. */
+function appearance() {
+  const choice = ([value, text]) => {
+    const input = el('input', { type: 'radio', name: 'theme', value, onchange: () => setTheme(value) });
+    input.checked = getTheme() === value;
+    return el('label', null, input, text);
+  };
+  return el('section', { class: 'card' }, el('h3', { text: 'Внешний вид' }),
+    el('fieldset', { class: 'choices' }, el('legend', { text: 'Тема' }),
+      ...[['system', 'Системная'], ['light', 'Светлая'], ['dark', 'Тёмная']].map(choice)),
+    el('p', { class: 'group-hint', text: 'Ctrl + и Ctrl − меняют масштаб всего окна.' }));
+}
 function markField(f) {
   f.node.classList.toggle('invalid', !!f.err);
   f.node.classList.toggle('dirty', !f.err && !same(f.value, f.orig));
@@ -79,6 +92,7 @@ export function renderSettings() {
   form.profile = S.profiles?.active || S.status.profile || null;
   const page = el('div', { class: 'page' }, el('h2', { text: 'Настройки' }), el('p', { class: 'lead', text: 'Сохраняются в активный профиль: ' + (S.status.profile || '—') + '.' }));
   root.append(page);
+  page.append(appearance());
   if (!S.settings || !S.settings.schema) { page.append(el('p', { class: 'muted', text: 'Загрузка…' })); return; }
   const { values, schema } = S.settings;
   const byKey = new Map(schema.map((s) => [s.key, s]));

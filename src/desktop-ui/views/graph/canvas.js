@@ -3,6 +3,7 @@ import { plural, trunc, oneLine, STATUS_LABEL } from '../../core/format.js';
 import { S, subscribe } from '../../core/store.js';
 import { NODE, layout, edgePath } from './layout.js';
 import { renderDetail } from './detail.js';
+import { statusDot } from '../../ui/status.js';
 
 const graph = { x: 0, y: 0, k: 1, fitted: false, manual: false, selectedId: null, w: 0, h: 0 };
 
@@ -47,9 +48,9 @@ export function renderGraph() {
   renderDetail(nodeById.get(graph.selectedId), { links, nodeById, taskById });
   const root = svgEl('g', { id: 'graph-root' });
   const defs = svgEl('defs', {});
-  for (const [k, c] of [['spawn', '#55607d'], ['result', '#4ade80'], ['failover', '#fb923c'], ['live', '#60a5fa']]) {
+  for (const k of ['spawn', 'result', 'failover', 'live']) {
     const mk = svgEl('marker', { id: 'ar-' + k, viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto' });
-    mk.append(svgEl('path', { d: 'M0 0L10 5L0 10z', fill: c })); defs.append(mk);
+    mk.append(svgEl('path', { d: 'M0 0L10 5L0 10z', class: 'arrow ' + k })); defs.append(mk);
   }
   root.append(defs);
   for (const l of links) {
@@ -132,7 +133,7 @@ function renderLegend() {
   const lg = $('legend');
   lg.append(el('span', null, el('i', { class: 'shape chat' }), 'чат'), el('span', null, el('i', { class: 'shape task' }), 'задача'));
   lg.append(el('i', { class: 'sep' }));
-  for (const k of ['running', 'waiting', 'done', 'error', 'failover', 'stopped']) lg.append(el('span', null, el('i', { class: 'dot st st-' + k }), STATUS_LABEL[k]));
+  for (const k of ['running', 'waiting', 'done', 'error', 'failover', 'stopped']) lg.append(statusDot(k));
   lg.append(el('i', { class: 'sep' }));
   for (const [k, t] of [['spawn', 'запуск'], ['result', 'результат'], ['failover', 'перенос при сбое']]) {
     const s = svgEl('svg', { viewBox: '0 0 26 8', 'aria-hidden': 'true' }); s.append(svgEl('line', { x1: 0, y1: 4, x2: 26, y2: 4, class: 'edge ' + k }));

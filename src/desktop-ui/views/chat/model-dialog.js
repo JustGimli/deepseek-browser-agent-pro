@@ -1,8 +1,9 @@
-import { $, el } from '../../core/dom.js';
+import { $, el, icon } from '../../core/dom.js';
 import { S, publish } from '../../core/store.js';
 import { api } from '../../core/api.js';
 import { actions } from '../../core/actions.js';
 import { toast } from '../../ui/toast.js';
+import { openDialog } from '../../ui/dialog.js';
 import { renderStatus } from './header.js';
 
 /** Save one setting from the chat. The settings form hears about it through 'setting-saved'. */
@@ -37,7 +38,7 @@ function renderModelList() {
   const current = S.settings?.values?.API_MODEL;
   const shown = matchingModels(query);
   for (const id of shown) {
-    list.append(el('li', null, el('button', { type: 'button', title: id, 'aria-current': id === current ? 'true' : null, onclick: () => chooseModel(id) }, el('span', { text: id }))));
+    list.append(el('li', null, el('button', { type: 'button', title: id, 'aria-current': id === current ? 'true' : null, onclick: () => chooseModel(id) }, el('span', { text: id }), id === current ? icon('check') : null)));
   }
   if (!shown.length) list.append(el('li', { class: 'none', text: models.list.length ? 'Ничего не найдено' : 'Платформа не вернула моделей' }));
 }
@@ -49,7 +50,7 @@ export async function openModelDialog() {
   list.setAttribute('aria-busy', 'true');
   list.append(el('li', { class: 'none', text: 'Загрузка…' }));
   renderModelList();
-  $('model-dialog').showModal();
+  openDialog($('model-dialog'));
   $('model-search').focus();
   let r, error = '';
   try { r = await api('GET', '/api/models'); }
