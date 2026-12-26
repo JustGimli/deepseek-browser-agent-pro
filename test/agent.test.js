@@ -309,3 +309,16 @@ test('project runs reserve profiles, count as busy, and block working-directory 
   await run;
   assert.equal(agent.busy, false);
 });
+
+test('the message being sent is not counted twice toward the rollover', async () => {
+  const runtimeConfig = { ...config, CONTEXT_ROLLOVER: 0.9 };
+  const agent = new Agent({ runtimeConfig });
+  agent._ctrl = new AbortController();
+  const sent = [];
+  agent.browser = { sendMessage: async msg => sent.push(msg) };
+  agent._rollover = async () => assert.fail('must not roll over at 60%');
+  const msg = agent.conversation.buildFollowUpMessage('x'.repeat(3000));
+  runtimeConfig.CONTEXT_LIMIT = Math.ceil(agent.conversation.estimatedTokens / 0.6);
+  await agent._send(msg);
+  assert.deepEqual(sent, [msg]);
+});

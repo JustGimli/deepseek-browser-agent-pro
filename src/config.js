@@ -27,7 +27,7 @@ const defaults = {
 
   // Agent
   MAX_ITERATIONS   : 300,
-  CONTEXT_LIMIT    : 128_000, // tokens (estimate)
+  CONTEXT_LIMIT    : 256_000, // tokens (estimate)
   CONTEXT_ROLLOVER : 0.9,     // summarize + move to a new chat at this fraction
   WORKING_DIR      : process.cwd(),
 

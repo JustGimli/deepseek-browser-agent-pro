@@ -20,6 +20,8 @@ This project uses [Semantic Versioning](https://semver.org/).
 - The Graph panel now keeps chat, task and execution lineage, including profile assignment and spawn, failover and result links
 
 ### Changed
+- `CONTEXT_LIMIT` defaults to 256000 instead of 128000 (an estimate, not confirmed for the DeepSeek web chat; lower it in Settings if needed)
+- `read_file` returns up to 100,000 characters at once, at most a quarter of the context
 - Redesigned the panel: icon rail, projects shown by default, lists first on Tasks and Profiles with creation in dialogs, Russian labels in Settings, and calmer graph nodes with links described in words
 - Long chats open faster (800 messages in about 0.15-0.25 s instead of 0.4-0.55 s, headless Chromium on the development machine)
 - The minimum Playwright version is 1.50.0, the first to ship Chromium 133
@@ -29,6 +31,7 @@ This project uses [Semantic Versioning](https://semver.org/).
 - Profile and proxy settings are isolated per runtime; proxy credentials are masked in panel API responses
 
 ### Fixed
+- New messages were counted twice towards the context limit
 - Malformed DSML tool calls no longer lose their arguments: a tag missing `parameter name="` is read, and invalid or ambiguous `args` JSON is returned to the model as a parse error instead of being run or guessed
 - Open menus, unsaved drafts and the focused graph node survive live updates
 - The API model picker hides non-chat models, and HTTP errors from the API provider now include its reason

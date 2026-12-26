@@ -15,13 +15,20 @@ const read = p => fs.readFileSync(path.join(dir, p), 'utf8');
 test.after(() => { stopProcesses(); fs.rmSync(dir, { recursive: true, force: true }); });
 
 test('read_file numbers lines and pages long files by whole lines', async () => {
-  file('long.txt', Array.from({ length: 5000 }, (_, i) => `line ${i + 1}`).join('\n'));
+  file('long.txt', Array.from({ length: 20000 }, (_, i) => `line ${i + 1}`).join('\n'));
   const first = await executeTool('read_file', { path: 'long.txt' });
-  assert.match(first, /^\[long\.txt \| lines 1–\d+ of 5000\]\n1: line 1\n/);
+  assert.match(first, /^\[long\.txt \| lines 1–\d+ of 20000\]\n1: line 1\n/);
   const next = Number(first.match(/start_line=(\d+)/)[1]);
   assert.ok(first.includes(`${next - 1}: line ${next - 1}`) && !first.includes('TRUNCATED'));
   const second = await executeTool('read_file', { path: 'long.txt', start_line: next, end_line: next + 1 });
-  assert.match(second, new RegExp(`^\\[long\\.txt \\| lines ${next}–${next + 1} of 5000\\]`));
+  assert.match(second, new RegExp(`^\\[long\\.txt \\| lines ${next}–${next + 1} of 20000\\]`));
+});
+
+test('read_file returns a ~50,000-char file whole', async () => {
+  file('mid.txt', Array.from({ length: 1000 }, () => 'x'.repeat(49)).join('\n'));
+  const out = await executeTool('read_file', { path: 'mid.txt' });
+  assert.match(out, /^\[mid\.txt \| lines 1–1000 of 1000\]/);
+  assert.ok(!out.includes('more: call read_file'));
 });
 
 test('write_file overwrites and appends', async () => {

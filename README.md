@@ -234,11 +234,11 @@ to change its `perMin` cap; `perSec` retains its configured value.
 | `SEND_DELAY` | `400` | Ms between typing and pressing Enter |
 | `BUSY_MAX_RETRIES` | `20` | Auto-clicks of Continue on "server unavailable" before failing |
 | `BUSY_RETRY_DELAY` | `3000` | Ms to wait after each Continue click |
-| `CONTEXT_LIMIT` | `128000` | Model context size (tokens, estimated) |
+| `CONTEXT_LIMIT` | `256000` | Model context size (tokens, estimated). The default is not confirmed for the DeepSeek web chat; lower it in Settings if needed |
 | `CONTEXT_ROLLOVER` | `0.9` | Fraction of the limit at which the chat is summarized and restarted |
 | `PROXY` | `""` | DeepSeek browser proxy (not used by `read_url` / `http_request` / `run_command`), `http://user:pass@host:port` or `socks5://…`; empty = direct |
 | `EXTRA_INSTRUCTIONS` | `""` | Text appended to the system prompt of every new chat |
-| `MAX_OUTPUT_LENGTH` | `8000` | Truncate long command outputs sent to AI |
+| `MAX_OUTPUT_LENGTH` | `8000` | Truncate long command outputs sent to AI; `read_file` allows at least twice this |
 | `DEBUG` | `false` | Verbose log lines in the panel |
 | `SESSION_DIR` | `~/.deepseek-agent/session` | Where browser cookies are saved |
 | `WEB_TIMEOUT` | `30000` | Default timeout (ms) for `browser_*` actions |
@@ -259,7 +259,7 @@ The agent can use these tools autonomously to complete your task:
 
 | Tool | Description |
 |---|---|
-| `read_file` | Read a file with line numbers; long files come in whole-line chunks (`start_line`) |
+| `read_file` | Read a file with line numbers; returns up to 100,000 characters at once (at most a quarter of the context, more if `MAX_OUTPUT_LENGTH` requires), longer files in whole-line chunks (`start_line`) |
 | `write_file` | Create, overwrite or `append` to a file (auto-creates directories) |
 | `write_files` | Write multiple files at once (batch scaffold) |
 | `replace_in_file` | Edit a file: `find` must match exactly once (or `all_occurrences`), regex optional |

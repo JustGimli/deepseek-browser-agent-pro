@@ -648,7 +648,7 @@ class DeepSeekAgent {
       this.conversation.baseChars += notes.length;
       logger.info('Your message was delivered.');
     }
-    const projected = this.conversation.estimatedTokens + Math.ceil(msg.length / 3);
+    const projected = this.conversation.estimatedTokens; // msg is already in the history
     if (projected / this.config.CONTEXT_LIMIT >= this.config.CONTEXT_ROLLOVER) {
       return this._rollover(msg);
     }

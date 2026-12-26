@@ -106,7 +106,7 @@ module.exports.tools = {
 
   // ── File Reading ────────────────────────────────────────────────────────────
   read_file: {
-    description: 'Read a file with line numbers. Long files come in chunks — the result says which start_line to use next.',
+    description: 'Read a file with line numbers. The whole file is returned; only very long files come in chunks — the result then says which start_line to use next.',
     parameters: {
       path        : { type: 'string',  required: true,  description: 'Path to the file' },
       start_line  : { type: 'number',  required: false, description: 'First line to read (1-indexed, default 1)' },
@@ -117,7 +117,8 @@ module.exports.tools = {
       if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop(); // trailing newline is not a line
       const first  = Math.max(1, Number(start_line) || 1);
       const last   = Math.min(lines.length, Number(end_line) || lines.length);
-      const budget = config.MAX_OUTPUT_LENGTH * 2; // code reads need more room than command output
+      // Code reads need far more room than command output: up to a quarter of the context (~3 chars/token)
+      const budget = Math.max(config.MAX_OUTPUT_LENGTH * 2, Math.min(100_000, config.CONTEXT_LIMIT * 0.75));
 
       // Whole lines only, so the model never edits around a silently cut middle
       const out = [];
