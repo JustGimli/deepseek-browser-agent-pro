@@ -10,18 +10,26 @@ This project uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Light and dark themes (system, light or dark in Settings) and bundled Golos Text and JetBrains Mono fonts
+- Panel agent names («Главный агент», «Субагент N: task») with a filter by agent in the chat header
+- A work rail that groups the agent's consecutive steps in the chat
+- A graph legend popover
 - Browser / API mode selector in the chat, and a model picker that lists the platform's models or accepts a typed ID; changing the model keeps the chat
 - Linux desktop panel with local-file UI, in-process commands and a private Unix socket for reopening the running app; existing browser sessions and project paths remain in place
 - Multi-account subagent orchestration: tasks can target named profiles or rotate automatically across available accounts, with a separate Chromium session, proxy, prompt and rate-limit history per profile
 - The Graph panel now keeps chat, task and execution lineage, including profile assignment and spawn, failover and result links
 
 ### Changed
+- Redesigned the panel: icon rail, projects shown by default, lists first on Tasks and Profiles with creation in dialogs, Russian labels in Settings, and calmer graph nodes with links described in words
+- Long chats open faster (800 messages in about 0.15-0.25 s instead of 0.4-0.55 s, headless Chromium on the development machine)
+- The minimum Playwright version is 1.50.0, the first to ship Chromium 133
 - Removed the HTTP panel, `--port` and `--browser`; the AppImage opens the desktop window directly
 - Managed session and project directories use private permissions; MCP environment values are masked in panel settings
 - Subagent retries are limited to transient failures and stop after potentially mutating tool calls, preventing accidental duplicate side effects
 - Profile and proxy settings are isolated per runtime; proxy credentials are masked in panel API responses
 
 ### Fixed
+- Open menus, unsaved drafts and the focused graph node survive live updates
 - The API model picker hides non-chat models, and HTTP errors from the API provider now include its reason
 - Saving an API key without a model no longer fails with "Browser restart failed: Set the API model and key in Settings."
 - The API provider cannot be enabled without a key, and a rejected key (HTTP 401/403) is reported as such

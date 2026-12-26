@@ -251,7 +251,7 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   assert.equal(await page.locator('.gnode.type-agent').count(), 0, 'task cards already show their executor');
   assert.match(await page.locator('#graph-list').textContent(), /Audit panel.*worker-a/);
   assert.equal(await page.locator('.edge-label').count(), 0, 'edge labels do not overlap task cards');
-  assert.match(await page.locator('#graph-list').textContent(), /spawn:.*result:/s);
+  assert.match(await page.locator('#graph-list').textContent(), /запустил.*вернул результат/s);
   const resultRoute = await page.locator('#graph .edge.result').evaluate(edge => {
     const path = edge.getBoundingClientRect();
     const parent = document.querySelector('.gnode[data-node-id="task-main-current"]').getBoundingClientRect();
@@ -260,7 +260,7 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   });
   assert.ok(resultRoute.topGap < 6 && resultRoute.bottomGap < 6, 'result arrow runs directly between card edges');
   const chatStarts = await page.locator('#graph .edge.spawn').evaluateAll(edges => edges
-    .filter(edge => edge.querySelector('title')?.textContent.startsWith('chat-e2e →'))
+    .filter(edge => edge.dataset.from === 'chat-e2e')
     .map(edge => edge.getPointAtLength(0).x));
   assert.equal(chatStarts.length, 2);
   assert.notEqual(chatStarts[0], chatStarts[1], 'chat arrows leave at separate points');

@@ -86,11 +86,11 @@ function profileRow({ name }) {
     if (!(await confirmDialog('Удалить профиль «' + name + '»?', 'Профиль исчезнет из списка. Папка сессии останется на диске.', 'Удалить'))) return;
     if (await act('DELETE', url, undefined, 'Профиль удалён')) reloadProfiles();
   };
-  const state = el('span', { class: 'profile-runtime', role: 'status' }), badge = el('span', { class: 'badge' });
+  const state = el('span', { role: 'status' }), badge = el('span', { class: 'badge' });
   const meta = el('p', { class: 'item-meta' }), pauseNote = el('p', { class: 'item-meta warn' }), loginNote = el('p', { class: 'item-meta', text: LOGIN_HINT });
   const path = el('p', { class: 'mono-note' });
   const activateBtn = button({ class: 'profile-activate', onclick: activate });
-  const startBtn = button({ class: 'profile-start', onclick: startOrStop });
+  const startBtn = button({ onclick: startOrStop });
   const more = iconButton({ label: 'Действия с профилем ' + name, icon: 'more' });
   const actionsMenu = menu(more, []);
   body.append(

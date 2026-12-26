@@ -1,60 +1,72 @@
-/* Graph view: legend, canvas, nodes, edges, detail panel. */
-.legend { display: flex; gap: var(--s3); flex-wrap: wrap; align-items: center; font-size: var(--t-meta); color: var(--fg-2); }
-.legend > span { display: inline-flex; align-items: center; gap: .3125rem; }
+/* Graph view: header, legend, canvas, nodes, edges, detail panel. */
+.graph-top { container: graph-top / inline-size; flex: none; display: flex; align-items: center; gap: var(--s1); height: 2.75rem; padding: 0 var(--s3); border-bottom: 1px solid var(--line); white-space: nowrap; }
+.graph-top h2 { margin-right: var(--s2); font-size: var(--t-body); }
+.graph-top > .muted { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--t-meta); }
+.graph-top > button { flex: none; min-height: var(--h-dense); padding-inline: var(--s2); font-size: var(--t-dense); }
+.legend { max-width: 92vw; padding: var(--s3); font-size: var(--t-meta); color: var(--fg-2); position-area: bottom span-left; }
+.legend:popover-open { display: flex; align-items: flex-start; gap: var(--s4); }
+.legend > div { display: grid; justify-items: start; gap: var(--s2); }
+.legend h3 { font-size: var(--t-meta); color: var(--fg-3); font-weight: 500; }
+.legend span { display: inline-flex; align-items: center; gap: .375rem; }
 .legend svg { width: 1.625rem; height: .5rem; overflow: visible; }
-.legend .sep { width: 1px; height: .875rem; background: var(--line); }
-.legend .shape { width: .6875rem; height: .6875rem; border: 2px solid var(--accent); display: inline-block; border-radius: var(--r-s); }
+.legend .shape { width: 1rem; height: .75rem; border: 1px solid var(--line-strong); border-radius: var(--r-s); }
 .legend .shape.chat { border-style: dashed; }
-.legend .shape.task { border-color: var(--warn); }
+.legend .shape.sel { border: 2px solid var(--accent); background: var(--accent-bg); }
+
 .graph-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 17.5rem; }
+.graph-layout.empty { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.graph-layout.empty :is(.graph-detail, .graph-tip) { display: none; }
 .graph-wrap { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
-.graph-detail { min-width: 0; overflow: auto; padding: var(--s4); border-left: 1px solid var(--line); background: var(--bg-side); }
-.graph-detail h3 { margin: var(--s1) 0 var(--s4); overflow-wrap: anywhere; font-size: var(--t-section); line-height: 1.4; }
-.graph-detail h4 { margin: var(--s4) 0 var(--s2); font-size: var(--t-meta); color: var(--fg-2); }
-.graph-detail dl { display: grid; grid-template-columns: 6rem minmax(0, 1fr); gap: .4375rem; margin: 0; font-size: var(--t-meta); }
+.graph-detail { min-width: 0; overflow: auto; padding: var(--s4); border-left: 1px solid var(--line); font-size: var(--t-dense); }
+.graph-detail h3 { margin: var(--s1) 0 var(--s3); overflow-wrap: anywhere; font-size: var(--t-section); line-height: 1.4; }
+.graph-detail h4 { margin: var(--s4) 0 var(--s2); font-size: var(--t-meta); font-weight: 500; color: var(--fg-3); }
+.graph-detail dl { display: grid; grid-template-columns: 6rem minmax(0, 1fr); gap: var(--s2); margin: 0; }
 .graph-detail dt { color: var(--fg-3); }
 .graph-detail dd { margin: 0; overflow-wrap: anywhere; }
-.graph-detail > button { margin-top: var(--s4); }
-.graph-detail-kind { color: var(--accent); font-size: var(--t-meta); font-weight: 600; }
-.graph-relations { margin: 0 0 var(--s4); padding-left: 1.0625rem; color: var(--fg-2); font-size: var(--t-meta); overflow-wrap: anywhere; }
+.graph-detail button { margin-top: var(--s4); }
+.graph-detail-kind { color: var(--fg-3); font-size: var(--t-meta); }
+.graph-relations { margin: 0; padding: 0; list-style: none; color: var(--fg-2); overflow-wrap: anywhere; }
 .graph-relations li + li { margin-top: var(--s2); }
-.graph-messages { display: grid; gap: .4375rem; font-size: var(--t-meta); }
-.graph-messages details { border: 1px solid var(--line); border-radius: var(--r); padding: .375rem var(--s2); }
-.graph-messages summary { cursor: pointer; overflow-wrap: anywhere; }
-.graph-messages p { margin-top: var(--s2); color: var(--fg-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.graph-messages { display: grid; gap: var(--s2); }
+.graph-messages summary { overflow-wrap: anywhere; font-size: var(--t-dense); }
+.graph-messages p { margin-top: var(--s1); color: var(--fg-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+
 .graph { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; user-select: none; }
 .graph.panning { cursor: grabbing; }
-.graph-tip { position: absolute; left: var(--s3); bottom: .625rem; font-size: var(--t-meta); color: var(--fg-3); pointer-events: none; }
-.empty-note { position: absolute; inset: 0; display: grid; place-items: center; color: var(--fg-3); pointer-events: none; }
-.edge { fill: none; stroke-width: 1.8; }
+.graph-tip { position: absolute; left: var(--s3); right: var(--s3); bottom: .625rem; font-size: var(--t-meta); color: var(--fg-3); pointer-events: none; }
+.empty-note { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: var(--s3); padding: var(--s4); text-align: center; color: var(--fg-2); }
+.edge { fill: none; stroke-width: 1.25; }
 .edge.spawn { stroke: var(--line-strong); }
 .edge.result { stroke: var(--ok); stroke-dasharray: 6 4; }
 .edge.failover { stroke: var(--fail); stroke-dasharray: 2 4; stroke-linecap: round; }
-.edge.live { animation: flow 1s linear infinite; stroke-dasharray: 6 4; stroke: var(--run); }
+.edge.live { stroke: var(--run); stroke-dasharray: 6 4; }
+.graph .edge.live { animation: flow 1s linear infinite; }
 .arrow.spawn { fill: var(--line-strong); }
 .arrow.result { fill: var(--ok); }
 .arrow.failover { fill: var(--fail); }
 .arrow.live { fill: var(--run); }
 @keyframes flow { to { stroke-dashoffset: -20; } }
-.gnode { cursor: pointer; }
-.gnode .card { fill: var(--bg-raised); stroke: var(--c, var(--idle)); stroke-width: 1.5; }
-.gnode.type-chat .card { stroke: var(--accent); stroke-dasharray: 6 3; }
-.gnode.type-task .card { stroke: var(--warn); }
-.gnode:hover .card { fill: var(--bg-hover); }
-.gnode.sel .card { stroke-width: 2.5; fill: var(--accent-bg); }
-.gnode .halo { fill: none; stroke: var(--c); stroke-width: 2; opacity: 0; }
-.gnode.st-running .halo { animation: halo 1.8s ease-out infinite; }
-@keyframes halo { 0% { opacity: .7; stroke-width: 1; } 100% { opacity: 0; stroke-width: 9; } }
-.gnode .led { fill: var(--c, var(--idle)); }
-.gnode .kind { fill: var(--fg-2); font: 600 var(--t-meta) var(--sans); }
-.gnode .title { fill: var(--fg); font: 600 var(--t-dense) var(--mono); }
-.gnode .sub { fill: var(--fg-2); font: var(--t-meta) var(--sans); }
-.gnode .state { fill: var(--fg-2); font: 500 var(--t-meta) var(--sans); }
-.gnode:focus-visible { outline: none; }
-.gnode:focus-visible .card { stroke: var(--accent); stroke-width: 3; }
 
-@media (width < 640px) {
-  .graph-layout { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) minmax(165px, 30%); }
+.gnode { cursor: pointer; outline: none; }
+.gnode .card { fill: var(--bg-raised); stroke: var(--line-strong); stroke-width: 1; }
+.gnode.type-chat .card { stroke-dasharray: 6 3; }
+.gnode.st-error .card { stroke: var(--err); }
+.gnode:hover .card { fill: var(--bg-hover); }
+.gnode.sel .card { stroke: var(--accent); stroke-width: 2; fill: var(--accent-bg); }
+.gnode:focus-visible .card { stroke: var(--accent); stroke-width: 3; }
+.node-body { height: 100%; display: flex; flex-direction: column; justify-content: center; gap: .1875rem; padding: 0 var(--s3); overflow: hidden; font-size: var(--t-meta); line-height: 1rem; color: var(--fg-2); }
+.node-head { display: flex; align-items: center; gap: var(--s1); }
+.node-head .ico { width: .75rem; height: .75rem; }
+.node-head .state { margin-left: auto; }
+.node-body .title { flex: none; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; color: var(--fg); font-size: var(--t-dense); font-weight: 600; line-height: 1.125rem; }
+.node-body .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+@container graph-top (width < 35rem) {
+  .graph-top .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+/* Below 900px the side panel would leave the canvas too narrow. */
+@media (width < 900px) {
+  .graph-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(10.5rem, 30%); }
   .graph-detail { border-left: 0; border-top: 1px solid var(--line); padding: var(--s3); }
 }
 @media (width < 640px) {

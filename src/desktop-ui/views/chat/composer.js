@@ -6,7 +6,7 @@ import { toast } from '../../ui/toast.js';
 import { scrollEnd } from './timeline.js';
 import { openModelDialog } from './model-dialog.js';
 
-export function renderChatContext() {
+function renderChatContext() {
   const selected = S.archive?.chat;
   const input = $('input');
   $('btn-live-chat').hidden = !selected;

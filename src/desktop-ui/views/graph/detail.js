@@ -1,31 +1,53 @@
 import { $, el } from '../../core/dom.js';
-import { trunc, oneLine, ROLE_LABEL, STATUS_LABEL } from '../../core/format.js';
+import { trunc, oneLine, keyArg, parseArgs, ROLE_LABEL } from '../../core/format.js';
 import { S, agentRef } from '../../core/store.js';
 import { actions } from '../../core/actions.js';
+import { statusDot } from '../../ui/status.js';
 
-export function renderDetail(selectedNode, { links, nodeById, taskById }) {
-  const detail = $('graph-detail'); detail.textContent = '';
-  if (selectedNode) {
-    const name = selectedNode.title || selectedNode.label || selectedNode.id;
-    const related = links.filter(l => l.kind !== 'contains' && (l.from === selectedNode.id || l.to === selectedNode.id));
-    const recent = S.messages.filter(m => m.type !== 'log' && (selectedNode.type === 'chat' ? m.chatId === selectedNode.id : m.taskId === selectedNode.id)).slice(-3);
-    const relationName = (id) => nodeById.get(id)?.title || nodeById.get(id)?.label || id;
-    const who = selectedNode.agentId ? agentRef(selectedNode.agentId) : null;
-    const relationLabel = { spawn: 'запустил', result: 'вернул результат', failover: 'перенос после сбоя' };
-    detail.append(...[el('div', { class: 'graph-detail-kind', text: selectedNode.type === 'chat' ? 'Чат' : 'Задача' }),
-      el('h3', { text: name }),
+const MESSAGE_LABEL = { user: 'Вы', assistant: 'Агент', tool: 'Инструмент', final: 'Итог', prompt: 'Промпт', response: 'Ответ модели' };
+
+/** A link between two nodes in plain words. */
+export function relation({ from, to, kind }, nameOf) {
+  const a = `«${nameOf(from)}»`, b = `«${nameOf(to)}»`;
+  if (kind === 'result') return `${a} вернул результат в ${b}`;
+  if (kind === 'failover') return `перенос после сбоя: из ${a} в ${b}`;
+  if (kind === 'contains') return `${a} содержит ${b}`;
+  return `${a} ${kind === 'assign' ? 'поручил' : 'запустил'} ${b}`;
+}
+
+function messageItem(m) {
+  const label = m.role === 'assistant' && m.agentId && m.agentId !== 'main' ? agentRef(m.agentId).short : MESSAGE_LABEL[m.role] || 'Сообщение';
+  const args = m.role === 'tool' && m.phase === 'call' && parseArgs(m.text);
+  const text = [m.role === 'tool' && m.name, args ? keyArg(args) : m.text].filter(Boolean).join(' ');
+  return el('details', null,
+    el('summary', { text: `${label}: ${trunc(oneLine(text), 70)}` }),
+    el('p', { text }));
+}
+
+let shown = '';
+export function renderDetail(node, { links, nameOf, taskById }) {
+  const box = el('div');
+  if (node) {
+    const related = links.filter(l => l.kind !== 'contains' && (l.from === node.id || l.to === node.id));
+    const recent = S.messages.filter(m => m.type !== 'log' && (node.type === 'chat' ? m.chatId === node.id : m.taskId === node.id)).slice(-3);
+    const who = node.agentId ? agentRef(node.agentId) : null;
+    const row = (name, value, title) => [el('dt', { text: name }), el('dd', { title }, value)];
+    box.append(
+      el('div', { class: 'graph-detail-kind', text: node.type === 'chat' ? 'Чат' : 'Задача' }),
+      el('h3', { text: node.title || node.label || node.id }),
       el('dl', null,
-        el('dt', { text: 'Статус' }), el('dd', { text: STATUS_LABEL[selectedNode.status] || selectedNode.status || 'ожидает' }),
-        el('dt', { text: 'Исполнитель' }), el('dd', { text: who?.name || '—', title: who?.hint }),
-        el('dt', { text: 'Профиль' }), el('dd', { text: selectedNode.profile || '—' }),
-        selectedNode.role ? el('dt', { text: 'Роль' }) : null, selectedNode.role ? el('dd', { text: ROLE_LABEL[selectedNode.role] || selectedNode.role }) : null),
-      recent.length ? el('h4', { text: 'Последние сообщения' }) : null,
-      recent.length ? el('div', { class: 'graph-messages' }, ...recent.map(m => el('details', null,
-        el('summary', { text: `${m.role || 'сообщение'}: ${trunc(oneLine(m.text || ''), 70)}` }),
-        el('p', { text: m.text || '' })))) : null,
-      related.length ? el('h4', { text: 'Взаимодействия' }) : null,
-      related.length ? el('ul', { class: 'graph-relations' }, ...related.map((l) => el('li', { text: `${relationName(l.from)} → ${relationName(l.to)}: ${relationLabel[l.kind] || l.kind}` }))) : null].filter(Boolean));
-    const chatId = selectedNode.type === 'chat' ? selectedNode.id : selectedNode.chatId || taskById.get(selectedNode.taskId)?.chatId;
-    if (chatId && S.chats.has(chatId)) detail.append(el('button', { type: 'button', text: 'Открыть чат', onclick: async () => { if (await actions.selectChat(chatId)) actions.show('chat'); } }));
-  } else detail.append(el('p', { class: 'muted', text: 'Выберите узел графа.' }));
+        ...row('Статус', statusDot(node.status || 'idle')),
+        ...row('Исполнитель', who?.name || '—', who?.hint),
+        ...row('Профиль', node.profile || '—'),
+        ...(node.role ? row('Роль', ROLE_LABEL[node.role] || node.role) : [])));
+    if (recent.length) box.append(el('h4', { text: 'Последние сообщения' }), el('div', { class: 'graph-messages' }, ...recent.map(messageItem)));
+    if (related.length) box.append(el('h4', { text: 'Взаимодействия' }), el('ul', { class: 'graph-relations' }, ...related.map((l) => el('li', { text: relation(l, nameOf) }))));
+    const chatId = node.type === 'chat' ? node.id : node.chatId || taskById.get(node.taskId)?.chatId;
+    if (chatId && S.chats.has(chatId)) box.append(el('button', { type: 'button', text: 'Открыть чат', onclick: async () => { if (await actions.selectChat(chatId)) actions.show('chat'); } }));
+  } else box.append(el('p', { class: 'muted', text: 'Выберите узел графа.' }));
+  // Unchanged content keeps its open messages and focus across events.
+  const key = (node?.id || '') + box.innerHTML;
+  if (key === shown) return;
+  shown = key;
+  $('graph-detail').replaceChildren(box);
 }

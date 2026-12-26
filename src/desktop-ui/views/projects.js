@@ -78,7 +78,7 @@ function projectGroup({ id }) {
     },
   };
 }
-export function renderProjects() {
+function renderProjects() {
   $('btn-show-archived').setAttribute('aria-pressed', String(S.showArchived));
   const projects = S.projects.slice();
   if (S.project && !projects.some(project => project.id === S.project.id)) projects.unshift({ ...S.project, chats: [] });

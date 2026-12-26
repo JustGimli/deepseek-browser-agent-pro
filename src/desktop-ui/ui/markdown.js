@@ -15,7 +15,7 @@ function inline(text, parent) {
   }
   if (last < text.length) parent.append(text.slice(last));
 }
-export function codeBlock(code, lang) {
+function codeBlock(code, lang) {
   return el('div', { class: 'codeblock' },
     el('header', null, el('span', { text: lang || 'code' }), copyButton(() => code, 'Копировать')),
     el('pre', null, el('code', { text: code })));

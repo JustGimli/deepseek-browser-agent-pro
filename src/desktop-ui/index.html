@@ -40,7 +40,6 @@
     <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></symbol>
     <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></symbol>
     <symbol id="i-board" viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="16" rx="2"/><rect x="14" y="4" width="7" height="9" rx="2"/><path d="M6 8h1M17 8h1M6 12h1"/></symbol>
-    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.5"/></symbol>
     <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></symbol>
     <symbol id="i-agents" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.7a3.5 3.5 0 0 1 0 6.6M17.5 14a6.5 6.5 0 0 1 4 6"/></symbol>
     <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
@@ -79,9 +78,9 @@
           <button id="btn-projects" class="ghost icon-only btn-projects" type="button" aria-label="Открыть проекты" aria-controls="projects-sidebar" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg></button>
           <strong id="chat-title">Новый чат</strong>
           <div id="agent-chips" class="agent-filter"></div>
-          <button id="chat-status-btn" class="ghost chat-status" type="button" popovertarget="chat-status-pop" aria-haspopup="dialog" aria-expanded="false"><i class="dot" id="chat-status-dot" aria-hidden="true"></i><span class="lbl" id="chat-status-label">Состояние чата</span></button>
+          <button id="chat-status-btn" class="ghost" type="button" popovertarget="chat-status-pop" aria-haspopup="dialog" aria-expanded="false"><i class="dot" id="chat-status-dot" aria-hidden="true"></i><span class="lbl" id="chat-status-label">Состояние чата</span></button>
           <div id="chat-status-pop" class="menu status-pop" popover role="dialog" aria-label="Состояние чата">
-            <dl id="statusbar">
+            <dl>
               <dt>Профиль</dt><dd id="st-profile"><b>—</b></dd>
               <dt>Состояние</dt><dd id="st-busy"><i class="dot" aria-hidden="true"></i><span>—</span></dd>
               <dt>Контекст</dt><dd id="st-ctx"><span class="bar" aria-hidden="true"><i></i></span><b>—</b><span id="st-tokens"></span><small>У лимита чат переносится в новый с кратким итогом.</small></dd>
@@ -123,20 +122,21 @@
       </section>
 
       <section id="view-graph" class="view" aria-label="Граф агентов" hidden>
-        <h2 class="visually-hidden">Граф чата и агентов</h2>
-        <div class="toolbar">
-          <div class="legend" id="legend" aria-label="Легенда"></div>
-          <span class="spacer"></span>
+        <div class="graph-top">
+          <h2>Граф</h2>
           <span class="muted" id="graph-count"></span>
-          <button id="btn-zoom-out" class="ghost icon-only" aria-label="Уменьшить" title="Уменьшить"><svg class="ico" aria-hidden="true"><use href="#i-minus"/></svg></button>
-          <button id="btn-zoom-in" class="ghost icon-only" aria-label="Увеличить" title="Увеличить"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg></button>
-          <button id="btn-fit" class="ghost" title="Вписать граф"><svg class="ico" aria-hidden="true"><use href="#i-fit"/></svg><span>Вписать</span></button>
+          <span class="spacer"></span>
+          <button id="btn-legend" class="ghost" type="button" popovertarget="legend" aria-haspopup="dialog" aria-expanded="false" aria-label="Обозначения" title="Обозначения"><svg class="ico" aria-hidden="true"><use href="#i-list"/></svg><span class="lbl">Обозначения</span></button>
+          <div id="legend" class="menu legend" popover role="dialog" aria-label="Обозначения"></div>
+          <button id="btn-zoom-out" type="button" class="ghost icon-only" aria-label="Уменьшить" title="Уменьшить"><svg class="ico" aria-hidden="true"><use href="#i-minus"/></svg></button>
+          <button id="btn-zoom-in" type="button" class="ghost icon-only" aria-label="Увеличить" title="Увеличить"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg></button>
+          <button id="btn-fit" type="button" class="ghost" aria-label="Вписать" title="Вписать граф"><svg class="ico" aria-hidden="true"><use href="#i-fit"/></svg><span class="lbl">Вписать</span></button>
         </div>
         <div id="graph-layout" class="graph-layout">
           <div id="graph-wrap" class="graph-wrap">
             <svg id="graph" class="graph" role="img" aria-label="Граф чатов, задач и агентов" aria-describedby="graph-list"></svg>
             <ol id="graph-list" class="visually-hidden" aria-label="Узлы и связи графа"></ol>
-            <div id="graph-empty" class="empty-note" hidden>Запустите задачу в чате, чтобы увидеть её связи.</div>
+            <div id="graph-empty" class="empty-note" hidden><p>Запустите задачу в чате, чтобы увидеть её связи.</p><button id="btn-graph-chat" type="button">Открыть чат</button></div>
             <div class="graph-tip">Перетаскивайте для сдвига · колесо — масштаб · выберите узел для подробностей</div>
           </div>
           <aside id="graph-detail" class="graph-detail" aria-label="Сведения об узле"></aside>

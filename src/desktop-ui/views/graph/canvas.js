@@ -1,15 +1,15 @@
-import { $, el, svgEl } from '../../core/dom.js';
-import { plural, trunc, oneLine, STATUS_LABEL } from '../../core/format.js';
+import { $, el, svgEl, icon, keyedList } from '../../core/dom.js';
+import { plural, oneLine, STATUS_LABEL } from '../../core/format.js';
 import { S, subscribe, agentRef } from '../../core/store.js';
 import { NODE, layout, edgePath } from './layout.js';
-import { renderDetail } from './detail.js';
+import { renderDetail, relation } from './detail.js';
+import { actions } from '../../core/actions.js';
 import { statusDot } from '../../ui/status.js';
 
 const graph = { x: 0, y: 0, k: 1, fitted: false, manual: false, selectedId: null, w: 0, h: 0 };
 
 export function renderGraph() {
   if ($('view-graph').hidden) return;
-  const svg = $('graph'); svg.textContent = '';
   let rootChat = S.chats.get(S.selectedChatId) || S.chats.get(S.status.chatId) || [...S.chats.values()].findLast(c => c.agentId === 'main');
   const visited = new Set();
   while (rootChat && !visited.has(rootChat.id)) {
@@ -34,61 +34,85 @@ export function renderGraph() {
   const taskById = new Map(tasks.map(t => [t.id, t]));
   const nodes = [...chats, ...tasks];
   const nodeById = new Map(nodes.map((n) => [n.id, n]));
-  const graphList = $('graph-list'); graphList.textContent = '';
-  for (const n of nodes) graphList.append(el('li', { text: `${n.type === 'chat' ? 'Чат' : n.type === 'task' ? 'Задача' : 'Агент'}: ${n.title || n.label || n.id}; профиль ${n.profile || 'не указан'}; ${STATUS_LABEL[n.status] || n.status || 'ожидает'}` }));
   $('graph-empty').hidden = nodes.length > 0;
+  $('graph-layout').classList.toggle('empty', !nodes.length);
   $('graph-count').textContent = nodes.length ? nodes.length + ' ' + plural(nodes.length, 'узел', 'узла', 'узлов') : '';
   const links = S.links.filter(l => nodeById.has(l.from) && nodeById.has(l.to));
   for (const t of tasks) if (t.parentId === rootChat?.id) links.push({ from: rootChat.id, to: t.id, kind: 'contains' });
-  for (const link of links) graphList.append(el('li', { text: `${link.kind}: ${taskById.get(link.from)?.title || link.from} → ${taskById.get(link.to)?.title || link.to}` }));
+  const nameOf = (id) => nodeById.get(id)?.title || nodeById.get(id)?.label || id;
+  setList([
+    ...nodes.map((n) => `${n.type === 'chat' ? 'Чат' : 'Задача'}: ${n.title || n.label || n.id}; профиль ${n.profile || 'не указан'}; ${STATUS_LABEL[n.status] || n.status || 'ожидает'}`),
+    ...links.map((l) => relation(l, nameOf)),
+  ]);
   const { pos, width, height } = layout(nodes);
   const geometryChanged = graph.w !== width || graph.h !== height;
   graph.w = width; graph.h = height;
   if (!nodeById.has(graph.selectedId)) graph.selectedId = tasks.findLast(t => t.status === 'running')?.id || tasks.at(-1)?.id || rootChat?.id || null;
-  renderDetail(nodeById.get(graph.selectedId), { links, nodeById, taskById });
-  const root = svgEl('g', { id: 'graph-root' });
-  const defs = svgEl('defs', {});
-  for (const k of ['spawn', 'result', 'failover', 'live']) {
-    const mk = svgEl('marker', { id: 'ar-' + k, viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto' });
-    mk.append(svgEl('path', { d: 'M0 0L10 5L0 10z', class: 'arrow ' + k })); defs.append(mk);
-  }
-  root.append(defs);
-  for (const l of links) {
-    const a = pos.get(l.from), b = pos.get(l.to); if (!a || !b) continue;
+  renderDetail(nodeById.get(graph.selectedId), { links, nameOf, taskById });
+  keyedList($('graph-edges'), links.filter((l) => pos.has(l.from) && pos.has(l.to)).map((l) => {
     const live = ['spawn', 'assign'].includes(l.kind) && nodeById.get(l.to)?.status === 'running';
     const kind = live ? 'live' : (['result', 'failover'].includes(l.kind) ? l.kind : 'spawn');
-    const p = svgEl('path', { d: edgePath(a, b, l.kind), class: 'edge ' + kind, 'marker-end': `url(#ar-${kind})` });
-    p.append(svgEl('title', {}, `${l.from} → ${l.to} (${l.kind})`));
-    root.append(p);
-  }
-  for (const a of nodes) {
-    const p = pos.get(a.id); if (!p) continue;
-    const st = a.status || 'idle', task = oneLine(a.title || a.task || '');
-    const kindLabel = a.type === 'chat' ? 'Чат' : a.type === 'task' ? 'Задача' : 'Агент';
-    const logicalAgent = a.agentId || a.id;
-    const who = a.type === 'chat' && !a.agentId ? null : agentRef(logicalAgent);
-    const title = a.title || a.id;
-    const attrs = { class: `gnode type-${a.type} st-${st}` + (graph.selectedId === a.id ? ' sel' : ''), role: 'button', tabindex: 0, 'data-node-id': a.id, 'aria-label': `${kindLabel} ${title}, ${STATUS_LABEL[st] || st}. ${task}`, transform: `translate(${p.x},${p.y})` };
-    const g = svgEl('g', attrs);
-    g.append(svgEl('rect', { class: 'halo', width: NODE.w, height: NODE.h, rx: 12 }));
-    g.append(svgEl('rect', { class: 'card', width: NODE.w, height: NODE.h, rx: 12 }));
-    g.append(svgEl('circle', { class: 'led', cx: 16, cy: 19, r: 4.5 }));
-    g.append(svgEl('text', { class: 'kind', x: 30, y: 22 }, kindLabel));
-    g.append(svgEl('text', { class: 'state', x: NODE.w - 12, y: 23, 'text-anchor': 'end' }, STATUS_LABEL[st] || st));
-    const cut = title.length > 23 ? Math.max(title.lastIndexOf(' ', 23), 12) : title.length;
-    g.append(svgEl('text', { class: 'title', x: 14, y: 45 }, trunc(title.slice(0, cut), 23)));
-    g.append(svgEl('text', { class: 'title', x: 14, y: 62 }, trunc(title.slice(cut).trim(), 23)));
-    g.append(svgEl('text', { class: 'sub', x: 14, y: 79 }, trunc([a.profile, who?.short].filter(Boolean).join(' · '), 30)));
-    g.append(svgEl('title', {}, `${kindLabel}: ${title} [${STATUS_LABEL[st] || st}]\n${task}${who ? '\n' + who.hint : ''}`));
-    const go = () => { graph.selectedId = a.id; renderGraph(); };
-    g.addEventListener('click', go);
-    g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); document.querySelectorAll('.gnode').forEach((node) => { if (node.dataset.nodeId === a.id) node.focus(); }); } });
-    root.append(g);
-  }
-  svg.append(root);
+    return { from: l.from, key: `${l.from} ${l.to} ${l.kind}`, kind, d: edgePath(pos.get(l.from), pos.get(l.to), l.kind), text: relation(l, nameOf) };
+  }), (e) => e.key, createEdge);
+  keyedList($('graph-nodes'), nodes.map((a) => ({ a, p: pos.get(a.id), sel: graph.selectedId === a.id })), (n) => n.a.id, createNode);
   if ((!graph.fitted || (geometryChanged && !graph.manual)) && nodes.length) fitGraph();
   applyView();
 }
+
+let listed = '';
+function setList(rows) {
+  const key = rows.join('\n');
+  if (key === listed) return;
+  listed = key;
+  $('graph-list').replaceChildren(...rows.map((text) => el('li', { text })));
+}
+
+/** Rows persist across renders (focus, hover); `draw` runs only when `key` changes. */
+function row(node, keyOf, draw) {
+  let last;
+  return { node, update(item) { const key = keyOf(item); if (key !== last) { last = key; draw(item); } } };
+}
+
+function createEdge() {
+  const path = svgEl('path', {}), title = svgEl('title', {});
+  path.append(title);
+  return row(path, (e) => [e.kind, e.d, e.text].join('|'), (e) => {
+    path.setAttribute('d', e.d);
+    path.setAttribute('class', 'edge ' + e.kind);
+    path.setAttribute('marker-end', `url(#ar-${e.kind})`);
+    path.setAttribute('data-from', e.from);
+    title.textContent = e.text;
+  });
+}
+
+function createNode({ a: { id } }) {
+  const g = svgEl('g', { role: 'button', tabindex: 0, 'data-node-id': id });
+  const go = () => { graph.selectedId = id; renderGraph(); };
+  g.addEventListener('click', go);
+  g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+  const who = (a) => a.type === 'chat' && !a.agentId ? null : agentRef(a.agentId || a.id);
+  const keyOf = ({ a, p, sel }) => JSON.stringify([a.type, a.status, a.title, a.task, a.profile, who(a), p.x, p.y, sel]);
+  return row(g, keyOf, ({ a, p, sel }) => {
+    const st = a.status || 'idle', label = STATUS_LABEL[st] || st;
+    const kind = a.type === 'chat' ? 'Чат' : 'Задача';
+    const title = a.title || a.id, task = oneLine(a.title || a.task || ''), agent = who(a);
+    g.setAttribute('class', `gnode type-${a.type} st-${st}` + (sel ? ' sel' : ''));
+    g.setAttribute('aria-label', `${kind} ${title}, ${label}. ${task}`);
+    g.setAttribute('transform', `translate(${p.x},${p.y})`);
+    const state = statusDot(st);
+    state.classList.add('state');
+    const body = svgEl('foreignObject', { width: NODE.w, height: NODE.h });
+    body.append(el('div', { class: 'node-body' },
+      el('div', { class: 'node-head' }, a.type === 'chat' ? icon('chat') : null, el('span', { class: 'kind', text: kind }), state),
+      el('div', { class: 'title', text: title }),
+      el('div', { class: 'sub', text: [agent?.short, a.profile].filter(Boolean).join(' · ') })));
+    g.replaceChildren(
+      svgEl('rect', { class: 'card', width: NODE.w, height: NODE.h, rx: 10 }),
+      body,
+      svgEl('title', {}, `${kind}: ${title} [${label}]\n${task}${agent ? '\n' + agent.hint : ''}`));
+  });
+}
+
 function applyView() {
   const r = document.getElementById('graph-root');
   if (r) r.setAttribute('transform', `translate(${graph.x} ${graph.y}) scale(${graph.k})`);
@@ -130,16 +154,29 @@ function initGraphInput() {
   $('btn-fit').addEventListener('click', fitGraph);
   new ResizeObserver(() => { if (!graph.manual && !$('view-graph').hidden) fitGraph(); }).observe($('graph-wrap'));
 }
-function renderLegend() {
-  const lg = $('legend');
-  lg.append(el('span', null, el('i', { class: 'shape chat' }), 'чат'), el('span', null, el('i', { class: 'shape task' }), 'задача'));
-  lg.append(el('i', { class: 'sep' }));
-  for (const k of ['running', 'waiting', 'done', 'error', 'failover', 'stopped']) lg.append(statusDot(k));
-  lg.append(el('i', { class: 'sep' }));
-  for (const [k, t] of [['spawn', 'запуск'], ['result', 'результат'], ['failover', 'перенос при сбое']]) {
-    const s = svgEl('svg', { viewBox: '0 0 26 8', 'aria-hidden': 'true' }); s.append(svgEl('line', { x1: 0, y1: 4, x2: 26, y2: 4, class: 'edge ' + k }));
-    lg.append(el('span', null, s, t));
+/** The persistent skeleton: arrow heads, then edges under nodes. */
+function initCanvas() {
+  const defs = svgEl('defs', {});
+  for (const k of ['spawn', 'result', 'failover', 'live']) {
+    const mk = svgEl('marker', { id: 'ar-' + k, viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, markerUnits: 'userSpaceOnUse', orient: 'auto' });
+    mk.append(svgEl('path', { d: 'M0 0L10 5L0 10z', class: 'arrow ' + k })); defs.append(mk);
   }
+  const root = svgEl('g', { id: 'graph-root' });
+  root.append(defs, svgEl('g', { id: 'graph-edges' }), svgEl('g', { id: 'graph-nodes' }));
+  $('graph').append(root);
+}
+function renderLegend() {
+  const group = (title, ...rows) => el('div', null, el('h3', { text: title }), ...rows);
+  const shape = (cls, text) => el('span', null, el('i', { class: 'shape ' + cls, 'aria-hidden': 'true' }), text);
+  const line = ([kind, text]) => {
+    const s = svgEl('svg', { viewBox: '0 0 26 8', 'aria-hidden': 'true' }); s.append(svgEl('line', { x1: 0, y1: 4, x2: 26, y2: 4, class: 'edge ' + kind }));
+    return el('span', null, s, text);
+  };
+  $('legend').append(
+    group('Узлы', shape('chat', 'чат'), shape('task', 'задача'), shape('sel', 'выбран')),
+    group('Состояния', ...['idle', 'running', 'waiting', 'done', 'error', 'failover', 'stopped'].map((k) => statusDot(k))),
+    group('Связи', ...[['spawn', 'запуск'], ['live', 'идёт работа'], ['result', 'результат'], ['failover', 'перенос при сбое']].map(line)));
+  $('legend').addEventListener('toggle', (e) => $('btn-legend').setAttribute('aria-expanded', String(e.newState === 'open')));
 }
 
 /** The next render re-fits the whole graph into the view. */
@@ -147,8 +184,10 @@ export function refit() {
   graph.fitted = false;
 }
 export function init() {
+  initCanvas();
   initGraphInput();
   renderLegend();
+  $('btn-graph-chat').addEventListener('click', () => actions.show('chat'));
   subscribe('fit', refit);
   subscribe('graph', renderGraph);
 }

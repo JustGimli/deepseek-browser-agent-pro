@@ -48,7 +48,7 @@ export function flush() {
   }
 }
 
-export const activeChatId = () => S.selectedChatId || S.status.chatId || null;
+const activeChatId = () => S.selectedChatId || S.status.chatId || null;
 const belongsToSelectedChat = (ev) => {
   const id = activeChatId();
   if (!id) return true;

@@ -34,7 +34,7 @@ export function createToolCard(ev, tag) {
   const card = { argsText: ev.text || '{}', ts: ev.ts, resultText: null };
   card.stateNode = el('span', { class: 'glyph tool-state', role: 'img' });
   card.durNode = el('span', { class: 'tool-dur' });
-  card.head = el('button', { class: 'step tool-head', type: 'button', 'aria-expanded': 'false' },
+  card.head = el('button', { class: 'step', type: 'button', 'aria-expanded': 'false' },
     card.stateNode, tag,
     el('span', { class: 'tool-name', text: ev.name || 'tool' }),
     el('span', { class: 'tool-arg', text: trunc(arg, 200), title: arg }),

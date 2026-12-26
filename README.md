@@ -123,16 +123,19 @@ dsa --dir ~/projects/my-app
 
 ## 🖥️ Desktop panel
 
-Everything the terminal UI used to do lives in the panel (vanilla JS, no CDN, no build step). Tabs:
+Everything the terminal UI used to do lives in the panel (vanilla JS, no CDN, no build step). The labels are in Russian. An icon rail switches between Чат (chat), Граф (graph), Задачи (tasks), Настройки (settings) and Профили (profiles) and shows the connection state; below 640 px it becomes a bottom bar.
 
-- **Chat** — the project sidebar holds locally saved chats. Open an older chat to read its prompts, responses and tasks; use **Continue this chat** to return to its DeepSeek URL. If no URL was saved, **Continue from local history** opens a fresh DeepSeek chat with the latest locally saved context. The chat menu can archive, restore or delete the local record; deleting it does not delete the DeepSeek chat. Send a task with Enter (Shift+Enter = new line); text sent while the agent works is delivered with its next step. **Continue** resumes work stopped at the step limit.
-- **Graph** — chats, tasks and agents as linked nodes, including the assigned profile, status and failover/result edges; click a node to filter the corresponding agent chat.
-- **Settings** — a form for the settings below (HEADLESS, MAX_ITERATIONS, subagents, PROXY, EXTRA_INSTRUCTIONS, mcpServers, ...). Saved into the active profile. Changing HEADLESS or PROXY relaunches the browser and is refused while the agent is busy.
-- **Profiles** — create, edit, activate and delete profiles, see [Profiles](#-profiles).
-- **ask_user** — when the agent calls `ask_user`, a card with the question (and option buttons or a free-text field) appears inline in the chat.
-- **Todo** — the todo list the agent maintains with `todo_write` is shown beside the chat, per agent.
+- **Chat** — a column of projects and their saved chats sits next to the conversation; below 900 px it opens as a drawer from the header. Open an older chat to read its prompts, responses and tasks; **Продолжить этот чат** returns to its DeepSeek URL, and if none was saved, **Продолжить по локальной истории** opens a fresh chat with the latest locally saved context. The chat menu archives, restores or deletes the local record; deleting it does not delete the DeepSeek chat. Send with Enter (Shift+Enter = new line); text sent while the agent works is delivered with its next step. **Продолжить** (Continue) appears only when the last run stopped (including at the step limit) or failed.
+- **Agents** — the panel calls them «Главный агент» and «Субагент N: task». The header filter limits messages and the to-do list to one agent.
+- **To-do list** — what the agent maintains with `todo_write`, per agent. It opens beside the chat on windows of 1280 px and wider and over it, from the header button, on narrower ones.
+- **Status** — the header button shows the current state and step; its popover lists the profile, context usage, browser mode and subagents.
+- **ask_user** — the agent's question appears in the chat as a card with option buttons or a free-text field.
+- **Graph** — the chat, its tasks and their spawn, result and failover links, with status, agent and profile on each node. Selecting a node shows its details, last messages and **Открыть чат**. **Обозначения** explains shapes, colours and lines; drag to pan, scroll to zoom, **Вписать** to fit.
+- **Tasks** — the project backlog with status filters; **Новая задача** opens a dialog (title, description, role, profile, dependencies).
+- **Settings** — the settings below in Russian, saved into the active profile, plus the theme (system, light or dark), which is kept in the panel window and applies at once. Changing HEADLESS, PROXY or PROVIDER relaunches the browser and is refused while the agent is busy.
+- **Profiles** — create (**Новый профиль** opens a dialog), edit, activate and delete profiles, see [Profiles](#-profiles).
 
-The status bar shows the profile, step, context usage, headless and subagent state. When the chat reaches 90% of the context limit (`CONTEXT_ROLLOVER`), the agent summarizes it and continues in a new chat automatically.
+When the chat reaches 90% of the context limit (`CONTEXT_ROLLOVER`), the agent summarizes it and continues in a new chat automatically.
 
 **App window.** The panel loads from a local file in its own Chromium app window (profile in `~/.deepseek-agent/panel-window`). Closing the window leaves the agent running; launch again to reopen it. The DeepSeek login browser has a separate persistent profile. See [Desktop app](#-desktop-app-linux-appimage) for the AppImage.
 
@@ -412,7 +415,7 @@ deepseek-browser-agent-pro/
 │   ├── window.js         ← Local Chromium app window and restricted bridge
 │   ├── profiles.js       ← Profiles and the settings schema
 │   ├── workdir.js        ← Folder picker listing, last/recent folders (state.json)
-│   ├── desktop-ui/       ← Panel frontend (index.html, app.js, style.css)
+│   ├── desktop-ui/       ← Panel frontend: index.html, main.js, core/, ui/, views/, styles/, fonts/
 │   ├── calibrate.js      ← DOM selector inspector
 │   └── postinstall.js    ← Auto-downloads Chromium after npm install
 ├── scripts/
@@ -478,6 +481,8 @@ This project automates a web browser to interact with chat.deepseek.com. Automat
 ## 📄 License
 
 MIT — see [LICENSE](./LICENSE). Original work © Omar Azam; modifications © JustGimli.
+
+The panel bundles the Golos Text and JetBrains Mono fonts under the SIL Open Font License 1.1; the licence files are in [src/desktop-ui/fonts](./src/desktop-ui/fonts).
 
 ---
 

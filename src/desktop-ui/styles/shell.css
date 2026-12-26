@@ -1,4 +1,4 @@
-/* Window: rail, projects column, banners, toolbar, connection overlay.
+/* Window: rail, projects column, banners, connection overlay.
    Breakpoints (window width): from 900px three columns; below it the projects are a drawer; below 640px the rail is a bottom bar. */
 .shell { display: grid; grid-template-columns: var(--nav-w) auto minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: 100%; }
 .col { grid-column: 3; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -60,8 +60,6 @@ button.project-heading:hover { background: var(--bg-hover); color: var(--fg); }
 .login-banner > div { flex: 1 1 16rem; min-width: 0; overflow-wrap: anywhere; }
 .login-banner > button { margin-left: auto; }
 
-.toolbar { display: flex; align-items: center; gap: var(--s1); padding: var(--s2) var(--s3); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
-
 .conn-overlay { position: fixed; inset: 0; z-index: 60; background: var(--scrim); display: grid; place-items: center; padding: var(--s4); }
 .conn-card { background: var(--bg-raised); border: 1px solid var(--line); border-radius: var(--r-l); box-shadow: var(--shadow); padding: var(--s6) var(--s8); text-align: center; display: grid; gap: var(--s3); justify-items: center; width: min(22rem, 100%); overflow-wrap: anywhere; }
 .conn-card h3 { font-size: var(--t-section); }
@@ -89,6 +87,5 @@ button.project-heading:hover { background: var(--bg-hover); color: var(--fg); }
   /* The connection overlay covers the offline state here; the text stays for screen readers. */
   .nav-foot { position: absolute; width: 1px; height: 1px; min-width: 0; min-height: 0; overflow: hidden; clip-path: inset(50%); }
   .projects-sidebar { inset: 0 auto 3rem 0; }
-  .toolbar { padding: .375rem var(--s2); }
   .toasts { right: var(--s2); }
 }
