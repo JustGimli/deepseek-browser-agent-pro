@@ -6,6 +6,19 @@ const profiles = require('./profiles');
 const keyRejected = status => `The API provider rejected the key (HTTP ${status}).`;
 const apiRoot = config => config.API_BASE_URL.replace(/\/+$/, '');
 
+// Some providers list video, image and audio models next to chat ones.
+const notChat = ({ endpoints } = {}) => Array.isArray(endpoints) && endpoints.length > 0
+  && endpoints.every(e => typeof e === 'string') && !endpoints.some(e => e.includes('chat/completions'));
+
+// The provider's reason from an error body. Untrusted: scrub the key, flatten and cap it.
+function providerMessage(body, key) {
+  let error;
+  try { error = JSON.parse(body)?.error; } catch { return ''; }
+  const text = typeof error === 'string' ? error : error?.message;
+  if (typeof text !== 'string') return '';
+  return text.replaceAll(key, '***').replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim().slice(0, 200);
+}
+
 function checkConnection({ API_BASE_URL, API_MODEL = '', API_KEY }) {
   profiles.validate({ API_BASE_URL, API_MODEL, API_KEY });
   if (!API_KEY) throw new Error('Set the API key in Settings.');
@@ -26,7 +39,7 @@ class ApiBrowser {
     try { text = await response.text(); } catch { throw unreachable(); }
     try { data = JSON.parse(text); } catch { throw new Error('API returned invalid JSON.'); }
     if (!Array.isArray(data?.data)) throw new Error('API returned an unexpected model list.');
-    return [...new Set(data.data.map(model => model?.id).filter(id => typeof id === 'string' && id.trim()))].sort();
+    return [...new Set(data.data.map(model => model && !notChat(model) ? model.id : null).filter(id => typeof id === 'string' && id.trim()))].sort();
   }
 
   constructor(config, options = {}) {
@@ -98,10 +111,18 @@ class ApiBrowser {
         body: JSON.stringify({ model: this.config.API_MODEL, messages: this.messages, stream: false }),
         signal: controller.signal,
       });
-      if (response.status === 429) throw Object.assign(new Error('API rate limit reached.'), { code: 'RATE_LIMIT' });
-      if ([502, 503, 504].includes(response.status)) throw Object.assign(new Error(`API provider unavailable (HTTP ${response.status}).`), { code: 'SERVICE_UNAVAILABLE' });
       if ([401, 403].includes(response.status)) throw Object.assign(new Error(keyRejected(response.status)), { apiError: true });
-      if (!response.ok) throw Object.assign(new Error(`API request failed (HTTP ${response.status}).`), { apiError: true });
+      if (!response.ok) {
+        const body = await response.text().catch(error => {
+          if (controller.signal.aborted) throw error;
+          return '';
+        });
+        const detail = providerMessage(body, this.config.API_KEY);
+        const failure = (text, props) => Object.assign(new Error(detail ? `${text}: ${detail}${/[.!?]$/.test(detail) ? '' : '.'}` : `${text}.`), props);
+        if (response.status === 429) throw failure('API rate limit reached', { code: 'RATE_LIMIT' });
+        if ([502, 503, 504].includes(response.status)) throw failure(`API provider unavailable (HTTP ${response.status})`, { code: 'SERVICE_UNAVAILABLE' });
+        throw failure(`API request failed (HTTP ${response.status})`, { apiError: true });
+      }
       let data;
       try { data = await response.json(); } catch (error) {
         if (controller.signal.aborted) throw error;

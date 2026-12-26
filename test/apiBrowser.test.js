@@ -262,3 +262,80 @@ test('changing the model on the live transport keeps the conversation', async t 
   assert.deepEqual(requests[1].messages.map(m => m.content), ['one', 'ok', 'two']);
   await browser.close();
 });
+
+test('listModels drops models whose endpoints do not include chat completions', async t => {
+  const data = [
+    { id: 'chat', endpoints: ['/chat/completions'] },
+    { id: 'video', endpoints: ['/video/generate'] },
+    { id: 'mixed', endpoints: ['/images/generate', '/chat/completions'] },
+    { id: 'missing' },
+    { id: 'empty', endpoints: [] },
+    { id: 'objects', endpoints: [{ provider: 'x' }] },
+    { id: 'partly', endpoints: ['/audio', 1] },
+    { id: 'shape', endpoints: '/video/generate' },
+  ];
+  const base = await serve(t, (_req, res) => res.end(JSON.stringify({ data })));
+  assert.deepEqual(await ApiBrowser.listModels({ ...config, API_BASE_URL: base, API_KEY: 'key' }),
+    ['chat', 'empty', 'missing', 'mixed', 'objects', 'partly', 'shape']);
+});
+
+test('HTTP errors carry the provider message, sanitized', async t => {
+  let status, body, drop = false;
+  const base = await serve(t, (_req, res) => {
+    res.writeHead(status, drop ? { 'Content-Length': '100' } : {});
+    if (drop) { res.write('{"error":'); setImmediate(() => res.destroy()); return; }
+    res.end(body);
+  });
+  const key = 'very-secret-key';
+  const browser = new ApiBrowser({ ...config, API_BASE_URL: base, API_MODEL: 'model', API_KEY: key });
+  await browser.launch();
+  await browser.sendMessage('test');
+  const failure = async (code, payload) => {
+    status = code;
+    body = typeof payload === 'string' ? payload : JSON.stringify(payload);
+    return browser.waitForResponse().then(() => assert.fail('expected an error'), error => error);
+  };
+
+  let error = await failure(429, { error: { message: 'free queue full.' } });
+  assert.equal(error.message, 'API rate limit reached: free queue full.');
+  assert.equal(error.code, 'RATE_LIMIT');
+  error = await failure(503, { error: 'maintenance' });
+  assert.equal(error.message, 'API provider unavailable (HTTP 503): maintenance.');
+  assert.equal(error.code, 'SERVICE_UNAVAILABLE');
+  error = await failure(400, { error: { message: ' bad\r\n\tmodel\u0000\u001b name ' } });
+  assert.equal(error.message, 'API request failed (HTTP 400): bad model name.');
+  assert.equal(error.apiError, true);
+
+  error = await failure(400, { error: { message: 'x'.repeat(190) + key + 'y'.repeat(50) } });
+  assert.equal(error.message, `API request failed (HTTP 400): ${'x'.repeat(190)}***${'y'.repeat(7)}.`);
+
+  for (const payload of ['not json', 'null', {}, { error: { message: 5 } }, { error: { message: '  ' } }]) {
+    assert.equal((await failure(429, payload)).message, 'API rate limit reached.');
+    assert.equal((await failure(502, payload)).message, 'API provider unavailable (HTTP 502).');
+    assert.equal((await failure(500, payload)).message, 'API request failed (HTTP 500).');
+  }
+  for (const code of [401, 403]) {
+    assert.equal((await failure(code, { error: { message: 'echo' } })).message, `The API provider rejected the key (HTTP ${code}).`);
+  }
+
+  drop = true;
+  error = await failure(429, '');
+  assert.equal(error.message, 'API rate limit reached.');
+  assert.equal(error.code, 'RATE_LIMIT');
+  error = await failure(400, '');
+  assert.equal(error.apiError, true);
+  await browser.close();
+});
+
+test('reading an error body obeys the timeout and cancellation', async t => {
+  const base = await serve(t, (_req, res) => { res.writeHead(429); res.write('{'); });
+  const browser = new ApiBrowser({ ...config, API_BASE_URL: base, API_MODEL: 'model', API_KEY: 'key', RESPONSE_TIMEOUT: 200 });
+  await browser.launch();
+  await browser.sendMessage('test');
+  await assert.rejects(browser.waitForResponse(), { code: 'RESPONSE_TIMEOUT' });
+  const controller = new AbortController();
+  const pending = browser.waitForResponse(true, { signal: controller.signal });
+  setTimeout(() => controller.abort(), 50);
+  await assert.rejects(pending, { name: 'AbortError' });
+  await browser.close();
+});
