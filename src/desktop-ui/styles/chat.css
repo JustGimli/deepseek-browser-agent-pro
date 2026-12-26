@@ -62,14 +62,14 @@ button.step:hover:not(:disabled), summary.step:hover { background: var(--bg-hove
 .glyph { position: relative; flex: none; width: 1rem; height: 1rem; display: grid; place-items: center; background: var(--bg); color: var(--fg-3); }
 .glyph .ico { width: .875rem; height: .875rem; stroke-width: 2.2; }
 .glyph:empty:not(.spin, .tool-state)::before { content: ""; width: .3125rem; height: .3125rem; border-radius: 50%; background: var(--line-strong); }
-.glyph.spin::before, .tool.run .glyph::before { content: ""; width: .75rem; height: .75rem; border: 2px solid var(--line-strong); border-top-color: var(--run); border-radius: 50%; animation: spin .8s linear infinite; }
+.glyph.spin::before, .tool.run > .step .glyph::before { content: ""; width: .75rem; height: .75rem; border: 2px solid var(--line-strong); border-top-color: var(--run); border-radius: 50%; animation: spin .8s linear infinite; }
 .work-sum b { font-weight: 500; color: var(--err); }
 .work-sum[aria-expanded="true"] .glyph .ico, .raw-message[open] .glyph .ico, .tool.open .tool-chev { rotate: 90deg; }
 .step .agent-tag { flex: none; margin: 0; }
 .alert .agent-tag { margin-right: var(--s2); }
 .tool-name { font: 600 var(--t-dense) var(--mono); color: var(--fg); flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tool.err :is(.tool-name, .glyph) { color: var(--err); }
-.tool.ok .glyph { color: var(--ok); }
+.tool.err > .step :is(.tool-name, .glyph) { color: var(--err); }
+.tool.ok > .step .glyph { color: var(--ok); }
 .tool-arg { font: var(--t-meta) var(--mono); color: var(--fg-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 0; }
 .tool-dur { font-size: var(--t-meta); color: var(--fg-3); flex: none; font-variant-numeric: tabular-nums; }
 .tool-chev { color: var(--fg-3); transition: rotate .15s; }
@@ -87,6 +87,8 @@ button.step:hover:not(:disabled), summary.step:hover { background: var(--bg-hove
 .sys-lines { margin: 0 0 var(--s1); padding: 0 0 0 1.5rem; list-style: none; font: var(--t-meta)/1.6 var(--mono); color: var(--fg-3); }
 .sys-lines li { overflow-wrap: anywhere; }
 .sys-lines li.dim { opacity: .75; }
+.tool-raw { padding-left: 1.5rem; }
+.tool:not(.open) > .tool-raw { display: none; }
 .raw-message summary { list-style: none; cursor: pointer; color: var(--fg-3); }
 .raw-message summary::-webkit-details-marker { display: none; }
 .raw-message pre { margin: 0 0 var(--s2) 1.5rem; color: var(--fg-2); }

@@ -145,6 +145,34 @@ test('chat view', async t => {
     assert.equal(await run(() => window.shape().at(-2)), 'work(10 folded) 10 шагов');
   });
 
+  await t.test('prompt and response rows move inside the tool step that follows them', async () => {
+    const result = await run(() => {
+      const raw = (agentId = 'main') => ['prompt', 'response'].map(role => window.msg(role, { agentId, text: role + ' of ' + agentId }));
+      const turn = () => [...raw(), ...window.steps(1)];
+      const messages = [window.msg('user', { text: 'go' }), ...Array.from({ length: 9 }, turn).flat(),
+        ...raw('sub-1'), ...raw(), ...window.steps(1), ...raw(), window.msg('final', { text: 'done' })];
+      const list = document.querySelector('#messages');
+      window.load({ messages });
+      const rebuilt = list.innerHTML, shape = window.shape();
+      window.load({});
+      for (const event of messages) window.send({ ...event });
+      return { rebuilt, live: list.innerHTML, shape };
+    });
+    assert.equal(result.live, result.rebuilt);
+    // 9 tools, the other agent's 2 rows, 1 tool, 2 rows before the answer.
+    assert.deepEqual(result.shape, ['msg user', 'work(14 folded) 14 шагов', 'final']);
+    assert.equal(await page.locator('.tool .raw-message').count(), 20);
+    assert.equal(await page.locator('.tool .raw-message[data-agent="sub-1"]').count(), 0);
+    assert.equal(await page.locator('.work-steps > .raw-message').count(), 4);
+    await page.locator('.work-sum').click();
+    assert.equal(await page.locator('.work-steps > .raw-message:visible').count(), 4);
+    assert.equal(await page.locator('.tool .raw-message:visible').count(), 0);
+    const tool = page.locator('.tool').first();
+    await tool.locator(':scope > button').click();
+    assert.equal(await tool.locator('.raw-message:visible').count(), 2);
+    assert.deepEqual(await tool.evaluate(node => [...node.children].map(child => child.className)), ['step', 'tool-body', 'tool-raw']);
+  });
+
   await t.test('trimming counts steps, not groups', async () => {
     const result = await run(() => {
       window.load({ messages: [window.msg('user', { text: 'go' }), ...window.steps(1600)] });

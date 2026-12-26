@@ -24,7 +24,7 @@ function toggleTool(card, open) {
     const args = parseArgs(card.argsText);
     card.body = el('div', { class: 'tool-body' }, toolSection('Аргументы', args ? JSON.stringify(args, null, 2) : card.argsText));
     if (card.resultText != null) card.body.append(toolSection('Результат', card.resultText || '(пусто)'));
-    card.node.append(card.body);
+    card.node.insertBefore(card.body, card.raws || null);
   }
   if (card.body) card.body.hidden = !open;
 }

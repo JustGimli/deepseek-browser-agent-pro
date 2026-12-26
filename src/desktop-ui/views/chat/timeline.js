@@ -49,6 +49,13 @@ function appendStep(n) {
   }
   group.lastElementChild.append(n);
 }
+/** The agent's prompt and response rows right before a call move inside it, shown only while it is open. */
+function appendTool(card, agentId) {
+  appendStep(card.node);
+  const raws = [];
+  for (let p = card.node.previousElementSibling; p?.matches('.raw-message') && p.dataset.agent === agentId; p = p.previousElementSibling) raws.unshift(p);
+  if (raws.length) card.node.append(card.raws = el('div', { class: 'tool-raw' }, ...raws));
+}
 function createGroup() {
   const sum = el('button', { class: 'step work-sum', type: 'button', hidden: true }, el('span', { class: 'glyph' }, icon('chevron')), el('span'));
   const node = el('div', { class: 'work' }, sum, el('div', { class: 'work-steps' }));
@@ -137,7 +144,7 @@ function startTool(ev) {
   settleTools(id, 'lost'); // one call per response: an older call without a result never got one
   const card = createToolCard(ev, agentTag(ev.agentId));
   chat.pending.set(id, [card]);
-  appendStep(card.node);
+  appendTool(card, id);
 }
 function finishTool(ev) {
   const id = ev.agentId || 'main';
@@ -145,11 +152,11 @@ function finishTool(ev) {
   const text = ev.text == null ? '' : String(ev.text);
   let card = list && list.shift();
   if (list && !list.length) chat.pending.delete(id);
-  if (!card) { card = createToolCard({ name: ev.name || 'result', text: '{}', ts: ev.ts }, agentTag(id)); appendStep(card.node); }
+  if (!card) { card = createToolCard({ name: ev.name || 'result', text: '{}', ts: ev.ts }, agentTag(id)); appendTool(card, id); }
   card.resultText = text;
   card.durNode.textContent = fmtDur(ev.ts - card.ts);
   setToolState(card, ev.isError ? 'err' : 'ok');
-  if (ev.isError) card.node.insertBefore(el('div', { class: 'tool-note', text: trunc(oneLine(text.trim().split('\n')[0]), 240) }), card.body || null);
+  if (ev.isError) card.node.insertBefore(el('div', { class: 'tool-note', text: trunc(oneLine(text.trim().split('\n')[0]), 240) }), card.body || card.raws || null);
   if (card.body) card.body.append(toolSection('Результат', text || '(пусто)'));
   syncCard(card);
 }
@@ -191,7 +198,7 @@ function addFinal(ev) {
   appendText(el('article', { class: 'final' }, head, markdown(text)));
 }
 function addRaw(ev, text) {
-  appendStep(el('details', { class: 'raw-message' },
+  appendStep(el('details', { class: 'raw-message', 'data-agent': ev.agentId || 'main' },
     el('summary', { class: 'step' }, el('span', { class: 'glyph' }, icon('chevron')), agentTag(ev.agentId),
       el('span', { text: ev.role === 'prompt' ? 'Промпт, отправленный в DeepSeek' : 'Полный ответ DeepSeek' })),
     el('pre', { text })));

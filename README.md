@@ -99,7 +99,7 @@ dsa
 ```
 This opens the desktop panel; the current directory becomes the start working folder.
 
-**2. Log in (first run, once per profile):** a Chromium window opens on chat.deepseek.com. Log in to your DeepSeek account there, then click **"Я залогинился / I'm logged in"** in the panel. The session is saved.
+**2. Log in (first run, once per profile):** a Chromium window opens on chat.deepseek.com. Log in to your DeepSeek account there, then click **«Я вошёл»** in the panel. The session is saved.
 
 **3. Pick the working folder** with the folder chip above the input (optional, see [Desktop panel](#-desktop-panel)), then **give it a task** in the panel's Chat tab.
 
@@ -366,7 +366,7 @@ npm run calibrate
 ```
 
 ### Login session expired
-The panel shows the login banner: log in in the Chromium window and click "Я залогинился".
+The panel shows the login banner: log in in the Chromium window and click «Я вошёл».
 
 ### Headless says login is required
 Headless needs a saved login. Turn `HEADLESS` off in Settings, log in once, then switch it back on.

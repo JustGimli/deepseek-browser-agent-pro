@@ -12,7 +12,7 @@ This project uses [Semantic Versioning](https://semver.org/).
 ### Added
 - Light and dark themes (system, light or dark in Settings) and bundled Golos Text and JetBrains Mono fonts
 - Panel agent names («Главный агент», «Субагент N: task») with a filter by agent in the chat header
-- A work rail that groups the agent's consecutive steps in the chat
+- A work rail that groups the agent's consecutive steps in the chat; each step keeps the prompt and full response behind it
 - A graph legend popover
 - Browser / API mode selector in the chat, and a model picker that lists the platform's models or accepts a typed ID; changing the model keeps the chat
 - Linux desktop panel with local-file UI, in-process commands and a private Unix socket for reopening the running app; existing browser sessions and project paths remain in place
