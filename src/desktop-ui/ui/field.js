@@ -19,6 +19,11 @@ export function field({ label, required, hint, input }) {
     },
   };
 }
+/** A password input with its show/hide button inside the right edge. */
+export function secretField(input, toggle = el('button', { type: 'button', class: 'ghost', 'aria-pressed': 'false' }, el('span', { text: 'Показать' }))) {
+  toggle.addEventListener('click', () => proxyToggle(input, toggle));
+  return { node: el('div', { class: 'secret-field' }, input, toggle), toggle };
+}
 export function proxyToggle(input, button) {
   const show = input.type === 'password';
   input.type = show ? 'text' : 'password';

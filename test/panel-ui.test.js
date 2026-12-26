@@ -96,7 +96,7 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   assert.equal(await page.locator('#set-MAX_ITERATIONS').inputValue(), '999', 'same-profile event must preserve a dirty form');
   await page.getByRole('button', { name: 'Профили' }).click();
   const defaultCard = page.locator('.profile').filter({ hasText: 'default' });
-  assert.equal(await defaultCard.getByText('выбран', { exact: true }).count(), 1);
+  assert.equal(await defaultCard.getByText('Используется', { exact: true }).count(), 1);
   assert.equal(await defaultCard.getByText('не запущен', { exact: true }).count(), 1);
   assert.equal(await defaultCard.getByRole('button', { name: 'Запустить' }).isEnabled(), true);
   setStatus({ browserRunning: true, browserReady: false, browserStarting: false, loginRequired: true, loginProfile: 'default' });
@@ -110,7 +110,7 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   setStatus({ browserStarting: false, browserReady: true });
   await defaultCard.getByText('запущен', { exact: true }).waitFor();
   const workerCard = page.locator('.profile').filter({ hasText: 'worker-a' });
-  assert.equal(await workerCard.getByText('прокси http://proxy.local:3128').count(), 1);
+  assert.equal(await workerCard.getByText('Прокси: http://proxy.local:3128').count(), 1);
   setStatus({ loginRequired: true, loginProfile: 'worker-a' });
   await workerCard.getByText('требуется вход', { exact: true }).waitFor();
   assert.match(await page.locator('#login-banner').textContent(), /worker-a/);
@@ -120,7 +120,7 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   setStatus({ loginRequired: false, loginProfile: null });
   await workerCard.getByRole('button', { name: 'Запустить профиль worker-a' }).click();
   await workerCard.getByText('запущен', { exact: true }).waitFor();
-  assert.equal(await defaultCard.getByText('выбран', { exact: true }).count(), 1, 'starting another browser keeps the main profile');
+  assert.equal(await defaultCard.getByText('Используется', { exact: true }).count(), 1, 'starting another browser keeps the main profile');
   await page.setViewportSize({ width: 899, height: 800 });
   assert.equal(await page.locator('#projects-sidebar').isVisible(), false);
   await page.getByRole('button', { name: 'Чат' }).click();
@@ -180,6 +180,7 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   await page.waitForFunction(() => document.querySelector('#set-PROVIDER')?.value === 'browser' && document.querySelector('#nav-settings-dot')?.hidden);
 
   await page.getByRole('button', { name: 'Профили' }).click();
+  await page.getByRole('button', { name: 'Новый профиль' }).click();
   await page.locator('#pc-name').fill('proxy-only');
   await page.locator('#pc-proxy').fill('http://alice:panel-secret@proxy.example:8080');
   await page.locator('#pc-instructions').fill('Use this account only for tests.');
@@ -187,6 +188,7 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   await page.locator('.profile').filter({ hasText: 'proxy-only' }).waitFor();
   assert.equal(JSON.stringify(profiles.publicList()).includes('panel-secret'), false, 'proxy credentials never return to the panel');
   assert.equal((await page.locator('body').textContent()).includes('panel-secret'), false, 'proxy credentials are not retained in rendered DOM');
+  await page.getByRole('button', { name: 'Новый профиль' }).click();
   await page.locator('#pc-name').fill('other@example.com');
   await page.locator('#pc-proxy').fill('http://another:password@proxy.example:8080');
   await page.getByRole('button', { name: 'Создать профиль' }).click();
@@ -196,27 +198,29 @@ test('panel prevents duplicate sends, refreshes dirty settings on profile switch
   await page.locator('.profile').filter({ hasText: 'other@example.com' }).waitFor();
 
   const until = new Date(Date.now() + 60_000).toISOString();
-  await workerCard.locator('details summary').click();
+  await workerCard.getByRole('button', { name: 'Действия с профилем worker-a' }).click();
+  await workerCard.getByRole('menuitem', { name: 'Настроить' }).click();
   const draftInstructions = workerCard.locator('#profile-worker-a-instructions');
   await draftInstructions.fill('Unsaved account instructions');
   profiles.pause('worker-a', until);
   emit('profiles', { profiles: profiles.publicList() });
-  await workerCard.getByText('пауза', { exact: true }).waitFor();
+  await workerCard.getByText(/Пауза до/).waitFor();
   assert.equal(await draftInstructions.inputValue(), 'Unsaved account instructions');
   assert.match(await workerCard.textContent(), /Пауза до/);
   assert.equal(await page.locator('#st-profile b').textContent().then(s => s.includes('пауза до')), true);
   profiles.pause('worker-a', new Date(Date.now() + 1_000).toISOString());
   emit('profiles', { profiles: profiles.publicList() });
   await page.waitForFunction(() => !document.querySelector('#st-profile b')?.textContent.includes('пауза до'));
-  assert.equal(await workerCard.getByText('пауза', { exact: true }).count(), 0);
+  assert.equal(await workerCard.getByText(/Пауза до/).count(), 0);
   assert.equal(await draftInstructions.inputValue(), 'Unsaved account instructions');
 
   await page.locator('#nav [data-view="tasks"]').click();
+  await page.getByRole('button', { name: 'Новая задача' }).first().click();
   await page.locator('#pt-title').fill('Review persistence');
   await page.locator('#pt-brief').fill('Check chat history and graph restoration.');
   await page.getByLabel('Ревьюер').check();
   await page.locator('#pt-profile').selectOption('worker-a');
-  await page.getByRole('button', { name: 'Добавить задачу' }).click();
+  await page.getByRole('button', { name: 'Создать задачу' }).click();
   const taskCard = page.locator('.task-card').filter({ hasText: 'Review persistence' });
   await taskCard.waitFor();
   await taskCard.getByRole('button', { name: 'Запустить' }).click();

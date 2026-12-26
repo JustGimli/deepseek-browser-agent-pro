@@ -144,42 +144,22 @@
       </section>
 
       <section id="view-tasks" class="view scroll" aria-labelledby="project-tasks-title" hidden>
-        <div class="page tasks-page">
+        <div class="page">
           <div class="page-head">
             <div>
               <h2 id="project-tasks-title">Задачи проекта</h2>
-              <p class="lead" id="project-task-project">Загрузка проекта…</p>
+              <p class="lead clip" id="project-task-project">Загрузка проекта…</p>
             </div>
-            <div id="project-task-summary" class="task-summary" role="status" aria-live="polite"></div>
+            <button type="button" id="btn-new-task" class="primary"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg><span>Новая задача</span></button>
           </div>
-          <form id="project-task-create" class="card" aria-labelledby="task-create-title">
-            <h3 id="task-create-title">Новая задача</h3>
-            <label class="f" for="pt-title">Название <span aria-hidden="true">*</span></label>
-            <input id="pt-title" name="title" maxlength="200" required autocomplete="off">
-            <label class="f" for="pt-brief">Описание и критерии готовности</label>
-            <textarea id="pt-brief" name="brief" rows="4" maxlength="65536" placeholder="Что сделать, что проверить и какой результат ожидается…"></textarea>
-            <fieldset class="role-picker">
-              <legend>Роль агента</legend>
-              <label><input type="radio" name="role" value="architect"> Архитектор</label>
-              <label><input type="radio" name="role" value="implementer" checked> Разработчик</label>
-              <label><input type="radio" name="role" value="reviewer"> Ревьюер</label>
-              <label><input type="radio" name="role" value="tester"> Тестировщик</label>
-              <label><input type="radio" name="role" value="researcher"> Исследователь</label>
-            </fieldset>
-            <div class="form-grid">
-              <label class="f" for="pt-profile">Профиль<select id="pt-profile" name="profile"><option value="">Автовыбор отдельного профиля</option></select></label>
-              <fieldset class="dependency-picker"><legend>Зависимости</legend><div id="pt-dependencies" class="check-list"><span class="muted">Нет других задач</span></div></fieldset>
-            </div>
-            <div class="row"><button class="primary" type="submit">Добавить задачу</button><span class="muted">Агенты также могут создавать и обновлять задачи инструментами проекта.</span></div>
-          </form>
-          <div class="task-filters" role="group" aria-label="Фильтр задач">
-            <button type="button" class="ghost" data-task-filter="" aria-pressed="true">Все</button>
-            <button type="button" class="ghost" data-task-filter="pending" aria-pressed="false">К запуску</button>
-            <button type="button" class="ghost" data-task-filter="running" aria-pressed="false">В работе</button>
-            <button type="button" class="ghost" data-task-filter="completed" aria-pressed="false">Готово</button>
-            <button type="button" class="ghost" data-task-filter="failed" aria-pressed="false">Проблемы</button>
+          <div class="segmented" role="group" aria-label="Фильтр задач">
+            <button type="button" class="ghost" data-task-filter="" data-label="Все" aria-pressed="true">Все</button>
+            <button type="button" class="ghost" data-task-filter="pending" data-label="К запуску" aria-pressed="false">К запуску</button>
+            <button type="button" class="ghost" data-task-filter="running" data-label="В работе" aria-pressed="false">В работе</button>
+            <button type="button" class="ghost" data-task-filter="completed" data-label="Готово" aria-pressed="false">Готово</button>
+            <button type="button" class="ghost" data-task-filter="failed" data-label="Проблемы" aria-pressed="false">Проблемы</button>
           </div>
-          <div id="project-task-list" class="task-board"></div>
+          <div id="project-task-list" class="list"></div>
         </div>
       </section>
 
@@ -187,26 +167,16 @@
         <form id="settings-form" class="settings-form" novalidate></form>
       </section>
 
-      <section id="view-profiles" class="view scroll" aria-label="Профили" hidden>
+      <section id="view-profiles" class="view scroll" aria-labelledby="profiles-title" hidden>
         <div class="page">
-          <h2>Профили</h2>
-          <p class="lead">Профиль — это отдельная сессия браузера (свой логин DeepSeek) плюс свои переопределения настроек, например прокси. Активен всегда один профиль.</p>
-          <div class="note">После активации профиля откроется окно Chromium: войдите в DeepSeek внутри него, затем нажмите «Я вошёл» в жёлтой плашке сверху. Повторно входить не придётся: сессия хранится в папке профиля.</div>
-          <div id="profiles-list" class="grid"></div>
-          <form id="profile-create" class="card dashed" aria-labelledby="profile-create-title">
-            <h3 id="profile-create-title">Новый профиль</h3>
-            <label class="f" for="pc-name">Имя <span aria-hidden="true">*</span></label>
-            <input id="pc-name" name="profile-name" maxlength="254" pattern="[A-Za-z0-9_\-]{1,40}|[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}" required placeholder="name@example.com" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="pc-name-help pc-name-err">
-            <span id="pc-name-help" class="muted">Имя до 40 символов или адрес электронной почты.</span><span class="e" id="pc-name-err"></span>
-            <label class="f" for="pc-proxy">Прокси профиля</label>
-            <span id="pc-proxy-help" class="muted">Например, http://user:password@host:port. Значение хранится локально и не возвращается в панель.</span>
-            <div class="secret-field"><input id="pc-proxy" name="proxy" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="http://user:password@host:port…" aria-describedby="pc-proxy-help pc-proxy-err"><button id="pc-proxy-toggle" class="ghost" type="button" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-eye"/></svg><span>Показать</span></button></div>
-            <span class="e" id="pc-proxy-err"></span>
-            <label class="f" for="pc-instructions">Отдельный промпт профиля</label>
-            <textarea id="pc-instructions" name="instructions" rows="3" maxlength="65536" placeholder="Особые инструкции для этого аккаунта…"></textarea>
-            <details><summary>Расширенные настройки (JSON)</summary><div class="details-body"><label class="f" for="pc-settings">Дополнительные переопределения</label><textarea id="pc-settings" name="profile-settings" rows="4" class="mono" placeholder='{"MAX_ITERATIONS": 40}' autocomplete="off" spellcheck="false" aria-describedby="pc-settings-err"></textarea><span class="e" id="pc-settings-err"></span></div></details>
-            <div class="row"><button class="primary" type="submit">Создать профиль</button></div>
-          </form>
+          <div class="page-head">
+            <div>
+              <h2 id="profiles-title">Профили</h2>
+              <p class="lead">Отдельный вход в DeepSeek со своими настройками; активен один.</p>
+            </div>
+            <button type="button" id="btn-new-profile" class="primary"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg><span>Новый профиль</span></button>
+          </div>
+          <div id="profiles-list" class="list"></div>
         </div>
       </section>
     </main>
@@ -235,6 +205,47 @@
   <div class="e" id="model-err" role="alert"></div>
   <ul id="model-list" class="hist dir-list" aria-label="Модели"></ul>
   <div class="row end"><button type="button" id="model-cancel" class="ghost">Отмена</button><button type="button" id="model-custom" class="primary" disabled>Использовать введённый ID</button></div>
+</dialog>
+
+<dialog id="task-dialog" aria-labelledby="task-create-title">
+  <div class="dlg-head"><h3 id="task-create-title">Новая задача</h3><button type="button" class="ghost icon-only" id="pt-close" aria-label="Закрыть"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <form id="project-task-create" class="dlg-form">
+    <label class="f" for="pt-title">Название <span class="req" aria-hidden="true">*</span></label>
+    <input id="pt-title" name="title" maxlength="200" required autocomplete="off" autofocus>
+    <label class="f" for="pt-brief">Описание</label>
+    <textarea id="pt-brief" name="brief" rows="4" maxlength="65536" placeholder="Что сделать, что проверить и какой результат ожидается…"></textarea>
+    <fieldset class="choices">
+      <legend>Роль</legend>
+      <label><input type="radio" name="role" value="architect"> Архитектор</label>
+      <label><input type="radio" name="role" value="implementer" checked> Разработчик</label>
+      <label><input type="radio" name="role" value="reviewer"> Ревьюер</label>
+      <label><input type="radio" name="role" value="tester"> Тестировщик</label>
+      <label><input type="radio" name="role" value="researcher"> Исследователь</label>
+    </fieldset>
+    <label class="f" for="pt-profile">Профиль</label>
+    <select id="pt-profile" name="profile"><option value="">Автовыбор отдельного профиля</option></select>
+    <fieldset id="pt-dependency-field" class="choices" hidden><legend>Зависимости</legend><div id="pt-dependencies" class="check-list"></div></fieldset>
+    <span class="e" id="pt-error" role="alert"></span>
+    <div class="row end"><button type="button" id="pt-cancel" class="ghost">Отмена</button><button type="submit" id="pt-submit" class="primary">Создать задачу</button></div>
+  </form>
+</dialog>
+
+<dialog id="profile-dialog" aria-labelledby="profile-create-title">
+  <div class="dlg-head"><h3 id="profile-create-title">Новый профиль</h3><button type="button" class="ghost icon-only" id="pc-close" aria-label="Закрыть"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <form id="profile-create" class="dlg-form">
+    <p class="hint">После активации профиля откроется окно Chromium: войдите в DeepSeek и нажмите «Я вошёл» вверху панели. Вход сохранится в папке профиля.</p>
+    <label class="f" for="pc-name">Имя <span class="req" aria-hidden="true">*</span></label>
+    <input id="pc-name" name="profile-name" maxlength="254" pattern="[A-Za-z0-9_\-]{1,40}|[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}" required placeholder="name@example.com" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="pc-name-help pc-name-err" autofocus>
+    <span id="pc-name-help" class="hint">Имя до 40 символов или адрес электронной почты.</span><span class="e" id="pc-name-err"></span>
+    <label class="f" for="pc-proxy">Прокси профиля</label>
+    <div class="secret-field"><input id="pc-proxy" name="proxy" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="http://user:password@host:port…" aria-describedby="pc-proxy-help pc-proxy-err"><button id="pc-proxy-toggle" class="ghost" type="button" aria-pressed="false"><span>Показать</span></button></div>
+    <span id="pc-proxy-help" class="hint">Значение хранится локально и не возвращается в панель.</span>
+    <span class="e" id="pc-proxy-err"></span>
+    <label class="f" for="pc-instructions">Отдельный промпт профиля</label>
+    <textarea id="pc-instructions" name="instructions" rows="3" maxlength="65536" placeholder="Особые инструкции для этого аккаунта…"></textarea>
+    <details><summary>Расширенные настройки (JSON)</summary><div class="details-body"><label class="f" for="pc-settings">Дополнительные переопределения</label><textarea id="pc-settings" name="profile-settings" rows="4" class="mono" placeholder='{"MAX_ITERATIONS": 40}' autocomplete="off" spellcheck="false" aria-describedby="pc-settings-err"></textarea><span class="e" id="pc-settings-err"></span></div></details>
+    <div class="row end"><button type="button" id="pc-cancel" class="ghost">Отмена</button><button type="submit" id="pc-submit" class="primary">Создать профиль</button></div>
+  </form>
 </dialog>
 
 <dialog id="confirm-dialog" aria-labelledby="confirm-title">

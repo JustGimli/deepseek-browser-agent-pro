@@ -144,6 +144,9 @@ button.step:hover:not(:disabled), summary.step:hover { background: var(--bg-hove
 .composer-provider option { background: var(--bg-raised); }
 .dir-chip { min-width: 0; max-width: 14rem; padding-inline: var(--s2); }
 .dir-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Folder and model give up width first: the small basis keeps the row from wrapping, then they grow to their text. */
+.composer-meta .dir-chip { flex: 1 1 5rem; max-width: max-content; }
+#dir-text { max-width: 12rem; }
 .composer-subagents { min-height: var(--h-dense); padding: 0 var(--s2); border-radius: var(--r); white-space: nowrap; font-size: var(--t-dense); color: var(--fg-2); }
 .history-resume { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: center; justify-content: space-between; padding: var(--s2); color: var(--fg-2); }
 .history-resume span { min-width: 0; }
@@ -178,6 +181,6 @@ button.step:hover:not(:disabled), summary.step:hover { background: var(--bg-hove
 @media (width < 640px) {
   .messages { padding-inline: var(--s3); }
   .composer { padding: var(--s1) var(--s3) var(--s2); }
-  .dir-chip { max-width: 9rem; }
+  #dir-text { max-width: 7rem; }
   dialog { padding: var(--s3) var(--s4); }
 }
