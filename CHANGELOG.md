@@ -11,6 +11,7 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 - "+" next to a project in the sidebar starts a new chat in it
+- `MAX_MESSAGE_CHARS` (default 40000): longest message typed into the DeepSeek web chat; the middle of a longer one is saved to `~/.deepseek-agent/outbox/` for `read_file`
 - Several tool calls in one reply, as ```` ```tool_call ```` blocks, a JSON array or DeepSeek's DSML: they run in order and return one combined result message; after a failure, later calls that could change something are skipped
 - **Продолжить этот чат** sends the local history and continues an unfinished chat at once when it moves to a new DeepSeek chat; a finished chat only opens
 - The open chat continues in another profile with the history of its successful actions, under the same chat id and timeline; on a paused active profile any message moves it, and older chats continue in the active profile
@@ -35,6 +36,8 @@ This project uses [Semantic Versioning](https://semver.org/).
 - Profile and proxy settings are isolated per runtime; proxy credentials are masked in panel API responses
 
 ### Fixed
+- DeepSeek's "Content is too long" notice is recognised: the agent resends a shorter message instead of waiting for the timeout and asking an empty chat to continue; history, tool results and `read_file` chunks are sized to fit one message
+- A first message that never got a reply is sent again with the system prompt and history
 - A saved chat whose DeepSeek URL no longer opens continues from the local history in a new chat
 - Old login prompts are no longer stored or replayed in the chat log
 - Another profile can be activated while the active one waits for a login, and cancelling a profile start no longer activates that profile

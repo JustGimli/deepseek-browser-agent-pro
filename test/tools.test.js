@@ -24,8 +24,14 @@ test('read_file numbers lines and pages long files by whole lines', async () => 
   assert.match(second, new RegExp(`^\\[long\\.txt \\| lines ${next}–${next + 1} of 20000\\]`));
 });
 
-test('read_file returns a ~50,000-char file whole', async () => {
+test('read_file returns a ~50,000-char file whole in API mode, and half a message in browser mode', async t => {
   file('mid.txt', Array.from({ length: 1000 }, () => 'x'.repeat(49)).join('\n'));
+  const chunk = await executeTool('read_file', { path: 'mid.txt' });
+  assert.ok(chunk.length <= config.MAX_MESSAGE_CHARS * 0.5 + 100);
+  assert.match(chunk, /more: call read_file with start_line=\d+/);
+  const { PROVIDER } = config;
+  t.after(() => { config.PROVIDER = PROVIDER; });
+  config.PROVIDER = 'api';
   const out = await executeTool('read_file', { path: 'mid.txt' });
   assert.match(out, /^\[mid\.txt \| lines 1–1000 of 1000\]/);
   assert.ok(!out.includes('more: call read_file'));

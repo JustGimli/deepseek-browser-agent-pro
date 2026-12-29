@@ -23,6 +23,7 @@ const SCHEMA = [
   ['BUSY_RETRY_DELAY',    'number',  'Busy retry delay (ms)',  'Pause between busy retries.'],
   ['CONTEXT_LIMIT',       'number',  'Context limit (tokens)', 'Estimated context window of the chat.'],
   ['CONTEXT_ROLLOVER',    'number',  'Context rollover',       'Fraction (0-1] of the limit at which the chat is summarized and moved to a new one.'],
+  ['MAX_MESSAGE_CHARS',   'number',  'Max message length',     'Longest message typed into the DeepSeek web chat; the middle of a longer one is saved to a file for read_file.'],
   ['SUBAGENTS_ENABLED',   'boolean', 'Subagents enabled',      'Let the main profile assign parallel work to other profiles.'],
   ['MAX_SUBAGENTS',       'number',  'Max subagents',          'Most subagents running at once.'],
   ['SUBAGENT_RATE',       'json',    'Промптов в минуту',      'Максимум отправок в DeepSeek для активного профиля и всех его вкладок.'],
@@ -44,7 +45,7 @@ const KEYS = SCHEMA.map(s => s.key);
 const base = JSON.parse(JSON.stringify(Object.fromEntries(KEYS.map(k => [k, config[k]]))));
 const baseSessionDir = config.SESSION_DIR;
 
-const MIN = { MAX_ITERATIONS: 1, MAX_SUBAGENTS: 1, RESPONSE_TIMEOUT: 1, CONTEXT_LIMIT: 1, MAX_OUTPUT_LENGTH: 1 };
+const MIN = { MAX_ITERATIONS: 1, MAX_SUBAGENTS: 1, RESPONSE_TIMEOUT: 1, CONTEXT_LIMIT: 1, MAX_OUTPUT_LENGTH: 1, MAX_MESSAGE_CHARS: 25_000 };
 const NAME_RE = /^(?:[\w-]{1,40}|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})$/;
 const SECRET_MASK = '__DSA_SECRET__';
 const isObj = v => v && typeof v === 'object' && !Array.isArray(v);

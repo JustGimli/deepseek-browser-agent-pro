@@ -1,6 +1,9 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const Browser = require('../src/browser');
 const config = require('../src/config');
 const logger = require('../src/logger');
@@ -407,6 +410,78 @@ test('a limit banner with no finished reply still raises RATE_LIMIT', async t =>
     b._hitLimit = async () => true;
     await assert.rejects(b.waitForResponse(), { code: 'RATE_LIMIT' });
   }
+});
+
+test('an oversized message is saved whole to a private file and sent as head, notice and tail', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsa-outbox-'));
+  const oldHome = process.env.HOME;
+  process.env.HOME = home;
+  t.after(() => { process.env.HOME = oldHome; fs.rmSync(home, { recursive: true, force: true }); });
+  const b = fakeBrowser(t);
+  let filled;
+  b._findInput = async () => ({ el: { fill: async text => { filled = text; } } });
+  b.page.keyboard = { press: async () => {} };
+  b._clickSendButton = async () => true;
+  b._markSeen = async () => {};
+  b._learnedLimit = 30_000;
+  Date.now = () => 30 * 86_400_000; // fakeBrowser froze the clock at 1; it restores it afterwards
+  const stale = path.join(home, '.deepseek-agent', 'outbox', 'stale.txt');
+  fs.mkdirSync(path.dirname(stale), { recursive: true });
+  fs.writeFileSync(stale, 'x');
+  fs.utimesSync(stale, new Date(0), new Date(0));
+  const text = 'HEAD\r\n' + '🌍'.repeat(30_000) + '\r\nTAIL';
+  await b.sendMessage(text);
+  assert.ok(filled.length <= 30_000 && filled.length > 29_000);
+  assert.ok(filled.startsWith('HEAD\n') && filled.endsWith('\nTAIL'));
+  assert.ok(filled.isWellFormed?.() ?? true, 'no split surrogate pair');
+  const file = /The full text is in (\S+\.txt)/.exec(filled)[1];
+  assert.equal(path.dirname(file), path.dirname(stale));
+  assert.equal(fs.statSync(file).mode & 0o777, process.platform === 'win32' ? 0o666 : 0o600);
+  const saved = fs.readFileSync(file, 'utf8');
+  assert.equal(saved.replace(/\n/g, ''), text.replace(/\r?\n/g, ''));
+  assert.ok(saved.split('\n').every(line => line.length <= 4000));
+  assert.ok(!fs.existsSync(stale), 'week-old files are removed');
+  assert.equal(b._lastSentText, text);
+  assert.equal(b._sentLength, filled.length);
+
+  fs.rmSync(path.dirname(stale), { recursive: true });
+  fs.writeFileSync(path.dirname(stale), 'not a directory');
+  filled = null;
+  await assert.rejects(b.sendMessage(text), /could not be saved/);
+  assert.equal(filled, null, 'nothing is silently dropped');
+});
+
+test('a rejected message is resent smaller, then answered', async t => {
+  const b = fakeBrowser(t);
+  let count = 0;
+  const resent = [];
+  b._sentLength = 30_000;
+  b._lastSentText = 'original';
+  b._contentTooLong = async () => count === 0;
+  b._getMessageCount = async () => count;
+  b.sendMessage = async text => { resent.push([text, b.messageLimit]); count = 1; };
+  assert.equal(await b.waitForResponse(), 'Old response with tool instructions');
+  assert.deepEqual(resent, [['original', 22_500]]);
+});
+
+test('a message still rejected after two resends, or a short one, ends with MESSAGE_TOO_LONG', async t => {
+  for (const [length, expected] of [[60_000, [40_000, 30_000]], [9_000, []]]) {
+    const b = fakeBrowser(t);
+    const limits = [];
+    b._sentLength = length;
+    b._contentTooLong = async () => true;
+    b.sendMessage = async () => { limits.push(b.messageLimit); b._sentLength = b.messageLimit; };
+    await assert.rejects(b.waitForResponse(), err => err.code === 'MESSAGE_TOO_LONG' && /MAX_MESSAGE_CHARS/.test(err.message));
+    assert.deepEqual(limits, expected);
+    assert.equal(b.messageLimit, config.MAX_MESSAGE_CHARS, 'the learned limit is forgotten');
+  }
+});
+
+test('no "continue" nudge when the message is still in the input', async t => {
+  const b = fakeBrowser(t);
+  b._inputHasText = async () => true;
+  b.sendMessage = async () => assert.fail('must not nudge an empty chat');
+  await assert.rejects(b.waitForResponse(), { code: 'RESPONSE_TIMEOUT' });
 });
 
 test('installChromium is async, logs progress per 10 %, and reports failures', async () => {

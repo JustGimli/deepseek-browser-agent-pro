@@ -5,6 +5,7 @@ const { chromium } = require('playwright');
 const fs           = require('fs');
 const { spawn }    = require('child_process');
 const os           = require('os');
+const crypto       = require('crypto');
 const path         = require('path');
 const config       = require('./config');
 const profiles     = require('./profiles');
@@ -97,6 +98,52 @@ const SEL = {
 const BUSY_RE = /server is (temporarily )?(busy|unavailable)|temporarily unavailable/i;
 // Banner DeepSeek shows when this account hit a rate / usage limit
 const LIMIT_RE = /too many requests|rate limit|reached the (daily|usage) limit|limit reached|try again later|请求过于频繁|达到上限/i;
+
+// Toast DeepSeek shows when it rejects an oversized message (it never gets posted)
+const TOO_LONG_RE = /content is too long|message is too long|内容过长|内容太长/i;
+
+const isHighSurrogate = code => code >= 0xD800 && code <= 0xDBFF;
+/** `at`, moved back by one when a cut there would split a surrogate pair */
+const safeCut = (text, at) => at > 0 && isHighSurrogate(text.charCodeAt(at - 1)) ? at - 1 : at;
+
+/** Save the full text of an oversized message where read_file can page through it → absolute path */
+function saveOutbox(text) {
+  const dir = path.join(os.homedir(), '.deepseek-agent', 'outbox');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(dir, 0o700);
+  const lines = [];
+  for (let line of text.split('\n')) {
+    while (line.length > 4000) {
+      const at = safeCut(line, 4000);
+      lines.push(line.slice(0, at));
+      line = line.slice(at);
+    }
+    lines.push(line);
+  }
+  const file = path.join(dir, crypto.createHash('sha256').update(text).digest('hex').slice(0, 16) + '.txt');
+  fs.writeFileSync(file, lines.join('\n'), { mode: 0o600 });
+  fs.chmodSync(file, 0o600);
+  for (const name of fs.readdirSync(dir)) {
+    const old = path.join(dir, name);
+    try { if (Date.now() - fs.statSync(old).mtimeMs > 7 * 86_400_000) fs.unlinkSync(old); } catch {}
+  }
+  return file;
+}
+
+/** Keep the start (system prompt) and the end of `text` within `limit`; the whole text goes to a file */
+function fitMessage(text, limit) {
+  if (!(text.length > limit)) return text;
+  let file;
+  try { file = saveOutbox(text); }
+  catch (err) { throw new Error(`Message of ${text.length} characters exceeds the limit of ${limit} and could not be saved to a file: ${err.message}`); }
+  const notice = omitted => `\n\n[… ${omitted} characters were left out here because of the message size limit. ` +
+    `The full text is in ${file} — read it with read_file (use start_line for further chunks) before relying on the missing part. …]\n\n`;
+  const tail = Math.floor(limit * 0.15);
+  const head = safeCut(text, Math.max(0, limit - tail - notice(text.length).length));
+  let start = text.length - tail;
+  if (safeCut(text, start) !== start) start++;
+  return text.slice(0, head) + notice(start - head) + text.slice(start);
+}
 
 /**
  * Download Playwright's Chromium without blocking the event loop (the desktop panel stays alive).
@@ -196,6 +243,9 @@ class DeepSeekBrowser {
     this.chatPages   = new Set(); // subagent DeepSeek chat tabs — hidden from the browser_* tools
     this.chatUrl     = null;
   }
+
+  /** Longest message to type in: the configured cap, or less once DeepSeek rejected one */
+  get messageLimit() { return this._learnedLimit || this.config.MAX_MESSAGE_CHARS; }
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
 
@@ -503,7 +553,10 @@ class DeepSeekBrowser {
     const { el } = await this._findInput(signal);
     this._checkAbort(signal);
 
-    await el.fill(text.replace(/\r\n/g, '\n'));
+    const outgoing = fitMessage(text.replace(/\r\n/g, '\n'), this.messageLimit);
+    this._sentLength = outgoing.length;
+    await this._contentTooLong(true); // notices already on screen are not about this message; typing may raise one
+    await el.fill(outgoing);
     this._checkAbort(signal);
 
     await this.page.waitForTimeout(this.config.SEND_DELAY);
@@ -615,7 +668,7 @@ class DeepSeekBrowser {
     const timeout = this.config.RESPONSE_TIMEOUT;
     if (!this._sent) throw new Error('No message has been sent in this chat.');
     let deadline = Date.now() + timeout;
-    let lastText = '', stableStart = null, busyRetries = 0, continuations = 0;
+    let lastText = '', stableStart = null, busyRetries = 0, continuations = 0, tooLongRetries = 0;
     // Replies present before submit carry data-dsa-seen; re-reads work because marks are only set on send.
     let appeared = !expectNew;
     try {
@@ -630,7 +683,8 @@ class DeepSeekBrowser {
           continue;
         }
         if (Date.now() >= deadline) {
-          if (continuations === 0 && !await this._isGenerating()) {
+          // Text still in the input means the message was never posted: there is nothing to continue.
+          if (continuations === 0 && !await this._isGenerating() && (appeared || !await this._inputHasText())) {
             continuations++;
             logger.warn('DeepSeek response stopped — asking it to continue in the same chat...');
             await this.sendMessage('Please continue from where you stopped. Do not repeat completed steps.', { signal });
@@ -641,6 +695,21 @@ class DeepSeekBrowser {
             continue;
           }
           throw Object.assign(new Error(`DeepSeek response timed out after ${timeout} ms (${appeared ? 'response unfinished' : 'no new response'}).`), { code: 'RESPONSE_TIMEOUT' });
+        }
+        if (expectNew && await this._contentTooLong() && await this._getMessageCount() === 0) {
+          const sent = this._sentLength;
+          if (sent <= 10_000 || tooLongRetries >= 2) {
+            this._learnedLimit = null;
+            throw Object.assign(new Error(`DeepSeek rejected a message of ${sent} characters as too long — lower MAX_MESSAGE_CHARS or start a new chat.`), { code: 'MESSAGE_TOO_LONG' });
+          }
+          tooLongRetries++;
+          this._learnedLimit = sent > 40_000 ? 40_000 : Math.floor(sent * 0.75);
+          logger.warn(`DeepSeek: ${sent} characters is too long — resending within ${this._learnedLimit}...`);
+          await this.sendMessage(this._lastSentText, { signal });
+          deadline = Date.now() + timeout;
+          lastText = '';
+          stableStart = null;
+          continue;
         }
         if (await this._handleServerBusy(signal)) {
           if (++busyRetries > this.config.BUSY_MAX_RETRIES) {
@@ -904,6 +973,38 @@ class DeepSeekBrowser {
         return t.length > 0 && t.length < 150 && rx.test(t);
       });
     }, { re: LIMIT_RE.source, userSelector: USER_MESSAGE }); } catch { return false; }
+  }
+
+  /**
+   * True if a short, visible "too long" notice is up anywhere (the rejected message may never be posted,
+   * so there is no user bubble to anchor to). `mark` flags the current ones so that they are ignored later.
+   */
+  async _contentTooLong(mark = false) {
+    try { return await this.page.evaluate(({ re, userSelector, mark }) => {
+      const rx = new RegExp(re, 'i');
+      let found = false;
+      for (const el of document.querySelectorAll('div, span, p')) {
+        // not offsetParent: it is null for position:fixed toasts
+        if (el.dataset.dsaTooLong || el.children.length > 3 || !el.getClientRects().length) continue;
+        if (el.closest('[class*="markdown"], pre, code, textarea, [contenteditable="true"], nav, [class*="sidebar"]') || el.closest(userSelector)) continue;
+        const t = (el.innerText || '').trim();
+        if (!t.length || t.length >= 150 || !rx.test(t)) continue;
+        found = true;
+        if (mark) el.dataset.dsaTooLong = '1';
+      }
+      return found;
+    }, { re: TOO_LONG_RE.source, userSelector: USER_MESSAGE, mark }) === true; } catch { return false; }
+  }
+
+  /** True if the chat input still holds text, i.e. the last message was not posted */
+  async _inputHasText() {
+    try { return await this.page.evaluate(selectors => {
+      for (const sel of selectors) {
+        const el = document.querySelector(sel);
+        if (el?.getClientRects().length) return !!(el.value ?? el.innerText).trim();
+      }
+      return false;
+    }, SEL.chatInput) === true; } catch { return false; }
   }
 
   /** True if DeepSeek is still streaming / generating */

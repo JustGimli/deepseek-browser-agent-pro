@@ -29,6 +29,7 @@ const defaults = {
   MAX_ITERATIONS   : 300,
   CONTEXT_LIMIT    : 256_000, // tokens (estimate)
   CONTEXT_ROLLOVER : 0.9,     // summarize + move to a new chat at this fraction
+  MAX_MESSAGE_CHARS : 40_000, // longest single message typed into the web chat (its real cap is unknown)
   WORKING_DIR      : process.cwd(),
 
   // Agent browser tab (browser_* tools)

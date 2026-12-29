@@ -122,3 +122,41 @@ test('Chromium: _hitLimit only sees banners after the last user message', {
   await page.evaluate(() => { const d = document.createElement('div'); d.textContent = 'Too many requests'; document.body.append(d); });
   assert.equal(await b._hitLimit(), true);
 });
+
+test('Chromium: a "too long" toast anywhere is seen; stale, quoted and user text is not', {
+  skip: !fs.existsSync(chromium.executablePath()) && 'Install Chromium with npx playwright install chromium',
+}, async t => {
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const b = new Browser();
+  b.page = page;
+  const toast = '<div style="position:fixed;top:0"><span>Content is too long. Please shorten it and try again.</span></div>';
+  await page.setContent(toast + '<div data-role="user">hi</div>');
+  assert.equal(await b._contentTooLong(), true, 'toast before the user message in the DOM');
+  await b._contentTooLong(true);
+  assert.equal(await b._contentTooLong(), false, 'stale notice');
+  await page.evaluate(html => document.body.insertAdjacentHTML('beforeend', html),
+    '<div class="ds-markdown"><p>Content is too long</p></div><div data-role="user"><div>message is too long</div></div>' +
+    '<textarea>内容过长</textarea>');
+  assert.equal(await b._contentTooLong(), false);
+  await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<div>内容太长</div>'));
+  assert.equal(await b._contentTooLong(), true);
+  await page.setContent('<textarea id="chat-input">unsent</textarea>');
+  assert.equal(await b._inputHasText(), true);
+});
+
+test('Chromium: a "too long" notice raised by typing, before submit, is detected', {
+  skip: !fs.existsSync(chromium.executablePath()) && 'Install Chromium with npx playwright install chromium',
+}, async t => {
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent('<textarea id="chat-input"></textarea><button type="submit">Send</button>');
+  await page.evaluate(() => document.querySelector('textarea').addEventListener('input', () =>
+    document.body.insertAdjacentHTML('beforeend', '<div>Content is too long</div>'), { once: true }));
+  const b = new Browser();
+  b.page = page;
+  await b.sendMessage('hi');
+  assert.equal(await b._contentTooLong(), true);
+});

@@ -501,3 +501,48 @@ test('the message being sent is not counted twice toward the rollover', async ()
   await agent._send(msg);
   assert.deepEqual(sent, [msg]);
 });
+
+test('a long history fits one message when the browser has a limit, and stays whole without one', async () => {
+  const messages = [talk[0]];
+  for (let i = 0; i < 20; i++) messages.push({ type: 'message', role: 'response', text: `step${i} ` + 'y'.repeat(5000) });
+  for (const messageLimit of [40_000, undefined]) {
+    const agent = new Agent({ runtimeConfig: { ...config, CONTEXT_LIMIT: 256_000 } });
+    const sent = [];
+    agent.browser = { ...fakeBrowser(sent), messageLimit };
+    await agent.resume({ id: 'chat-long', title: 'Long' }, { messages, tasks: [] });
+    await agent.run('продолжи');
+    if (messageLimit) assert.ok(sent[0].length <= messageLimit, String(sent[0].length));
+    else assert.ok(sent[0].length > 100_000);
+    agent._ctrl = new AbortController();
+    await agent._newChatWith('p'.repeat(200_000), 'PENDING ' + 'q'.repeat(5000));
+    if (messageLimit) assert.ok(sent[1].length <= messageLimit, String(sent[1].length));
+    else assert.ok(sent[1].length > 200_000);
+  }
+});
+
+test('after a first turn without a reply the next run carries prompt and history again', async () => {
+  const agent = new Agent();
+  const sent = [];
+  let fail = true;
+  agent.browser = fakeBrowser(sent, async () => { if (fail) throw new Error('no reply'); return 'Done.'; });
+  await agent.resume({ id: 'chat-silent', title: 'Work' }, { messages: talk, tasks: [] });
+  await assert.rejects(agent.run('go'), /no reply/);
+  assert.equal(agent.conversation.primed, false);
+  fail = false;
+  await agent.run('go again');
+  assert.match(sent[1], /Previous request[\s\S]*Previous result[\s\S]*go again/);
+  assert.equal(agent.conversation.primed, true);
+  assert.equal(agent._resumeContext, null);
+});
+
+test('a too long message moves the task to a new chat, and an unanswered one stays unprimed', async () => {
+  const agent = new Agent({ runtimeConfig: { ...config, SUBAGENT_RETRY_DELAY: 0, SUBAGENT_RETRIES: 1 } });
+  const sent = [];
+  let newChats = 0;
+  agent.browser = fakeBrowser(sent, async () => { throw Object.assign(new Error('too long'), { code: 'MESSAGE_TOO_LONG' }); });
+  agent.browser.newChat = async () => { newChats++; };
+  await assert.rejects(agent.run('big task'), { code: 'MESSAGE_TOO_LONG' });
+  assert.equal(newChats, 1);
+  assert.equal(agent.conversation.primed, false);
+  assert.match(agent._resumeContext, /big task/);
+});

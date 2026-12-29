@@ -18,7 +18,7 @@ function markDirty(dirty) {
 const GROUPS = [
   { title: 'Подключение', hint: 'Браузер DeepSeek или OpenAI-совместимый API. Адрес, модель и ключ нужны только для API.', keys: ['PROVIDER', 'API_BASE_URL', 'API_MODEL', 'API_KEY'] },
   { title: 'Браузер', hint: 'Окно, прокси и ожидания. Паузы и повторы действуют только в режиме браузера.', keys: ['HEADLESS', 'PROXY', 'RESPONSE_TIMEOUT', 'STABLE_DELAY', 'SEND_DELAY', 'BUSY_MAX_RETRIES', 'BUSY_RETRY_DELAY'] },
-  { title: 'Агент', hint: 'Лимиты шагов и контекста, свои инструкции.', keys: ['MAX_ITERATIONS', 'CONTEXT_LIMIT', 'CONTEXT_ROLLOVER', 'MAX_OUTPUT_LENGTH', 'EXTRA_INSTRUCTIONS'] },
+  { title: 'Агент', hint: 'Лимиты шагов и контекста, свои инструкции.', keys: ['MAX_ITERATIONS', 'CONTEXT_LIMIT', 'CONTEXT_ROLLOVER', 'MAX_MESSAGE_CHARS', 'MAX_OUTPUT_LENGTH', 'EXTRA_INSTRUCTIONS'] },
   { title: 'Субагенты', hint: 'Каждый работает в своём профиле; если профилей не хватает, то во вкладке основного аккаунта.', keys: ['SUBAGENTS_ENABLED', 'MAX_SUBAGENTS', 'SUBAGENT_RATE', 'SUBAGENT_RETRIES', 'SUBAGENT_RETRY_DELAY'] },
   { title: 'MCP', hint: 'Внешние серверы с дополнительными инструментами.', keys: ['mcpServers', 'MCP_START_TIMEOUT', 'MCP_CALL_TIMEOUT'] },
 ];
@@ -38,7 +38,8 @@ export const TEXT = {
   MAX_ITERATIONS: { label: 'Шагов на задачу', desc: 'После этого числа шагов агент останавливается, работу можно продолжить.' },
   CONTEXT_LIMIT: { label: 'Размер контекста', desc: 'Оценка, сколько токенов помещается в один чат.', unit: 'токенов' },
   CONTEXT_ROLLOVER: { label: 'Когда начинать новый чат', desc: 'Доля контекста от 0 до 1. После неё агент кратко пересказывает чат и продолжает в новом.' },
-  MAX_OUTPUT_LENGTH: { label: 'Длина результата инструмента', desc: 'Сколько символов результата видит модель. Чтение файла отдаёт до 100 000 символов (не больше четверти контекста).', unit: 'символов' },
+  MAX_OUTPUT_LENGTH: { label: 'Длина результата инструмента', desc: 'Сколько символов результата видит модель. Чтение файла отдаёт до 100 000 символов (не больше четверти контекста, а в режиме браузера — не больше половины длины одного сообщения).', unit: 'символов' },
+  MAX_MESSAGE_CHARS: { label: 'Длина одного сообщения', desc: 'Сколько символов агент вводит в веб-чат за раз; середина более длинного сохраняется в файл. Не меньше 25 000.', unit: 'символов' },
   EXTRA_INSTRUCTIONS: { label: 'Свои инструкции', desc: 'Добавляются в системные инструкции каждого нового чата.' },
   SUBAGENTS_ENABLED: { label: 'Субагенты', desc: 'Главный агент может раздавать части работы другим агентам.' },
   MAX_SUBAGENTS: { label: 'Субагентов одновременно' },

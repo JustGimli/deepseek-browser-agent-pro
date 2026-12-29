@@ -315,6 +315,10 @@ class DeepSeekAgent {
       return this._stopped();
     } finally {
       this._running = false; // also on throw, so stop() behaves after a failed task
+      // The first message never got a reply (error or stop): send system prompt and history again next time.
+      // Read from this.conversation: a recovery may have replaced it.
+      if (this._unanswered) this.conversation.primed = false;
+      this._unanswered = false;
       this._pub({ busy: false, step: null });
     }
   }
@@ -497,13 +501,8 @@ class DeepSeekAgent {
     }
 
     logger.info('Sending task to DeepSeek...');
-    try { await this._send(firstMsg); }
-    catch (err) {
-      // Nothing reached the chat, so the next attempt must carry the system prompt again.
-      if (!wasPrimed) this.conversation.primed = false;
-      throw err;
-    }
-    this._resumeContext = null;
+    this._unanswered = !wasPrimed; // until a reply arrives, the chat may not hold the system prompt
+    await this._send(firstMsg);
 
     // ── 2. Agent loop ──────────────────────────────────────────────────────
     for (let iter = 1; iter <= maxIter; iter++) {
@@ -517,7 +516,7 @@ class DeepSeekAgent {
         rawResponse = await this.browser.waitForResponse(expectNew, { signal: this._ctrl.signal });
       } catch (err) {
         // Subagents are failed over by the pool; the main agent moves to a fresh chat itself
-        if (!['RATE_LIMIT', 'RESPONSE_TIMEOUT', 'SERVICE_UNAVAILABLE'].includes(err.code) || this.options.subagentInfo || this._unsafeToolAttempted || ++limitRetries > this.config.SUBAGENT_RETRIES) throw err;
+        if (!['RATE_LIMIT', 'RESPONSE_TIMEOUT', 'SERVICE_UNAVAILABLE', 'MESSAGE_TOO_LONG'].includes(err.code) || this.options.subagentInfo || this._unsafeToolAttempted || ++limitRetries > this.config.SUBAGENT_RETRIES) throw err;
         await this._recoverFromLimit(err, limitRetries, task);
         expectNew = true;
         iter--; // a failed wait did not complete an agent step
@@ -525,6 +524,8 @@ class DeepSeekAgent {
       }
       limitRetries = 0;
       expectNew = true;
+      this._unanswered = false;
+      this._resumeContext = null;
       this._saveHistory();
       if (this._abort) return this._stopped();
 
@@ -626,7 +627,8 @@ class DeepSeekAgent {
 
   /** Run the calls of one reply in order → their results, or null if the user stopped. */
   async _runCalls(calls) {
-    const budget = this.config.CONTEXT_LIMIT * 0.75; // chars: a quarter of the context
+    // chars: a quarter of the context, and well within one message
+    const budget = Math.min(this.config.CONTEXT_LIMIT * 0.75, this._messageLimit() * 0.4);
     const results = [];
     let failed = false, size = 0;
     for (const { name, args } of calls) {
@@ -716,7 +718,7 @@ class DeepSeekAgent {
       logger.rawResponse(summary);
     } catch (err) {
       this._ctrl.signal.throwIfAborted();
-      if (!['RATE_LIMIT', 'RESPONSE_TIMEOUT'].includes(err.code) && err.message !== 'empty summary') throw err;
+      if (!['RATE_LIMIT', 'RESPONSE_TIMEOUT', 'MESSAGE_TOO_LONG'].includes(err.code) && err.message !== 'empty summary') throw err;
       logger.warn(`DeepSeek summary unavailable (${err.message}) — using local progress in a fresh chat.`);
       summary = this.localSummary((this._chatTask || '').replace(/^↪ /, ''));
     }
@@ -730,8 +732,21 @@ class DeepSeekAgent {
     return this._history ? clipMiddle(`${this._history}\n\n${summary}`, this._historyBudget()) : summary;
   }
 
-  /** Chars of history a new chat may start with: half of the context (~3 chars/token) */
-  _historyBudget() { return this.config.CONTEXT_LIMIT * 1.5; }
+  /** Longest message the browser accepts; unlimited for the API */
+  _messageLimit() { return this.browser?.messageLimit ?? Infinity; }
+
+  /** Length of a first message without its task: system prompt, extra instructions, directory listing */
+  _overhead() {
+    return new ConversationManager(this.config).buildFirstMessage('', this._getWorkingDirListing(), this.options.subagentInfo).length;
+  }
+
+  /** Chars of history a new chat may start with: half of the context (~3 chars/token), within one message */
+  _historyBudget() {
+    const budget = this.config.CONTEXT_LIMIT * 1.5;
+    const limit = this._messageLimit();
+    if (limit === Infinity) return budget;
+    return Math.max(2000, Math.min(budget, limit - this._overhead() - 4000));
+  }
 
   /** The chat hit a rate limit: back off, then continue in a fresh chat with a local progress summary */
   async _recoverFromLimit(err, attempt, currentTask) {
@@ -752,10 +767,13 @@ class DeepSeekAgent {
     const previousChatId = this.chatId;
     const previousTaskId = this._taskId;
     const original    = (this._chatTask || '').replace(/^↪ /, '');
+    const limit = this._messageLimit();
+    const fitted = limit === Infinity ? progress
+      : clipMiddle(progress, Math.max(2000, limit - this._overhead() - original.length - (pendingMsg?.length || 0) - 200)); // 200: labels
     const task = [
       'ORIGINAL TASK: ' + (original || '(see summary)'),
       '',
-      progress,
+      fitted,
       '',
       pendingMsg ? 'LATEST MESSAGE TO RESPOND TO:\n' + pendingMsg : 'Continue from here, do not redo finished steps.',
     ].join('\n');
@@ -768,6 +786,8 @@ class DeepSeekAgent {
     this._taskId = `task-${Date.now().toString(36)}-${++taskCounter}`;
     this.conversation = nextConversation;
     this._history = clipMiddle(progress, this._historyBudget());
+    this._unanswered = true;
+    this._resumeContext = clipMiddle(task, this._historyBudget()); // repeated if this chat never answers
     this._chatTask = '↪ ' + original; // history marks the continuation chat
     emit('chat', { id: this.chatId, agentId: this.id, title: this._chatTask, profile: this.profileName, status: 'running' });
     emit('task', { id: this._taskId, chatId: this.chatId, agentId: this.id, agentLabel: this.label, profile: this.profileName, role: this.role, projectTaskId: this.options.projectTaskId || null, title: this._chatTask, status: 'running' });

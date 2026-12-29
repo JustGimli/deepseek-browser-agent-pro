@@ -240,6 +240,7 @@ to change its `perMin` cap; `perSec` retains its configured value.
 | `BUSY_RETRY_DELAY` | `3000` | Ms to wait after each Continue click |
 | `CONTEXT_LIMIT` | `256000` | Model context size (tokens, estimated). The default is not confirmed for the DeepSeek web chat; lower it in Settings if needed |
 | `CONTEXT_ROLLOVER` | `0.9` | Fraction of the limit at which the chat is summarized and restarted |
+| `MAX_MESSAGE_CHARS` | `40000` | Longest message typed into the DeepSeek web chat (minimum 25000; the real cap is unknown). The middle of a longer one is saved to `~/.deepseek-agent/outbox/` for `read_file`; on a "Content is too long" notice the agent resends a shorter one. Not used in API mode |
 | `PROXY` | `""` | DeepSeek browser proxy (not used by `read_url` / `http_request` / `run_command`), `http://user:pass@host:port` or `socks5://…`; empty = direct |
 | `EXTRA_INSTRUCTIONS` | `""` | Text appended to the system prompt of every new chat |
 | `MAX_OUTPUT_LENGTH` | `8000` | Truncate long command outputs sent to AI; `read_file` allows at least twice this |
@@ -263,7 +264,7 @@ The agent can use these tools autonomously to complete your task:
 
 | Tool | Description |
 |---|---|
-| `read_file` | Read a file with line numbers; returns up to 100,000 characters at once (at most a quarter of the context, more if `MAX_OUTPUT_LENGTH` requires), longer files in whole-line chunks (`start_line`) |
+| `read_file` | Read a file with line numbers; returns up to 100,000 characters at once (at most a quarter of the context, more if `MAX_OUTPUT_LENGTH` requires; in browser mode at most half of `MAX_MESSAGE_CHARS`), longer files in whole-line chunks (`start_line`) |
 | `write_file` | Create, overwrite or `append` to a file (auto-creates directories) |
 | `write_files` | Write multiple files at once (batch scaffold) |
 | `replace_in_file` | Edit a file: `find` must match exactly once (or `all_occurrences`), regex optional |

@@ -118,7 +118,9 @@ module.exports.tools = {
       const first  = Math.max(1, Number(start_line) || 1);
       const last   = Math.min(lines.length, Number(end_line) || lines.length);
       // Code reads need far more room than command output: up to a quarter of the context (~3 chars/token)
-      const budget = Math.max(config.MAX_OUTPUT_LENGTH * 2, Math.min(100_000, config.CONTEXT_LIMIT * 0.75));
+      const wanted = Math.max(config.MAX_OUTPUT_LENGTH * 2, Math.min(100_000, config.CONTEXT_LIMIT * 0.75));
+      // The web chat takes one message of limited size: a chunk may fill half of it
+      const budget = config.PROVIDER === 'api' ? wanted : Math.min(wanted, config.MAX_MESSAGE_CHARS * 0.5);
 
       // Whole lines only, so the model never edits around a silently cut middle
       const out = [];
