@@ -52,9 +52,12 @@ function projectGroup({ id }) {
     if (!S.expandedProjects.delete(id)) S.expandedProjects.add(id);
     renderProjects();
   } }, icon('chevron', 'chev'), icon('folder'), label);
+  let target;
+  const plus = iconButton({ label: 'Новый чат в проекте', icon: 'plus', class: 'project-new-chat', onclick: () => newChat(target) });
+  const headingRow = el('div', { class: 'project-heading-row' }, heading, plus);
   const node = el('section', { class: 'project-group' });
   const createRow = (row) => {
-    if (row.key === 'heading') return { node: heading, update() {} };
+    if (row.key === 'heading') return { node: headingRow, update() {} };
     if (row.key === 'empty') { const n = el('div', { class: 'project-empty' }); return { node: n, update: (item) => setText(n, item.text) }; }
     return chatRow(id);
   };
@@ -69,6 +72,9 @@ function projectGroup({ id }) {
       heading.setAttribute('aria-expanded', String(expanded));
       heading.title = project.path;
       setText(label, project.name || project.path);
+      target = project;
+      plus.setAttribute('aria-label', 'Новый чат в проекте: ' + (project.name || project.path));
+      blockWhileBusy(plus, 'Новый чат в проекте');
       const rows = [{ key: 'heading' }];
       if (expanded) {
         if (!chats.length) rows.push({ key: 'empty', text: [...chatsById.values()].some(chat => chat.archivedAt) ? 'Чаты в архиве' : 'Чатов пока нет' });
@@ -120,20 +126,32 @@ function openProjects() {
   $('btn-projects-close').focus();
 }
 
-function renderNewChat() {
-  const busy = !!S.status.busy;
-  $('btn-new').disabled = busy;
-  $('btn-new').title = busy ? 'Нельзя начать новый чат, пока агент работает' : '';
+function blockWhileBusy(button, title) {
+  button.disabled = !!S.status.busy;
+  button.title = button.disabled ? 'Нельзя начать новый чат, пока агент работает' : title;
 }
-async function newChat() {
-  if (!await act('POST', '/api/new-chat')) return;
-  closeProjects();
-  actions.showLiveChat();
+function renderNewChat() {
+  blockWhileBusy($('btn-new'), '');
+  for (const plus of $('project-list').querySelectorAll('.project-new-chat')) blockWhileBusy(plus, 'Новый чат в проекте');
+}
+let startingChat = false;
+/** Starts a chat in the given project (default: the current one); switching folders opens it server-side. */
+async function newChat(project) {
+  if (startingChat) return;
+  startingChat = true;
+  try {
+    const elsewhere = project && project.id !== S.project?.id;
+    if (!await act('POST', elsewhere ? '/api/workdir' : '/api/new-chat', elsewhere ? { path: project.path } : undefined)) return;
+    if (project) { S.expandedProjects.add(project.id); renderProjects(); }
+    closeProjects();
+    actions.showLiveChat();
+    if (project) actions.show('chat');
+  } finally { startingChat = false; }
 }
 
 export function init() {
   $('btn-projects').addEventListener('click', openProjects);
-  $('btn-new').addEventListener('click', newChat);
+  $('btn-new').addEventListener('click', () => newChat());
   $('btn-show-archived').addEventListener('click', () => { S.showArchived = !S.showArchived; renderProjects(); });
   $('btn-projects-close').addEventListener('click', closeProjects);
   $('projects-backdrop').addEventListener('click', closeProjects);

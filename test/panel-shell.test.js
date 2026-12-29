@@ -76,8 +76,24 @@ test('window frame: rail, projects column, drawer and chat menu', async t => {
 
   setStatus({ busy: true });
   await page.waitForFunction(() => document.querySelector('#btn-new').disabled && document.querySelector('#btn-new').title);
+  await page.waitForFunction(() => [...document.querySelectorAll('.project-new-chat')].every(b => b.disabled && b.title.startsWith('Нельзя')));
   setStatus({ busy: false });
-  await page.waitForFunction(() => !document.querySelector('#btn-new').disabled);
+  await page.waitForFunction(() => !document.querySelector('#btn-new').disabled && !document.querySelector('.project-new-chat:disabled'));
+
+  // The plus on a project heading starts a chat there without toggling the group.
+  // The panel talks to the server over a bridge, so calls are observed on the agent.
+  const calls = [];
+  agent.newChat = async () => { calls.push(['new-chat']); };
+  agent.setWorkingDir = async dir => { calls.push(['workdir', dir]); };
+  const groups = page.locator('.project-group');
+  const other = groups.filter({ hasText: 'очень-длинное' }), current = groups.filter({ hasNotText: 'очень-длинное' });
+  const expanded = await current.locator('.project-heading').getAttribute('aria-expanded');
+  assert.equal(await other.locator('.project-heading').getAttribute('aria-expanded'), 'false');
+  await current.getByRole('button', { name: /^Новый чат в проекте: / }).click();
+  assert.equal(await current.locator('.project-heading').getAttribute('aria-expanded'), expanded);
+  await other.locator('.project-new-chat').dblclick();
+  await other.locator('.project-heading[aria-expanded="true"]').waitFor();
+  assert.deepEqual(calls, [['new-chat'], ['workdir', fs.realpathSync(longDir)]]);
 
   for (const width of [380, 640, 900, 1120, 1440, 1920]) {
     await page.setViewportSize({ width, height: 700 });
