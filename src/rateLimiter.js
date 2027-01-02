@@ -2,6 +2,15 @@
 'use strict';
 
 const { setTimeout: delay } = require('node:timers/promises');
+const logger = require('./logger');
+
+const DEFAULT_RATE = { perSec: 1, perMin: 6 };
+
+// The default protects the web chat; the API keeps its own. A rate the user changed is respected.
+function sendRate({ PROVIDER, SUBAGENT_RATE: rate }) {
+  const untouched = rate?.perSec === DEFAULT_RATE.perSec && rate?.perMin === DEFAULT_RATE.perMin;
+  return PROVIDER === 'api' && untouched ? { perSec: 2, perMin: 120 } : rate;
+}
 
 /**
  * Token-bucket over a sliding log of timestamps. One instance is shared by the
@@ -25,6 +34,7 @@ class RateLimiter {
 
   /** Resolves once a slot is free under both caps, then reserves it. */
   async take(signal) {
+    let told = false;
     for (;;) {
       signal?.throwIfAborted();
       const now = Date.now();
@@ -39,9 +49,14 @@ class RateLimiter {
       const blockedBySec = inLastSec.length >= this.perSec;
       const oldest       = blockedBySec ? inLastSec[0] : this.hits[0];
       const windowMs      = blockedBySec ? 1_000 : 60_000;
-      await delay(Math.max(50, oldest + windowMs - now), undefined, { signal });
+      const wait = Math.max(50, oldest + windowMs - now);
+      if (wait > 5_000 && !told) {
+        told = true;
+        logger.dim(`Waiting ${Math.ceil(wait / 1000)}s because of the message limit...`);
+      }
+      await delay(wait, undefined, { signal });
     }
   }
 }
 
-module.exports = { RateLimiter };
+module.exports = { RateLimiter, DEFAULT_RATE, sendRate };

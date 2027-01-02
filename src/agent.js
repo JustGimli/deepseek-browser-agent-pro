@@ -516,8 +516,9 @@ class DeepSeekAgent {
       try {
         rawResponse = await this.browser.waitForResponse(expectNew, { signal: this._ctrl.signal });
       } catch (err) {
-        // Subagents are failed over by the pool; the main agent moves to a fresh chat itself
-        if (!['RATE_LIMIT', 'RESPONSE_TIMEOUT', 'SERVICE_UNAVAILABLE', 'MESSAGE_TOO_LONG'].includes(err.code) || this.options.subagentInfo || this._unsafeToolAttempted || ++limitRetries > this.config.SUBAGENT_RETRIES) throw err;
+        // Subagents are failed over by the pool; the main agent moves to a fresh chat itself.
+        // A web-chat rate limit stops the task.
+        if (err.webLimit || !['RATE_LIMIT', 'RESPONSE_TIMEOUT', 'SERVICE_UNAVAILABLE', 'MESSAGE_TOO_LONG'].includes(err.code) || this.options.subagentInfo || this._unsafeToolAttempted || ++limitRetries > this.config.SUBAGENT_RETRIES) throw err;
         await this._recoverFromLimit(err, limitRetries, task);
         expectNew = true;
         iter--; // a failed wait did not complete an agent step
@@ -724,7 +725,7 @@ class DeepSeekAgent {
       logger.rawResponse(summary);
     } catch (err) {
       this._ctrl.signal.throwIfAborted();
-      if (!['RATE_LIMIT', 'RESPONSE_TIMEOUT', 'MESSAGE_TOO_LONG'].includes(err.code) && err.message !== 'empty summary') throw err;
+      if (err.webLimit || !['RATE_LIMIT', 'RESPONSE_TIMEOUT', 'MESSAGE_TOO_LONG'].includes(err.code) && err.message !== 'empty summary') throw err;
       logger.warn(`DeepSeek summary unavailable (${err.message}) — using local progress in a fresh chat.`);
       summary = this.localSummary((this._chatTask || '').replace(/^↪ /, ''));
     }
@@ -754,7 +755,7 @@ class DeepSeekAgent {
     return Math.max(2000, Math.min(budget, limit - this._overhead() - 4000));
   }
 
-  /** The chat hit a rate limit: back off, then continue in a fresh chat with a local progress summary */
+  /** The chat failed (API rate limit, timeout, …): back off, then continue in a fresh chat with a local progress summary */
   async _recoverFromLimit(err, attempt, currentTask) {
     const wait = this.config.SUBAGENT_RETRY_DELAY * 2 ** (attempt - 1);
     logger.warn(`${err.message} — retrying in a new chat in ${Math.round(wait / 1000)}s (attempt ${attempt}/${this.config.SUBAGENT_RETRIES})`);

@@ -288,7 +288,7 @@ async function start(agent, opts = {}) {
       const finish = async current => {
         try { return await current.completion; }
         catch (err) {
-          if (err.code !== 'RATE_LIMIT' || !err.safeToRetryProfile) throw err;
+          if (err.webLimit || err.code !== 'RATE_LIMIT' || !err.safeToRetryProfile) throw err;
           if (err.failedChatId) failedChats.push(err.failedChatId);
           const next = agent.continueSubagentFromHistory(bundle, attempted);
           attempted.push(next.profile);

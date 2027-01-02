@@ -5,6 +5,7 @@ const { chromium } = require('playwright');
 const fs           = require('fs');
 const { spawn }    = require('child_process');
 const os           = require('os');
+const { setTimeout: sleep } = require('node:timers/promises');
 const crypto       = require('crypto');
 const path         = require('path');
 const config       = require('./config');
@@ -711,20 +712,17 @@ class DeepSeekBrowser {
           stableStart = null;
           continue;
         }
-        if (await this._handleServerBusy(signal)) {
-          if (++busyRetries > this.config.BUSY_MAX_RETRIES) {
-            throw new Error(`DeepSeek server still unavailable after ${this.config.BUSY_MAX_RETRIES} retries.`);
-          }
+        if (await this._handleServerBusy(signal, busyRetries)) {
+          busyRetries++;
           lastText = '';
           stableStart = null;
           deadline = Math.max(deadline, Date.now() + timeout / 2);
-          await this.page.waitForTimeout(this.config.BUSY_RETRY_DELAY);
           continue;
         }
 
         // A banner left over from before, or one next to a reply that did finish, is not a failed turn: read the reply first.
         if (await this._hitLimit() && !(await this._getMessageCount() > 0 && !await this._isGenerating())) {
-          throw Object.assign(new Error('DeepSeek rate limit'), { code: 'RATE_LIMIT' });
+          throw Object.assign(new Error('DeepSeek rate limit — stopped. Wait before you continue.'), { code: 'RATE_LIMIT', webLimit: true });
         }
 
         if (await this._getMessageCount() === 0) {
@@ -915,8 +913,12 @@ class DeepSeekBrowser {
     }
   }
 
-  /** If the "server unavailable" banner is up, click Continue/Retry. Returns true if banner seen. */
-  async _handleServerBusy(signal) {
+  /**
+   * If the "server unavailable" banner is up, pause (doubling with each of the `retries`
+   * already done), then click Continue or resend. Returns true if it did either;
+   * throws SERVER_BUSY once BUSY_MAX_RETRIES are used up.
+   */
+  async _handleServerBusy(signal, retries = 0) {
     // Only short, visible elements outside chat markdown/code count — the model's own
     // reply (or files it read) can contain the phrase and must not trigger this.
     // `afterUser`: banner sits after the last user message in DOM order (and not inside it), so
@@ -942,19 +944,31 @@ class DeepSeekBrowser {
     // The banner stays in the chat after Continue is clicked, so the real signal is the
     // "Continue" button itself: it exists only while the stream is actually stopped.
     const btn = this.page.getByRole('button', { name: /^continue$/i }).last();
-    if (!await btn.isVisible().catch(() => false)) {
+    const visible = () => btn.isVisible().catch(() => false);
+    const pause = async () => {
+      if (retries >= this.config.BUSY_MAX_RETRIES) {
+        throw Object.assign(new Error(`DeepSeek server still unavailable after ${this.config.BUSY_MAX_RETRIES} retries.`), { code: 'SERVER_BUSY' });
+      }
+      await sleep(Math.min(this.config.BUSY_RETRY_DELAY * 2 ** retries, 60_000), undefined, { signal });
+      this._checkAbort(signal);
+    };
+    if (!await visible()) {
       // No Continue button: if the banner is under our just-sent message and no reply has
       // started, the send itself failed — re-send the same text.
       if (!afterUser || !this._lastSentText || await this._getMessageCount() > 0) return false;
       logger.warn('DeepSeek: server unavailable on send — resending...');
-      await this.page.waitForTimeout(this.config.BUSY_RETRY_DELAY);
-      this._checkAbort(signal);
+      await pause();
+      if (await this._getMessageCount() > 0) return false; // the reply started during the pause
       await this.sendMessage(this._lastSentText, { signal });
       return true;
     }
 
     logger.warn('DeepSeek: server unavailable — clicking Continue...');
+    await pause();
+    // Continue makes DeepSeek work like a sent message does, so it takes a slot too.
+    if (this.rateLimiter) await this.rateLimiter.take(signal);
     this._checkAbort(signal);
+    if (!await visible()) return false;
     try { await btn.click({ timeout: 3_000 }); } catch {}
     return true;
   }

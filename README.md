@@ -187,9 +187,10 @@ Effective settings = built-in defaults, then global `config.json`, then project 
 
 ## 🛡️ Fault tolerance
 
-- **Rate-limit detection** — banners such as "too many requests", "rate limit", "reached the daily/usage limit", "try again later" are detected while waiting for a reply and raise a rate-limit error instead of a vague timeout.
-- **Failover on the assigned profile** — on a transient failure (rate limit, timeout, browser/page crash — not a user stop), the worker waits `SUBAGENT_RETRY_DELAY` (doubled each attempt), then restarts the same assigned profile in a fresh chat with a local summary. To prevent duplicate side effects, automatic retry is disabled as soon as the attempt has called a mutating or unknown tool. Up to `SUBAGENT_RETRIES` safe attempts; the graph shows the failover link.
-- **Main agent** — on a rate limit or response timeout it uses the same guarded backoff and continues in a new chat with a local progress summary and the system prompt, up to `SUBAGENT_RETRIES` safe attempts. A stopped response first gets one typed continuation in the same chat.
+- **Rate-limit detection** — banners such as "too many requests", "rate limit", "reached the daily/usage limit", "try again later" are detected while waiting for a reply and raise a rate-limit error instead of a vague timeout. In browser mode this stops the task: no new chat, no retry and no move to another profile. Wait before you continue. An API 429 is retried with backoff as below.
+- **Server busy** (browser mode) — before each Continue click or resend the agent pauses `BUSY_RETRY_DELAY`, doubling up to 60 s; after `BUSY_MAX_RETRIES` it stops.
+- **Failover on the assigned profile** — on a transient failure (API rate limit, timeout, browser/page crash — not a user stop), the worker waits `SUBAGENT_RETRY_DELAY` (doubled each attempt), then restarts the same assigned profile in a fresh chat with a local summary. To prevent duplicate side effects, automatic retry is disabled as soon as the attempt has called a mutating or unknown tool. Up to `SUBAGENT_RETRIES` safe attempts; the graph shows the failover link.
+- **Main agent** — on an API rate limit or response timeout it uses the same guarded backoff and continues in a new chat with a local progress summary and the system prompt, up to `SUBAGENT_RETRIES` safe attempts. A stopped response first gets one typed continuation in the same chat.
 
 Failover stays on the task's assigned profile so a retry never silently changes identity, login or proxy.
 
@@ -227,8 +228,10 @@ settings override project settings, which override global settings and then buil
 Relative session paths are resolved from the selected project directory.
 
 `SUBAGENT_RATE` merges `perSec` and `perMin` separately across defaults, global and
-project settings. For example, `"SUBAGENT_RATE": { "perSec": 1 }` keeps the default
-120-per-minute cap unless the global config sets another value. Both limits must
+project settings. For example, `"SUBAGENT_RATE": { "perSec": 2 }` keeps the default
+6-per-minute cap unless the global config sets another value. In API mode, while both
+values are at their defaults (1/sec, 6/min), 2/sec and 120/min apply. Values saved in
+a config file or profile override the defaults. Both limits must
 be positive integers. Waiting for a send slot can be cancelled with Stop in the panel.
 In the desktop panel, activate a profile and set **Промптов в минуту** in Settings
 to change its `perMin` cap; `perSec` retains its configured value.
@@ -247,8 +250,8 @@ to change its `perMin` cap; `perSec` retains its configured value.
 | `RESPONSE_TIMEOUT` | `180000` | Max ms without new response text (3 min); a stopped response gets one continuation. In API mode, a platform that does not stream gets this long for the whole reply |
 | `STABLE_DELAY` | `2500` | Ms of silence that means DeepSeek is done |
 | `SEND_DELAY` | `400` | Ms between typing and pressing Enter |
-| `BUSY_MAX_RETRIES` | `20` | Auto-clicks of Continue on "server unavailable" before failing |
-| `BUSY_RETRY_DELAY` | `3000` | Ms to wait after each Continue click |
+| `BUSY_MAX_RETRIES` | `4` | Continue clicks or resends on "server unavailable" before failing. A saved value overrides the default |
+| `BUSY_RETRY_DELAY` | `5000` | Ms to wait before the first busy retry; doubles each retry, at most 60 s. A saved value overrides the default |
 | `CONTEXT_LIMIT` | `256000` | Model context size (tokens, estimated). The default is not confirmed for the DeepSeek web chat; lower it in Settings if needed. With the DeepSeek API the default `256000` is treated as 1,048,576; any other value is used as is |
 | `CONTEXT_ROLLOVER` | `0.9` | Fraction of the limit at which the chat is summarized and restarted |
 | `MAX_MESSAGE_CHARS` | `40000` | Longest message typed into the DeepSeek web chat (minimum 25000; the real cap is unknown). The middle of a longer one is saved to `~/.deepseek-agent/outbox/` for `read_file`; on a "Content is too long" notice the agent resends a shorter one. Not used in API mode |
@@ -263,8 +266,8 @@ to change its `perMin` cap; `perSec` retains its configured value.
 | `MCP_CALL_TIMEOUT` | `120000` | Max ms for one MCP tool call |
 | `SUBAGENTS_ENABLED` | `false` | Whether DeepSeek may call `spawn_subagents` (toggle in the panel) |
 | `MAX_SUBAGENTS` | `4` | Max subagents at once |
-| `SUBAGENT_RATE` | `{ perSec: 2, perMin: 120 }` | Send-rate budget per profile context; tabs of the active account share one budget |
-| `SUBAGENT_RETRIES` | `2` | Failover attempts per subagent (and for the main agent) after a limit / timeout |
+| `SUBAGENT_RATE` | `{ perSec: 1, perMin: 6 }` | Send-rate budget per profile context; tabs of the active account share one budget. API mode uses `{ perSec: 2, perMin: 120 }` while this is at its default. A saved value overrides the default |
+| `SUBAGENT_RETRIES` | `2` | Failover attempts per subagent (and for the main agent) after an API limit / timeout; a web-chat rate limit stops the task |
 | `SUBAGENT_RETRY_DELAY` | `30000` | Ms before the first failover attempt; doubles each attempt |
 
 ---

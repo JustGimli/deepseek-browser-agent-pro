@@ -28,7 +28,7 @@ test('partial nested rate limits merge defaults, global and project values', () 
   assert.equal(config.SUBAGENT_RATE.perMin, 15);
   assert.equal(config.SUBAGENT_RATE.perSec, 1);
   assert.equal(config.MAX_ITERATIONS, 20);
-  assert.equal(loadConfig({}, { SUBAGENT_RATE: { perSec: 3 } }).SUBAGENT_RATE.perMin, 120);
+  assert.equal(loadConfig({}, { SUBAGENT_RATE: { perSec: 3 } }).SUBAGENT_RATE.perMin, 6);
 });
 
 test('invalid rate configuration fails with the field name', () => {

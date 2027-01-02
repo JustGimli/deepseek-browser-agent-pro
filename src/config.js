@@ -5,6 +5,7 @@ const path = require('path');
 const fs   = require('fs');
 const os   = require('os');
 const { DEFAULT_CONTEXT_LIMIT } = require('./deepseekApi');
+const { DEFAULT_RATE } = require('./rateLimiter');
 
 // ─────────────────────────────────────────────
 //  Default configuration
@@ -23,8 +24,8 @@ const defaults = {
   RESPONSE_TIMEOUT : 180_000, // inactivity timeout; resets when response text grows
   STABLE_DELAY     : 2_500,
   SEND_DELAY       : 400,
-  BUSY_MAX_RETRIES : 20,
-  BUSY_RETRY_DELAY : 3_000,
+  BUSY_MAX_RETRIES : 4,
+  BUSY_RETRY_DELAY : 5_000,   // first pause, doubles each retry, capped at 60 s
 
   // Agent
   MAX_ITERATIONS   : 300,
@@ -39,7 +40,7 @@ const defaults = {
   // Subagents — rotate over named profiles; overflow tasks use tabs of the active profile.
   SUBAGENTS_ENABLED : false,       // DeepSeek may call spawn_subagents only when true — toggle in the desktop panel
   MAX_SUBAGENTS     : 4,
-  SUBAGENT_RATE     : { perSec: 2, perMin: 120 }, // one limiter per profile/context
+  SUBAGENT_RATE     : DEFAULT_RATE, // one limiter per profile/context; see sendRate for API mode
 
   // MCP servers — same format as Claude Desktop / Cursor: { "name": { command, args, env, cwd } }
   mcpServers        : {},
