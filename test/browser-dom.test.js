@@ -74,6 +74,48 @@ test('Chromium keeps parallel tab prompts separate when pasting', {
     ['message 0', 'message 1', 'message 2', 'message 3']);
 });
 
+test('Chromium pastes a long prompt without DeepSeek turning it into an attachment', {
+  skip: !fs.existsSync(chromium.executablePath()) && 'Install Chromium with npx playwright install chromium',
+}, async t => {
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route('https://chat.deepseek.com/', route => route.fulfill({ contentType: 'text/html', body: `
+    <textarea id="chat-input"></textarea><button type="submit">Send</button>
+    <script>
+      const input = document.querySelector('textarea');
+      input.addEventListener('paste', event => {
+        if (event.clipboardData.getData('text/plain').length <= 1000) return;
+        event.preventDefault();
+        document.body.insertAdjacentHTML('beforeend', '<div>Paste original</div>');
+      });
+      document.querySelector('button').onclick = () => { document.body.dataset.sent = input.value; input.value = ''; };
+    </script>` }));
+  await page.goto('https://chat.deepseek.com/');
+  const agent = new Browser();
+  agent.page = page;
+  const message = 'x'.repeat(799) + '🌍' + 'y'.repeat(800);
+  await agent.sendMessage(message);
+  assert.equal(await page.locator('body').getAttribute('data-sent'), message);
+  assert.equal(await page.getByText('Paste original').count(), 0);
+});
+
+test('Chromium does not claim a message was sent when paste becomes an attachment', {
+  skip: !fs.existsSync(chromium.executablePath()) && 'Install Chromium with npx playwright install chromium',
+}, async t => {
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route('https://chat.deepseek.com/', route => route.fulfill({ contentType: 'text/html', body: `
+    <textarea id="chat-input"></textarea><button type="submit" onclick="document.body.dataset.sent = 'yes'">Send</button>
+    <script>document.querySelector('textarea').addEventListener('paste', event => { event.preventDefault(); document.body.insertAdjacentHTML('beforeend', '<div>Paste original</div>'); });</script>` }));
+  await page.goto('https://chat.deepseek.com/');
+  const agent = new Browser();
+  agent.page = page;
+  await assert.rejects(agent.sendMessage('hello'), /did not keep the pasted message/);
+  assert.equal(await page.locator('body').getAttribute('data-sent'), null);
+});
+
 test('Chromium: reply detected when old reply unmounts, think block never counts or is read', {
   skip: !fs.existsSync(chromium.executablePath()) && 'Install Chromium with npx playwright install chromium',
 }, async t => {
