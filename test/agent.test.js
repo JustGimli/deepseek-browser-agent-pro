@@ -456,7 +456,7 @@ test('several reads in one reply: one message with all results', async t => {
   assert.equal(await s.agent.run('read'), 'Done.');
   assert.equal(s.sent.length, 2);
   assert.match(s.sent[1], /content 1[\s\S]*content 2[\s\S]*content 3/);
-  assert.equal(s.sent[1].match(/\[TOOL RESULT: audit_read/g).length, 3);
+  assert.equal(s.sent[1].match(new RegExp('\\[' + config.RESULT_TAG + ' audit_read', 'g')).length, 3);
 });
 
 test('after a failure a later write is skipped but a later read runs', async t => {

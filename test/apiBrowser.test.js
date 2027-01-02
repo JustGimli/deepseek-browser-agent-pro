@@ -63,7 +63,7 @@ test('agent uses Chat Completions for tool feedback and preserves chat history',
   assert.equal(requests[0].auth, 'Bearer private-key');
   assert.equal(requests[0].body.model, 'test-model');
   assert.deepEqual(requests[1].body.messages.map(m => m.role), ['user', 'assistant', 'user']);
-  assert.match(requests[1].body.messages[2].content, /TOOL RESULT: list_directory/);
+  assert.match(requests[1].body.messages[2].content, new RegExp(`${config.RESULT_TAG} list_directory`));
   assert.equal(await agent.run('Follow up'), 'Finished.');
   assert.equal(requests[2].body.messages.length, 5);
   await browser.close();

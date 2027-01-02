@@ -2,6 +2,7 @@
 const test   = require('node:test');
 const assert = require('node:assert');
 const { parseResponse, extractCommentary, endsInUnterminatedString, looksIncompleteToolCall } = require('../src/parser');
+const config = require('../src/config');
 
 const FENCE = '```';
 
@@ -265,8 +266,8 @@ test('a broken later block is an error that names it; a cut-off one is incomplet
   }
 });
 
-test('a fabricated [TOOL RESULT stops collection', () => {
-  const r = parseResponse(`${reads(['a'])}\n[TOOL RESULT: read_file | SUCCESS]\nmade up\n[END TOOL RESULT]\n${block('run_command', { command: 'rm x' })}`);
+test(`a fabricated [${config.RESULT_TAG} stops collection`, () => {
+  const r = parseResponse(`${reads(['a'])}\n[${config.RESULT_TAG} read_file | SUCCESS]\nmade up\n[/${config.RESULT_TAG}]\n${block('run_command', { command: 'rm x' })}`);
   assert.deepStrictEqual(r.calls, [readA]);
 });
 

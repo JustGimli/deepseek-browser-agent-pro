@@ -88,8 +88,9 @@ test('send captures the reply baseline before submit, not after a fast reply', a
   b._markSeen = async () => { calls.push(count); };
   b._getMessageCount = async () => count;
   b.page.url = () => 'https://chat.deepseek.com/a/chat/s/existing';
-  b._findInput = async () => ({ el: { fill: async () => {} }, isTextarea: true });
+  b._findInput = async () => ({ el: { click: async () => {}, fill: async () => {} }, isTextarea: true });
   b.page.keyboard = { press: async () => {} };
+  b.page.evaluate = async () => false; // no clipboard in this fake page: sendMessage falls back to fill
   b._clickSendButton = async () => { count++; return true; };
   await logger.withContext({ chatId: 'chat-local', taskId: 'task-local' }, () => b.sendMessage('hello'));
   assert.deepEqual(calls, [0], 'replies are marked before submit');
@@ -101,7 +102,7 @@ test('send captures the reply baseline before submit, not after a fast reply', a
 test('cancel during input preparation prevents submission', async t => {
   const b = fakeBrowser(t);
   const controller = new AbortController();
-  b._findInput = async () => ({ el: { fill: async () => controller.abort() }, isTextarea: true });
+  b._findInput = async () => ({ el: { click: async () => controller.abort(), fill: async () => {} }, isTextarea: true });
   b.page.keyboard = { press: async () => {} };
   b._clickSendButton = async () => assert.fail('must not submit after stop');
   await assert.rejects(b.sendMessage('hello', { signal: controller.signal }), { name: 'AbortError' });
@@ -419,8 +420,9 @@ test('an oversized message is saved whole to a private file and sent as head, no
   t.after(() => { process.env.HOME = oldHome; fs.rmSync(home, { recursive: true, force: true }); });
   const b = fakeBrowser(t);
   let filled;
-  b._findInput = async () => ({ el: { fill: async text => { filled = text; } } });
+  b._findInput = async () => ({ el: { click: async () => {}, fill: async text => { filled = text; } } });
   b.page.keyboard = { press: async () => {} };
+  b.page.evaluate = async () => false; // no clipboard in this fake page: sendMessage falls back to fill
   b._clickSendButton = async () => true;
   b._markSeen = async () => {};
   b._learnedLimit = 30_000;

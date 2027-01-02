@@ -92,7 +92,8 @@ test('addToolResults: one message; the summary lists every call of a reply', () 
   const c = new ConversationManager();
   c.addAssistantMessage(call('read_file', { path: 'a.js' }) + '\n' + call('run_command', { command: 'npm test' }));
   const msg = c.addToolResults([{ name: 'read_file', result: 'AAA', isError: false }, { name: 'run_command', result: 'boom', isError: true }]);
-  assert.strictEqual(msg, '[TOOL RESULT: read_file | SUCCESS]\nAAA\n[END TOOL RESULT]\n[TOOL RESULT: run_command | ERROR]\nboom\n[END TOOL RESULT]\n\n' +
+  const tag = config.RESULT_TAG;
+  assert.strictEqual(msg, `[${tag} read_file | SUCCESS]\nAAA\n[/${tag}]\n[${tag} run_command | ERROR]\nboom\n[/${tag}]\n\n` +
     'Continue with the next step, or provide your final response if the task is complete.');
   const s = c.buildLocalSummary('t');
   assert.match(s, /TOOL CALLS SO FAR \(2\)/);

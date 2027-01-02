@@ -3,7 +3,7 @@
 
 const { chromium } = require('playwright');
 const fs           = require('fs');
-const { spawn }    = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const os           = require('os');
 const { setTimeout: sleep } = require('node:timers/promises');
 const crypto       = require('crypto');
@@ -205,6 +205,21 @@ function proxyOption(value) {
 const USER_MESSAGE = '.ds-message:not(:has(.ds-assistant-message-main-content)):not(:has(.ds-think-content)), ' +
   '[data-role="user"], [data-message-author-role="user"], [class*="user-message"], [class*="user"][class*="message"]';
 const THINK_BLOCK = '.ds-think-content, [class*="think"]';
+// Attribute used to mark replies already counted/read. Named with the per-install tag (see
+// config.js) instead of a fixed string, so it isn't a DOM signature shared by every install.
+const SEEN_ATTR = 'data-seen-' + config.RESULT_TAG.toLowerCase();
+
+// The UA string must carry Chromium's REAL version: Client Hints (sec-ch-ua) and feature
+// detection (e.g. `Temporal`) come straight from the running binary and cannot be spoofed
+// the same way, so a hand-picked version here just drifts out of sync with every upgrade.
+function realChromeVersion() {
+  try {
+    const out = execFileSync(chromium.executablePath(), ['--version'], { encoding: 'utf8', timeout: 5_000 });
+    return out.match(/(\d+\.\d+\.\d+\.\d+)/)?.[1] || '124.0.0.0';
+  } catch {
+    return '124.0.0.0'; // binary not installed yet — launch() installs it and retries with a fresh lookup
+  }
+}
 
 /**
  * Chromium keeps SESSION_DIR/SingletonLock → "host-PID" while a browser uses the profile.
@@ -262,13 +277,16 @@ class DeepSeekBrowser {
       const sessionDir = path.resolve(this.config.SESSION_DIR);
       assertProfileFree(sessionDir);
 
-      const launchOpts = {
+      const buildLaunchOpts = () => ({
         headless      : this.config.HEADLESS,
         viewport      : { width: 1280, height: 900 },
+        // A real monitor is bigger than the browser window; window.screen equal to the
+        // viewport (Playwright's default) is a geometry no genuine desktop ever has.
+        screen        : { width: 1920, height: 1080 },
         userAgent     : [
           'Mozilla/5.0 (X11; Linux x86_64)',
           'AppleWebKit/537.36 (KHTML, like Gecko)',
-          'Chrome/124.0.0.0 Safari/537.36',
+          `Chrome/${realChromeVersion()} Safari/537.36`,
         ].join(' '),
         args: [
           '--disable-blink-features=AutomationControlled',
@@ -277,16 +295,16 @@ class DeepSeekBrowser {
         ],
         ignoreDefaultArgs: ['--enable-automation'],
         proxy: proxyOption(this.config.PROXY),
-      };
+      });
       try {
-        this.context = await this.chromium.launchPersistentContext(sessionDir, launchOpts);
+        this.context = await this.chromium.launchPersistentContext(sessionDir, buildLaunchOpts());
       } catch (err) {
         // Playwright was updated but its browser build was never downloaded.
         if (!/Executable doesn't exist/.test(err.message)) throw err;
         logger.warn('Chromium for this Playwright version is missing — downloading it (one time)...');
         await installChromium();
         signal?.throwIfAborted();
-        this.context = await this.chromium.launchPersistentContext(sessionDir, launchOpts);
+        this.context = await this.chromium.launchPersistentContext(sessionDir, buildLaunchOpts());
       }
       const context = this.context;
       context.on?.('close', () => {
@@ -308,9 +326,14 @@ class DeepSeekBrowser {
         if (this.page === mainPage && !this._closed) this.onMainPageClosed?.();
       });
 
-      // Mask automation signals
+      // Mask automation signals. Real Chrome's `webdriver` getter lives on Navigator.prototype
+      // (inherited); an own property on the instance is itself a tell, so redefine it there.
       await this.page.addInitScript(() => {
-        Object.defineProperty(navigator, 'webdriver', { get: () => false });
+        Object.defineProperty(Object.getPrototypeOf(navigator), 'webdriver', {
+          get: () => false,
+          configurable: true,
+          enumerable: true,
+        });
       });
       signal?.throwIfAborted();
 
@@ -556,8 +579,22 @@ class DeepSeekBrowser {
 
     const outgoing = fitMessage(text.replace(/\r\n/g, '\n'), this.messageLimit);
     this._sentLength = outgoing.length;
-    await this._contentTooLong(true); // notices already on screen are not about this message; typing may raise one
-    await el.fill(outgoing);
+    await this._contentTooLong(true); // notices already on screen are not about this message; pasting may raise one
+    // A real keyboard paste (clipboard write + Ctrl+V) instead of one synthetic insertText
+    // event: it fires the normal focus/keydown/paste/input sequence a human's paste does,
+    // and stays fast regardless of message length (unlike typing 40,000 characters out).
+    // The Clipboard API only exists in a secure context (https, not e.g. an opaque-origin
+    // test page) — fall back to the direct fill there rather than throw.
+    await el.click();
+    this._checkAbort(signal);
+    const hasClipboard = await this.page.evaluate(() => !!(navigator.clipboard?.writeText)).catch(() => false);
+    if (hasClipboard) {
+      await this.page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+      await this.page.evaluate(t => navigator.clipboard.writeText(t), outgoing);
+      await this.page.keyboard.press('Control+V');
+    } else {
+      await el.fill(outgoing);
+    }
     this._checkAbort(signal);
 
     await this.page.waitForTimeout(this.config.SEND_DELAY);
@@ -645,7 +682,12 @@ class DeepSeekBrowser {
         const el = await this.page.$(sel);
         if (el && await el.isVisible() && await el.isEnabled()) {
           this._checkAbort(signal);
-          await el.click();
+          // Land somewhere off dead-center with a human-length mousedown→mouseup gap —
+          // a pixel-perfect center hit in ~0.1ms is itself a tell no pointing device produces.
+          const box = await el.boundingBox();
+          const opts = { delay: 60 + Math.floor(Math.random() * 90) };
+          if (box) opts.position = { x: box.width * (0.3 + Math.random() * 0.4), y: box.height * (0.3 + Math.random() * 0.4) };
+          await el.click(opts);
           return true;
         }
       } catch {}
@@ -659,7 +701,7 @@ class DeepSeekBrowser {
    * Wait until DeepSeek finishes generating and return the response text.
    *
    * Algorithm:
-   *  1. Replies present before submission were marked data-dsa-seen.
+   *  1. Replies present before submission were marked with SEEN_ATTR.
    *  2. Wait until an unmarked reply appears.
    *  3. Poll the last message text every 500 ms.
    *  4. When the text has not changed for STABLE_DELAY ms AND
@@ -670,7 +712,7 @@ class DeepSeekBrowser {
     if (!this._sent) throw new Error('No message has been sent in this chat.');
     let deadline = Date.now() + timeout;
     let lastText = '', stableStart = null, busyRetries = 0, continuations = 0, tooLongRetries = 0;
-    // Replies present before submit carry data-dsa-seen; re-reads work because marks are only set on send.
+    // Replies present before submit already carry SEEN_ATTR; re-reads work because marks are only set on send.
     let appeared = !expectNew;
     try {
       while (true) {
@@ -758,24 +800,24 @@ class DeepSeekBrowser {
 
   /** Mark every reply currently in the DOM so only later ones count as new. */
   async _markSeen() {
-    await this.page.evaluate(({ candidates, userSelector, thinkSelector }) => {
+    await this.page.evaluate(({ candidates, userSelector, thinkSelector, attr }) => {
       for (const sel of candidates) {
         for (const el of document.querySelectorAll(sel)) {
-          if (!el.closest(userSelector) && !el.closest(thinkSelector)) el.dataset.dsaSeen = '1';
+          if (!el.closest(userSelector) && !el.closest(thinkSelector)) el.setAttribute(attr, '1');
         }
       }
-    }, { candidates: [...SEL.assistantContent, ...SEL.assistantMessage], userSelector: USER_MESSAGE, thinkSelector: THINK_BLOCK });
+    }, { candidates: [...SEL.assistantContent, ...SEL.assistantMessage], userSelector: USER_MESSAGE, thinkSelector: THINK_BLOCK, attr: SEEN_ATTR });
   }
 
   /** Count reply blocks that appeared after the last send (unmarked). Think blocks never count. */
   async _getMessageCount() {
-    const result = await this.page.evaluate(({ candidates, userSelector, thinkSelector }) => {
+    const result = await this.page.evaluate(({ candidates, userSelector, thinkSelector, attr }) => {
       for (const sel of candidates) {
         const els = [...document.querySelectorAll(sel)].filter(el => !el.closest(userSelector) && !el.closest(thinkSelector));
-        if (els.length > 0) return { selector: sel, count: els.filter(el => !el.dataset.dsaSeen).length };
+        if (els.length > 0) return { selector: sel, count: els.filter(el => !el.hasAttribute(attr)).length };
       }
       return { count: 0 };
-    }, { candidates: this._replyCandidates(), userSelector: USER_MESSAGE, thinkSelector: THINK_BLOCK });
+    }, { candidates: this._replyCandidates(), userSelector: USER_MESSAGE, thinkSelector: THINK_BLOCK, attr: SEEN_ATTR });
     if (result.selector) this._responseSelector = result.selector;
     return result.count;
   }

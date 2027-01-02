@@ -2,6 +2,7 @@
 'use strict';
 
 const { TOOLS } = require('./tools');
+const config     = require('./config');
 
 const isTool = name => typeof name === 'string' && Object.hasOwn(TOOLS, name);
 // name/args repeat the first call for callers that only care about one
@@ -125,7 +126,7 @@ const DSML_INVOKE = /invoke\s+name="/i;
 // The only things allowed between one call and the next, or after the last one
 const DSML_CLOSE  = /^\s*<\/[｜|\s]*DSML[｜|\s]*invoke>/i;
 const DSML_NEXT   = /^\s*<[｜|\s]*DSML[｜|\s]*invoke\s+name="([\w.-]+)"\s*>/i;
-const DSML_END    = /^\s*<\/[｜|\s]*DSML[｜|\s]*(?:function_|tool_)?calls>\s*(?:$|\[TOOL RESULT)/i;
+const DSML_END    = new RegExp(`^\\s*</[｜|\\s]*DSML[｜|\\s]*(?:function_|tool_)?calls>\\s*(?:$|\\[${config.RESULT_TAG})`, 'i');
 
 /**
  * Parse DeepSeek-native DSML invoke/parameter markup. Returns {calls}, {error} or null.
@@ -308,14 +309,14 @@ const BLOCK = /```tool_call\s*|^[ \t]*tool_call[ \t]*\n\s*(?=[[{])/gim;
  * Every tool_call block in order → { body } or { incomplete: true }.
  * The JSON is scanned rather than regex-matched up to the next ```, because a file's
  * content may itself contain ``` or even "```tool_call" inside a JSON string.
- * A "[TOOL RESULT" between blocks was made up by the model: nothing after it counts.
+ * A "[<RESULT_TAG>" between blocks was made up by the model: nothing after it counts.
  */
 function toolCallBlocks(text) {
   const blocks = [];
   for (let pos = 0; ;) {
     BLOCK.lastIndex = pos;
     const open = BLOCK.exec(text);
-    if (!open || (blocks.length && text.slice(pos, open.index).includes('[TOOL RESULT'))) return blocks;
+    if (!open || (blocks.length && text.slice(pos, open.index).includes('[' + config.RESULT_TAG))) return blocks;
     const start = open.index + open[0].length;
     if (text[start] === '{' || text[start] === '[') {
       const { end, inStr } = scanObject(text, start);

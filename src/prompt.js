@@ -353,7 +353,7 @@ class ConversationManager {
   /** All results of one reply in one message; `results` is kept for buildLocalSummary. */
   addToolResults(results) {
     const content = [
-      ...results.map(r => `[TOOL RESULT: ${r.name} | ${r.isError ? 'ERROR' : 'SUCCESS'}]\n${String(r.result)}\n[END TOOL RESULT]`),
+      ...results.map(r => `[${config.RESULT_TAG} ${r.name} | ${r.isError ? 'ERROR' : 'SUCCESS'}]\n${String(r.result)}\n[/${config.RESULT_TAG}]`),
       '',
       'Continue with the next step, or provide your final response if the task is complete.',
     ].join('\n');
