@@ -78,3 +78,11 @@ test('SubagentPool restores each account limiter when the active profile changes
   pool._syncLimits();
   assert.equal(main.rateLimiter, limiterA);
 });
+
+test('sendRate: the API keeps its own default, a changed rate is respected', () => {
+  const { DEFAULT_RATE, sendRate } = require('../src/rateLimiter');
+  assert.deepEqual(DEFAULT_RATE, { perSec: 1, perMin: 6 });
+  assert.deepEqual(sendRate({ PROVIDER: 'browser', SUBAGENT_RATE: DEFAULT_RATE }), DEFAULT_RATE);
+  assert.deepEqual(sendRate({ PROVIDER: 'api', SUBAGENT_RATE: { ...DEFAULT_RATE } }), { perSec: 2, perMin: 120 });
+  assert.deepEqual(sendRate({ PROVIDER: 'api', SUBAGENT_RATE: { perSec: 1, perMin: 7 } }), { perSec: 1, perMin: 7 });
+});

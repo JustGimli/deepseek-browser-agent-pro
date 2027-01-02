@@ -467,6 +467,21 @@ test('a transferred subagent retries on another profile when the first account i
   assert.equal((await call('GET', '/api/chats/failed-transfer-chat')).status, 404);
 });
 
+test('a transferred subagent stops on a web-chat limit instead of moving to another profile', async () => {
+  const id = 'chat-web-limited-source';
+  emit('chat', { id, agentId: 'sub-web-limited', profile: 'source-child', title: 'Inspect file D', status: 'stopped' });
+  emit('message', { chatId: id, agentId: 'sub-web-limited', role: 'user', text: 'Inspect file D' });
+  let calls = 0;
+  agent.continueSubagentFromHistory = () => {
+    calls++;
+    return { profile: 'limited-profile', completion: Promise.reject(Object.assign(new Error('DeepSeek rate limit'), { code: 'RATE_LIMIT', webLimit: true, safeToRetryProfile: true })) };
+  };
+  assert.equal((await call('POST', '/api/continue', { body: { agentId: 'sub-web-limited' } })).ok, true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls, 1);
+  assert.equal((await call('GET', `/api/chats/${id}`)).ok, true);
+});
+
 test('Continue for a missing selected subagent never starts the main agent', async () => {
   const before = agent.calls.length;
   assert.equal((await call('POST', '/api/continue', { body: { agentId: 'sub-missing' } })).status, 409);

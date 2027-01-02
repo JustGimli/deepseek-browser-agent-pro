@@ -6,7 +6,7 @@ const profiles             = require('./profiles');
 const DeepSeekBrowser      = require('./browser');
 const ApiBrowser           = require('./apiBrowser');
 const logger                = require('./logger');
-const { RateLimiter }      = require('./rateLimiter');
+const { RateLimiter, sendRate } = require('./rateLimiter');
 const { emit }             = require('./events');
 const { ROLES }            = require('./projectStore');
 const { abortable }        = require('./tools/util');
@@ -15,6 +15,8 @@ const { setTimeout: sleep } = require('node:timers/promises');
 let counter = 0; // global subagent counter: ids are sub-1, sub-2, ...
 
 function isRetryable(err) {
+  // A web-chat limit or a busy server that outlasted its retries means stop, not try again.
+  if (err?.webLimit || err?.code === 'SERVER_BUSY') return false;
   if (['RATE_LIMIT', 'LOGIN_EXPIRED', 'SERVICE_UNAVAILABLE', 'ECONNRESET', 'ETIMEDOUT'].includes(err?.code)) return true;
   if (err?.apiError) return false; // the text may quote the provider
   return /rate limit|too many requests|timed? out|timeout|server.*(?:busy|unavailable)|(?:page|browser|target).*(?:closed|crash)/i.test(err?.message || '');
@@ -33,7 +35,7 @@ class SubagentPool {
     // Tabs of the active account share one limiter; separate profiles get one limiter per context.
     this._ownsLimiter = !this.mainBrowser.rateLimiter;
     if (this._ownsLimiter) {
-      this.mainBrowser.rateLimiter = new RateLimiter(this.config.SUBAGENT_RATE);
+      this.mainBrowser.rateLimiter = new RateLimiter(sendRate(this.config));
       this._managedLimiters.add(this.mainBrowser.rateLimiter);
     }
     this._profileLimiters.set(this.profileStore.activeName(), this.mainBrowser.rateLimiter);
@@ -44,11 +46,11 @@ class SubagentPool {
     const active = this.profileStore.activeName();
     let limiter = this._profileLimiters.get(active);
     if (!limiter) {
-      limiter = new RateLimiter(this.config.SUBAGENT_RATE);
+      limiter = new RateLimiter(sendRate(this.config));
       this._profileLimiters.set(active, limiter);
       this._managedLimiters.add(limiter);
     }
-    if (this._managedLimiters.has(limiter)) limiter.setLimits(this.config.SUBAGENT_RATE);
+    if (this._managedLimiters.has(limiter)) limiter.setLimits(sendRate(this.config));
     this.mainBrowser.rateLimiter = limiter;
   }
 
@@ -96,11 +98,11 @@ class SubagentPool {
   _limiterFor(profileName, runtimeConfig) {
     let limiter = this._profileLimiters.get(profileName);
     if (!limiter) {
-      limiter = new RateLimiter(runtimeConfig.SUBAGENT_RATE);
+      limiter = new RateLimiter(sendRate(runtimeConfig));
       this._profileLimiters.set(profileName, limiter);
       this._managedLimiters.add(limiter);
     } else if (this._managedLimiters.has(limiter)) {
-      limiter.setLimits(runtimeConfig.SUBAGENT_RATE);
+      limiter.setLimits(sendRate(runtimeConfig));
     }
     return limiter;
   }
@@ -111,9 +113,10 @@ class SubagentPool {
    * Returns the subagent's final plain-text answer.
    * `signal` (the main task's) aborting stops this subagent too — the panel's Stop button.
    *
-   * A worker that fails for any other reason (rate limit, timeout, page crash) is
+   * A worker that fails for a transient reason (API rate limit, timeout, page crash) is
    * replaced by a new worker in a fresh tab and chat, which gets the original task plus a
    * local progress summary — up to SUBAGENT_RETRIES times, with doubling backoff.
+   * A web-chat rate limit is never retried.
    */
   async spawn(task, index, total, signal, profileName = this.profileStore.activeName(), parentTaskId = null, role = 'implementer', projectTaskId = null, details = false, retryRateLimit = true) {
     if (this.profileStore.list().profiles.find(p => p.name === profileName)?.pauseUntil) throw new Error(`profile is paused: ${profileName}`);

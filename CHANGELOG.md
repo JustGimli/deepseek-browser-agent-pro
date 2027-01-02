@@ -26,6 +26,8 @@ This project uses [Semantic Versioning](https://semver.org/).
 - The Graph panel now keeps chat, task and execution lineage, including profile assignment and spawn, failover and result links
 
 ### Changed
+- Browser mode puts less load on DeepSeek: by default 6 messages per minute (1 per second) and 4 retries on "server busy", with a pause from 5 s that doubles up to 60 s; a Continue click counts against the message limit. Values saved in a config file or profile override these defaults; API mode keeps 2 per second and 120 per minute by default
+- A web-chat rate limit stops the task: no new chat, no retry and no move to another profile. API 429 errors are still retried with backoff
 - API replies are streamed, so `RESPONSE_TIMEOUT` counts time without new text; it still limits the whole reply on a platform that does not stream
 - Changing the API address starts a new chat; changing the model or key keeps it
 - In API mode the context size is measured from the token usage the provider reports, when it reports it

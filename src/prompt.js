@@ -5,6 +5,7 @@ const os   = require('os');
 const { TOOLS, getToolDescriptions } = require('./tools');
 const config = require('./config');
 const { isDeepSeekApi } = require('./deepseekApi');
+const { DEFAULT_RATE, sendRate } = require('./rateLimiter');
 
 // ─────────────────────────────────────────────
 //  System prompt — sent as the first message
@@ -25,7 +26,7 @@ function buildSystemPrompt(subagentInfo, runtimeConfig = config) {
 
   const FENCE = '```';
   const maxSub = runtimeConfig.MAX_SUBAGENTS || 4;
-  const rate   = { perSec: 2, perMin: 120, ...(runtimeConfig.SUBAGENT_RATE || {}) };
+  const rate   = sendRate({ ...runtimeConfig, SUBAGENT_RATE: { ...DEFAULT_RATE, ...runtimeConfig.SUBAGENT_RATE } });
   const extra  = runtimeConfig.EXTRA_INSTRUCTIONS || '';
   const hasMcp = Object.keys(TOOLS).some(name => name.startsWith('mcp__'));
   const assignedRole = subagentInfo?.role || 'implementer';

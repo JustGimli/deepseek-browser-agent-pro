@@ -57,7 +57,7 @@ test('waitForResponse throws RATE_LIMIT when the banner is up', async () => {
   b._getMessageCount = async () => 0;
   b._clickStop = async () => {};
   b.page = { waitForTimeout: async () => {} };
-  await assert.rejects(b.waitForResponse(), err => err.code === 'RATE_LIMIT' && /rate limit/.test(err.message));
+  await assert.rejects(b.waitForResponse(), err => err.code === 'RATE_LIMIT' && err.webLimit === true && /rate limit — stopped/.test(err.message));
 });
 
 test('proxyOption splits credentials from the server url', () => {
@@ -412,4 +412,85 @@ test('stop while an inactive profile is opening closes its browser and settles',
   ctrl.abort();
   await assert.rejects(run, /Stopped/);
   assert.ok(seen.length >= 1);
+});
+
+const webLimit = () => Object.assign(rateLimit(), { webLimit: true });
+
+test('a web-chat limit and an exhausted busy server are not retried, an API limit is', () => {
+  const { isRetryable } = require('../src/subagents');
+  assert.equal(isRetryable(webLimit()), false);
+  assert.equal(isRetryable(Object.assign(new Error('DeepSeek server still unavailable after 4 retries.'), { code: 'SERVER_BUSY' })), false);
+  assert.equal(isRetryable(rateLimit()), true);
+});
+
+test('main agent stops on a web-chat limit without opening a new chat', async t => {
+  setup(t);
+  const agent = new Agent({ runtimeConfig: { ...config, SUBAGENT_RETRY_DELAY: 0 } });
+  let newChats = 0;
+  agent.browser = {
+    sendMessage: async () => {},
+    newChat: async () => { newChats++; },
+    waitForResponse: async () => { throw webLimit(); },
+    page: { url: () => '' },
+  };
+  await assert.rejects(agent.run('x'), err => err.webLimit === true);
+  assert.equal(newChats, 0);
+});
+
+test('a web-chat limit during the context summary is rethrown, no fresh chat', async () => {
+  const agent = new Agent();
+  agent._ctrl = new AbortController();
+  agent._chatTask = 'Inspect the project';
+  let newChats = 0;
+  agent.browser = {
+    newChat: async () => { newChats++; },
+    sendMessage: async () => {},
+    waitForResponse: async () => { throw webLimit(); },
+  };
+  await assert.rejects(agent._rollover('Continue'), err => err.webLimit === true);
+  assert.equal(newChats, 0);
+});
+
+/** A page whose busy banner and Continue button never go away */
+function busyBrowser(settings) {
+  const b = new Browser({ ...config, ...settings });
+  const done = { clicks: 0, slots: 0 };
+  b.page = {
+    evaluate: async () => ({ any: true, afterUser: false }),
+    getByRole: () => ({ last: () => ({ isVisible: async () => true, click: async () => { done.clicks++; } }) }),
+    waitForTimeout: async () => {},
+  };
+  b.rateLimiter = { take: async () => { done.slots++; } };
+  b._sent = true;
+  b._clickStop = async () => {};
+  b._hitLimit = async () => false;
+  b._getMessageCount = async () => 0;
+  return { b, done };
+}
+
+test('busy pauses double up to a minute, then SERVER_BUSY after exactly BUSY_MAX_RETRIES actions', async t => {
+  const timers = require('node:timers/promises');
+  const pauses = [];
+  t.mock.method(timers, 'setTimeout', async ms => { pauses.push(ms); });
+  // browser.js binds setTimeout when it loads, so load a copy that sees the mock
+  const file = require.resolve('../src/browser');
+  const cached = require.cache[file];
+  delete require.cache[file];
+  const Fresh = require(file);
+  require.cache[file] = cached;
+  const { b, done } = busyBrowser({ BUSY_MAX_RETRIES: 6, BUSY_RETRY_DELAY: 5_000 });
+  Object.setPrototypeOf(b, Fresh.prototype);
+  await assert.rejects(b.waitForResponse(), { code: 'SERVER_BUSY', message: 'DeepSeek server still unavailable after 6 retries.' });
+  assert.deepEqual(pauses, [5_000, 10_000, 20_000, 40_000, 60_000, 60_000]);
+  assert.deepEqual(done, { clicks: 6, slots: 6 });
+});
+
+test('abort interrupts a long busy pause at once', async () => {
+  const { b, done } = busyBrowser({ BUSY_RETRY_DELAY: 60_000 });
+  const ctrl = new AbortController();
+  const started = Date.now();
+  setTimeout(() => ctrl.abort(), 20);
+  await assert.rejects(b.waitForResponse(true, { signal: ctrl.signal }));
+  assert.ok(Date.now() - started < 5_000);
+  assert.equal(done.clicks, 0);
 });
