@@ -385,6 +385,23 @@ test('chat switches between browser and API mode and picks a model without losin
   assert.equal(await provider.inputValue(), 'browser');
   assert.equal(await page.locator('#set-PROVIDER').inputValue(), 'api');
   assert.equal(runtime().PROVIDER, 'browser');
+
+  // Enabling API without a key suggests DeepSeek as an unsaved draft; a typed address is never replaced.
+  const address = page.locator('#set-API_BASE_URL'), mode = page.locator('#set-PROVIDER');
+  assert.equal(await address.inputValue(), 'https://api.deepseek.com');
+  assert.equal(await page.getByRole('button', { name: 'Вернуть: Адрес API' }).isVisible(), true);
+  await mode.selectOption('browser');
+  assert.equal(await address.inputValue(), 'https://api.openai.com/v1');
+  assert.equal(await page.locator('#nav-settings-dot').isHidden(), true);
+  await address.fill('https://api.deepseek.com');
+  await mode.selectOption('api');
+  await mode.selectOption('browser');
+  assert.equal(await address.inputValue(), 'https://api.deepseek.com', 'a typed address survives switching back');
+  await address.fill('https://typed.example.test/v1');
+  await mode.selectOption('api');
+  assert.equal(await address.inputValue(), 'https://typed.example.test/v1');
+  await page.getByRole('button', { name: 'Вернуть: Адрес API' }).click();
+
   await page.locator('#set-API_BASE_URL').fill(base);
   await page.locator('#set-API_KEY').fill('ui-secret');
   await page.locator('#btn-save').click();
@@ -454,5 +471,19 @@ test('chat switches between browser and API mode and picks a model without losin
   assert.equal(await page.locator('#set-API_MODEL').inputValue(), 'vendor/alpha');
   assert.equal(await page.locator('#set-PROVIDER').inputValue(), 'browser');
   assert.equal(await page.locator('#nav-settings-dot').isHidden(), false);
+  assert.deepEqual(browserErrors, []);
+
+  for (const [stored, kept] of [
+    [{ API_KEY: 'stored-secret' }, 'https://api.openai.com/v1'],
+    [{ API_BASE_URL: 'https://stored.example.test/v1' }, 'https://stored.example.test/v1'],
+  ]) {
+    profiles.update('api-ui', stored);
+    await page.reload();
+    await page.waitForSelector('#conn-chip.ok');
+    await page.locator('#nav-settings-dot').locator('..').click();
+    await page.locator('#set-PROVIDER').selectOption('api');
+    assert.equal(await page.locator('#set-API_BASE_URL').inputValue(), kept);
+    await page.locator('#btn-reset').click();
+  }
   assert.deepEqual(browserErrors, []);
 });

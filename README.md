@@ -156,9 +156,20 @@ When the chat reaches 90% of the context limit (`CONTEXT_ROLLOVER`), the agent s
 The agent works in one of two modes, switched with the `Браузер | API` selector under the chat input:
 
 - **Browser** — automates the DeepSeek web chat in Chromium (the default).
-- **API** — calls any OpenAI-compatible Chat Completions platform with your key. Set the base URL (`API_BASE_URL`) and key (`API_KEY`) in Settings; the field suggests common platforms and accepts any other address.
+- **API** — calls the DeepSeek API, or any other OpenAI-compatible Chat Completions platform, with your key.
 
-In API mode the `Модель: …` button next to the selector lists the models the platform returns from `GET /models`. You can also type a model ID that is not listed. A new model applies from the next request and keeps the chat context; switching between browser and API starts a new chat. The key, base URL and model are stored per profile, so use profiles to keep several keys.
+To use the DeepSeek API:
+
+1. Get a key at [platform.deepseek.com](https://platform.deepseek.com). Requests are paid by the owner of that account.
+2. Switch the selector to `API`. Without a stored key this opens Settings, where the address `https://api.deepseek.com` is already suggested.
+3. Paste the key and save; this also turns API mode on.
+4. Pick one of the models the platform lists.
+
+For another platform, enter its base URL (`API_BASE_URL`) and key (`API_KEY`) in Settings; the field suggests common addresses and accepts any other.
+
+Native tool calls are used only with `api.deepseek.com`; other platforms use the same text protocol as the browser mode. Replies are requested as a stream (a platform that answers with plain JSON works too).
+
+In API mode the `Модель: …` button next to the selector lists the models the platform returns from `GET /models`. You can also type a model ID that is not listed. A new model applies from the next request and keeps the chat context; changing the base URL, or switching between browser and API, starts a new chat. The key, base URL and model are stored per profile, so use profiles to keep several keys.
 
 ---
 
@@ -228,17 +239,17 @@ to change its `perMin` cap; `perSec` retains its configured value.
 |---|---|---|
 | `DEEPSEEK_URL` | `https://chat.deepseek.com` | Chat page to automate |
 | `PROVIDER` | `browser` | `browser` (DeepSeek web chat) or `api` (OpenAI-compatible Chat Completions; needs `API_KEY`) |
-| `API_BASE_URL` | `https://api.openai.com/v1` | API root of the platform |
+| `API_BASE_URL` | `https://api.openai.com/v1` | API root of the platform. The built-in default is OpenAI: if you configure API mode in `config.json`, set `https://api.deepseek.com` for DeepSeek. Changing it in API mode starts a new chat |
 | `API_MODEL` | `""` | Model ID; can be picked in the chat |
 | `API_KEY` | `""` | Bearer key, masked in the panel |
 | `HEADLESS` | `false` | Hide the browser window |
 | `MAX_ITERATIONS` | `300` | Max agent steps per task before stopping |
-| `RESPONSE_TIMEOUT` | `180000` | Max ms without new response text (3 min); a stopped response gets one continuation |
+| `RESPONSE_TIMEOUT` | `180000` | Max ms without new response text (3 min); a stopped response gets one continuation. In API mode, a platform that does not stream gets this long for the whole reply |
 | `STABLE_DELAY` | `2500` | Ms of silence that means DeepSeek is done |
 | `SEND_DELAY` | `400` | Ms between typing and pressing Enter |
 | `BUSY_MAX_RETRIES` | `20` | Auto-clicks of Continue on "server unavailable" before failing |
 | `BUSY_RETRY_DELAY` | `3000` | Ms to wait after each Continue click |
-| `CONTEXT_LIMIT` | `256000` | Model context size (tokens, estimated). The default is not confirmed for the DeepSeek web chat; lower it in Settings if needed |
+| `CONTEXT_LIMIT` | `256000` | Model context size (tokens, estimated). The default is not confirmed for the DeepSeek web chat; lower it in Settings if needed. With the DeepSeek API the default `256000` is treated as 1,048,576; any other value is used as is |
 | `CONTEXT_ROLLOVER` | `0.9` | Fraction of the limit at which the chat is summarized and restarted |
 | `MAX_MESSAGE_CHARS` | `40000` | Longest message typed into the DeepSeek web chat (minimum 25000; the real cap is unknown). The middle of a longer one is saved to `~/.deepseek-agent/outbox/` for `read_file`; on a "Content is too long" notice the agent resends a shorter one. Not used in API mode |
 | `PROXY` | `""` | DeepSeek browser proxy (not used by `read_url` / `http_request` / `run_command`), `http://user:pass@host:port` or `socks5://…`; empty = direct |

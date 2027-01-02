@@ -1,6 +1,8 @@
 // src/tools/index.js — Tool registry: built-in tools + tools registered at runtime (MCP)
 'use strict';
 
+const logger = require('../logger');
+
 // Each module exports { tools, ...lifecycle helpers }
 const TOOLS = {
   ...require('./fs').tools,
@@ -32,6 +34,37 @@ function getToolDescriptions(prefix = '') {
 }
 
 // ─────────────────────────────────────────────
+//  Function definitions for native tool calling
+// ─────────────────────────────────────────────
+const skipped = new Set();
+
+function toolSchema(param) {
+  const types = String(param.type || 'any').split('|');
+  const schema = {};
+  if (!types.includes('any')) schema.type = types.length > 1 ? types : types[0];
+  if (types.includes('array')) schema.items = {};
+  if (param.description) schema.description = param.description;
+  return schema;
+}
+
+/** Built per request: MCP tools register at runtime. */
+function getToolSchemas() {
+  return Object.entries(TOOLS).filter(([name]) => {
+    const valid = /^[\w-]{1,128}$/.test(name);
+    if (!valid && !skipped.has(name)) {
+      skipped.add(name);
+      logger.warn(`Tool ${name} is not offered to the model: the API does not accept its name.`);
+    }
+    return valid;
+  }).map(([name, tool]) => {
+    const params = Object.entries(tool.parameters || {});
+    const required = params.filter(([, p]) => p.required).map(([key]) => key);
+    const properties = Object.fromEntries(params.map(([key, p]) => [key, toolSchema(p)]));
+    return { type: 'function', function: { name, description: tool.description, parameters: { type: 'object', properties, ...(required.length && { required }) } } };
+  });
+}
+
+// ─────────────────────────────────────────────
 //  Execute a tool by name
 // ─────────────────────────────────────────────
 /** ctx = { signal } — an AbortSignal that fires when the user stops the task */
@@ -57,4 +90,4 @@ async function executeTool(name, args, ctx = {}) {
   return await tool.execute(args, ctx);
 }
 
-module.exports = { TOOLS, registerTool, executeTool, getToolDescriptions };
+module.exports = { TOOLS, registerTool, executeTool, getToolDescriptions, getToolSchemas };

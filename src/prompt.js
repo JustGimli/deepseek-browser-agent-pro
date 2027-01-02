@@ -4,13 +4,15 @@
 const os   = require('os');
 const { TOOLS, getToolDescriptions } = require('./tools');
 const config = require('./config');
+const { isDeepSeekApi } = require('./deepseekApi');
 
 // ─────────────────────────────────────────────
 //  System prompt — sent as the first message
 // ─────────────────────────────────────────────
 
 function buildSystemPrompt(subagentInfo, runtimeConfig = config) {
-  const toolDocs = getToolDescriptions();
+  const native   = isDeepSeekApi(runtimeConfig); // tools and their parameters travel in the request
+  const toolDocs = native ? '' : getToolDescriptions();
   const cwd      = runtimeConfig.WORKING_DIR;
   const platform = os.platform() + ' ' + os.release();
   const nodeVer  = process.version;
@@ -82,6 +84,19 @@ function buildSystemPrompt(subagentInfo, runtimeConfig = config) {
     'You operate in an autonomous loop: you call a',
     'tool, receive its result, and continue until the task is fully complete.',
     '',
+    ...(native ? [
+      'CALLING TOOLS',
+      '─────────────',
+      '- Call tools only through native function calling; never write a call as text.',
+      '- Put INDEPENDENT calls together in one reply (they run in order). Send a call alone',
+      '  when it needs an earlier call\'s result.',
+      '- browser_* actions one per response: [ref] numbers change after each action.',
+      '- If a call fails, the calls after it that change anything are skipped.',
+      '- NEVER invent tool results: wait for them.',
+      '- read_file returns the whole file by default: do not page or pass start_line unless the',
+      '  result says there is more.',
+      '- Act, do not narrate.',
+    ] : [
     'HOW TO CALL TOOLS',
     '─────────────────',
     'A response that uses tools consists ONLY of fenced blocks tagged "tool_call", one call',
@@ -110,6 +125,7 @@ function buildSystemPrompt(subagentInfo, runtimeConfig = config) {
     '  result says there is more.',
     '- If a result says your call could not be parsed, resend it in exactly this format.',
     '- Never describe a call in prose instead of making it. Act, do not narrate.',
+    ]),
     '',
     'WHEN TO STOP',
     '────────────',
@@ -190,7 +206,7 @@ function buildSystemPrompt(subagentInfo, runtimeConfig = config) {
       'MCP TOOLS',
       '─────────',
       'Tools named mcp__<server>__<tool> come from MCP servers the user connected.',
-      'Call them exactly like built-in tools; their parameters are listed below.',
+      `Call them exactly like built-in tools${native ? '.' : '; their parameters are listed below.'}`,
       'Prefer them over hand-written HTTP/shell calls for the same service.',
       '',
     ] : []),
@@ -206,10 +222,12 @@ function buildSystemPrompt(subagentInfo, runtimeConfig = config) {
     '  irreversible actions, missing secrets) — never for things you can find out or choose',
     '  sensibly yourself. Ask one clear question, with options when possible.',
     '',
-    'AVAILABLE TOOLS',
-    '───────────────',
-    toolDocs,
-    '',
+    ...(native ? [] : [
+      'AVAILABLE TOOLS',
+      '───────────────',
+      toolDocs,
+      '',
+    ]),
     'Remember: You are running autonomously. Be thorough, be precise, and complete',
     'the task fully. If something is ambiguous, make a sensible decision and note',
     'it in your final response.',
@@ -229,6 +247,11 @@ class ConversationManager {
     this.messages      = [];
     this.primed        = false; // true once the chat already holds the system prompt
     this.baseChars     = 0;     // chars carried over from a resumed chat
+    this.measured      = null;  // { tokens, chars } when the provider last reported usage
+  }
+
+  noteUsage(tokens) {
+    if (Number.isInteger(tokens) && tokens > 0) this.measured = { tokens, chars: this.chars };
   }
 
   /** Follow-up task in an already-primed chat (no system prompt resend). */
@@ -243,9 +266,10 @@ class ConversationManager {
     return this.baseChars + this.messages.reduce(function(n, m) { return n + m.content.length; }, 0);
   }
 
-  /** Rough token estimate (~3 chars/token: safe for mixed RU/EN/code). */
+  /** Measured tokens plus a rough estimate (~3 chars/token: safe for mixed RU/EN/code) of what came after. */
   get estimatedTokens() {
-    return Math.ceil(this.chars / 3);
+    const { tokens, chars } = this.measured || { tokens: 0, chars: 0 };
+    return tokens + Math.ceil(Math.max(0, this.chars - chars) / 3);
   }
 
   /**

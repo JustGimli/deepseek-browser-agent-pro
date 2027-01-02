@@ -10,6 +10,7 @@ This project uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- DeepSeek API support: with `api.deepseek.com` the agent uses native tool calls and, while `CONTEXT_LIMIT` is at its default, a 1,048,576-token context; Settings suggests the address when API mode is turned on without a stored key
 - "+" next to a project in the sidebar starts a new chat in it
 - `MAX_MESSAGE_CHARS` (default 40000): longest message typed into the DeepSeek web chat; the middle of a longer one is saved to `~/.deepseek-agent/outbox/` for `read_file`
 - Several tool calls in one reply, as ```` ```tool_call ```` blocks, a JSON array or DeepSeek's DSML: they run in order and return one combined result message; after a failure, later calls that could change something are skipped
@@ -25,6 +26,9 @@ This project uses [Semantic Versioning](https://semver.org/).
 - The Graph panel now keeps chat, task and execution lineage, including profile assignment and spawn, failover and result links
 
 ### Changed
+- API replies are streamed, so `RESPONSE_TIMEOUT` counts time without new text; it still limits the whole reply on a platform that does not stream
+- Changing the API address starts a new chat; changing the model or key keeps it
+- In API mode the context size is measured from the token usage the provider reports, when it reports it
 - `CONTEXT_LIMIT` defaults to 256000 instead of 128000 (an estimate, not confirmed for the DeepSeek web chat; lower it in Settings if needed)
 - `read_file` returns up to 100,000 characters at once, at most a quarter of the context
 - Redesigned the panel: icon rail, projects shown by default, lists first on Tasks and Profiles with creation in dialogs, Russian labels in Settings, and calmer graph nodes with links described in words
@@ -36,6 +40,8 @@ This project uses [Semantic Versioning](https://semver.org/).
 - Profile and proxy settings are isolated per runtime; proxy credentials are masked in panel API responses
 
 ### Fixed
+- A long API reply is no longer cut off by the timeout while it is still arriving
+- An empty API balance (HTTP 402) and a reply that hit the output limit are reported as such
 - DeepSeek's "Content is too long" notice is recognised: the agent resends a shorter message instead of waiting for the timeout and asking an empty chat to continue; history, tool results and `read_file` chunks are sized to fit one message
 - A first message that never got a reply is sent again with the system prompt and history
 - A saved chat whose DeepSeek URL no longer opens continues from the local history in a new chat

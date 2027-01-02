@@ -154,3 +154,16 @@ test('buildHistory hard budget keeps the first task and never exceeds the limit'
   assert.match(history, /f199/);
   assert.ok(buildHistory({ messages: [msg('user', 'q'.repeat(50_000)), msg('final', 'w'.repeat(50_000))] }, 3000).length <= 3000);
 });
+
+test('the DeepSeek API prompt relies on native calls; other prompts keep the text protocol', () => {
+  const build = settings => new ConversationManager({ ...config, ...settings }).buildFirstMessage('task');
+  const deepseek = build({ PROVIDER: 'api', API_BASE_URL: 'https://api.deepseek.com' });
+  assert.match(deepseek, /CALLING TOOLS/);
+  assert.match(deepseek, /native function calling/);
+  assert.match(deepseek, /browser_\* actions one per response/);
+  assert.match(deepseek, /CODING GUIDELINES/);
+  assert.doesNotMatch(deepseek, /```tool_call|HOW TO CALL TOOLS|AVAILABLE TOOLS|### read_file/);
+  const other = build({ PROVIDER: 'api', API_BASE_URL: 'https://api.openai.com/v1' });
+  assert.match(other, /HOW TO CALL TOOLS[\s\S]*```tool_call[\s\S]*AVAILABLE TOOLS[\s\S]*### read_file/);
+  assert.doesNotMatch(other, /CALLING TOOLS\n─|native function calling/);
+});
