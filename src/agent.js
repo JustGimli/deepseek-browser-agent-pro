@@ -9,6 +9,7 @@ const logger                       = require('./logger');
 const DeepSeekBrowser              = require('./browser');
 const ApiBrowser                   = require('./apiBrowser');
 const profiles                     = require('./profiles');
+const { contextLimit }             = require('./deepseekApi');
 const workdir                      = require('./workdir');
 const { emit, setStatus }          = require('./events');
 const { setTimeout: sleep }        = require('node:timers/promises');
@@ -542,6 +543,7 @@ class DeepSeekAgent {
 
       // Record the AI response in conversation history
       this.conversation.addAssistantMessage(rawResponse);
+      this.conversation.noteUsage(this.browser.usage?.total_tokens);
       logger.rawResponse(rawResponse);
       if (this._pendingCleanupChatId) {
         emit('chat_cleanup', { id: this._pendingCleanupChatId, to: this.chatId, projectDir: this.config.WORKING_DIR });
@@ -549,7 +551,8 @@ class DeepSeekAgent {
       }
 
       // Parse the response
-      let parsed = parseResponse(rawResponse);
+      // Native calls come ready-made; the text protocol stays as the fallback.
+      let parsed = this.browser.toolCalls?.length ? { type: 'tool_call', calls: this.browser.toolCalls } : parseResponse(rawResponse);
 
       // ── Case 1: Tool call ──────────────────────────────────────────────
       if (parsed.type === 'tool_call') {
@@ -559,7 +562,7 @@ class DeepSeekAgent {
         if (note) logger.thought(note);
         const results = await this._runCalls(parsed.calls);
         if (!results) return this._stopped();
-        await this._send(this.conversation.addToolResults(results));
+        await this._send(this.conversation.addToolResults(results), results);
         continue;
       }
 
@@ -628,7 +631,7 @@ class DeepSeekAgent {
   /** Run the calls of one reply in order → their results, or null if the user stopped. */
   async _runCalls(calls) {
     // chars: a quarter of the context, and well within one message
-    const budget = Math.min(this.config.CONTEXT_LIMIT * 0.75, this._messageLimit() * 0.4);
+    const budget = Math.min(contextLimit(this.config) * 0.75, this._messageLimit() * 0.4);
     const results = [];
     let failed = false, size = 0;
     for (const { name, args } of calls) {
@@ -683,35 +686,38 @@ class DeepSeekAgent {
   }
 
   /** Send a message; if the chat is >= CONTEXT_ROLLOVER of the limit, hand off to a fresh chat first. */
-  async _send(msg) {
+  async _send(msg, results) {
     this._ctrl.signal.throwIfAborted();
+    let note = ''; // native tool results travel apart from the text, so the user's words need their own copy
     if (this._inbox.length) {
       const notes = this._inbox.splice(0).join('\n');
-      msg += '\n\nMESSAGE FROM THE USER (sent while you were working — take it into account now):\n' + notes;
+      note = 'MESSAGE FROM THE USER (sent while you were working — take it into account now):\n' + notes;
+      msg += '\n\n' + note;
       this.conversation.baseChars += notes.length;
       logger.info('Your message was delivered.');
     }
     const projected = this.conversation.estimatedTokens; // msg is already in the history
-    if (projected / this.config.CONTEXT_LIMIT >= this.config.CONTEXT_ROLLOVER) {
-      return this._rollover(msg);
+    if (projected / contextLimit(this.config) >= this.config.CONTEXT_ROLLOVER) {
+      return this._rollover(msg, results);
     }
     this._ctrl.signal.throwIfAborted();
-    return this.browser.sendMessage(msg, { signal: this._ctrl.signal });
+    return this.browser.sendMessage(msg, { signal: this._ctrl.signal, results, note });
   }
 
   /** Ask DeepSeek for a handoff summary, then continue in a new chat with system prompt + summary. */
-  async _rollover(pendingMsg) {
+  async _rollover(pendingMsg, results) {
     this._ctrl.signal.throwIfAborted();
     logger.warn(`Context ≥ ${Math.round(this.config.CONTEXT_ROLLOVER * 100)}% — summarizing and moving to a new chat...`);
     let summary;
     try {
-      await this.browser.sendMessage(
-        'CONTEXT HANDOFF. Do NOT call any tools. Write a compact plain-text summary of this whole conversation ' +
+      const ask = 'CONTEXT HANDOFF. Do NOT call any tools. Write a compact plain-text summary of this whole conversation ' +
         'so a fresh chat can continue seamlessly: 1) the user\'s goal, 2) what is done (files created/changed, ' +
         'commands run, results), 3) current state and known problems/errors, 4) exact remaining steps, ' +
-        '5) important paths, names and decisions.',
-        { signal: this._ctrl.signal }
-      );
+        '5) important paths, names and decisions.';
+      // Open native calls need an answer, but the real results would not fit the nearly full context.
+      const standIns = results?.map(r => ({ result: r.isError
+        ? 'Failed. The error is delivered to the next chat.' : 'Finished. The result is delivered to the next chat.' }));
+      await this.browser.sendMessage(ask, { signal: this._ctrl.signal, results: standIns, note: ask });
       summary = await this.browser.waitForResponse(true, { signal: this._ctrl.signal });
       this._ctrl.signal.throwIfAborted();
       if (!summary || summary.trim().length < 50) throw new Error('empty summary');
@@ -742,7 +748,7 @@ class DeepSeekAgent {
 
   /** Chars of history a new chat may start with: half of the context (~3 chars/token), within one message */
   _historyBudget() {
-    const budget = this.config.CONTEXT_LIMIT * 1.5;
+    const budget = contextLimit(this.config) * 1.5;
     const limit = this._messageLimit();
     if (limit === Infinity) return budget;
     return Math.max(2000, Math.min(budget, limit - this._overhead() - 4000));
@@ -800,7 +806,7 @@ class DeepSeekAgent {
 
   _showContext(step) {
     const used  = this.conversation.estimatedTokens;
-    const limit = this.config.CONTEXT_LIMIT;
+    const limit = contextLimit(this.config);
     const pct   = Math.round(used / limit * 100);
     this._pub({ ctx: `${pct}% (${Math.round(used / 1000)}k/${Math.round(limit / 1000)}k)` });
     if (this._taskId || this._chatTask) emit('chat', { id: this.chatId, agentId: this.id, profile: this.profileName, ctx: `${pct}%`, ...(step && { step }), headless: this.config.HEADLESS, subagents: this.config.SUBAGENTS_ENABLED });

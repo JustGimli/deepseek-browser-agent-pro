@@ -74,12 +74,14 @@ test('API requests preserve rate-limit, timeout and cancellation behavior', asyn
   const base = await serve(t, (req, res) => {
     if (mode === 'limit') { res.writeHead(429); res.end('secret provider detail'); }
   });
-  const browser = new ApiBrowser({ ...config, API_BASE_URL: base, API_MODEL: 'model', API_KEY: 'key', RESPONSE_TIMEOUT: 30 });
+  const browser = new ApiBrowser({ ...config, API_BASE_URL: base, API_MODEL: 'model', API_KEY: 'key', RESPONSE_TIMEOUT: 2000 });
   await browser.launch();
   await browser.sendMessage('test');
   await assert.rejects(browser.waitForResponse(), error => error.code === 'RATE_LIMIT' && !error.message.includes('secret'));
   mode = 'hang';
+  browser.config.RESPONSE_TIMEOUT = 50;
   await assert.rejects(browser.waitForResponse(), { code: 'RESPONSE_TIMEOUT' });
+  browser.config.RESPONSE_TIMEOUT = 2000;
   const controller = new AbortController();
   const pending = browser.waitForResponse(true, { signal: controller.signal });
   controller.abort();
@@ -338,4 +340,395 @@ test('reading an error body obeys the timeout and cancellation', async t => {
   setTimeout(() => controller.abort(), 50);
   await assert.rejects(pending, { name: 'AbortError' });
   await browser.close();
+});
+
+const sse = (res, ...parts) => {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+  for (const part of parts) res.write(part);
+};
+const chunk = (delta, finish_reason = null, extra = {}) =>
+  `data: ${JSON.stringify({ choices: [{ delta, finish_reason }], ...extra })}\n\n`;
+const DONE = 'data: [DONE]\n\n';
+const interrupted = { code: 'SERVICE_UNAVAILABLE', message: 'The API provider interrupted the response.' };
+
+async function apiChat(t, handler, overrides = {}) {
+  const base = await serve(t, handler);
+  const browser = new ApiBrowser({ ...config, API_BASE_URL: base, API_MODEL: 'model', API_KEY: 'very-secret-key', ...overrides });
+  await browser.launch();
+  await browser.sendMessage('test');
+  return browser;
+}
+
+test('streamed replies survive arbitrary network splits', async t => {
+  const usage = { prompt_tokens: 3, completion_tokens: 2 };
+  const text = [
+    ': keep-alive\n\n',
+    'event: message\r\n',
+    chunk({ role: 'assistant', content: '' }).replaceAll('\n', '\r\n'),
+    chunk({ reasoning_content: 'думаю' }),
+    chunk({ content: 'Привет, ' }, null, { usage: null }),
+    chunk({ tool_calls: [{ index: 0, id: 'a', type: 'function', function: { name: 'read', arguments: '' } }] }),
+    chunk({ tool_calls: [{ index: 0, function: { arguments: '{}' } }] }),
+    chunk({ content: 'мир' }).replaceAll('\n', '\r\n'),
+    chunk({}, 'stop'),
+    `data: ${JSON.stringify({ choices: [], usage })}`,
+  ].join('');
+  const bytes = Buffer.from(text);
+  const requests = [];
+  const browser = await apiChat(t, async (req, res) => {
+    let body = '';
+    for await (const part of req) body += part;
+    requests.push(JSON.parse(body));
+    sse(res);
+    for (let i = 0; i < bytes.length; i += 7) {
+      res.write(bytes.subarray(i, i + 7));
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    res.end();
+  });
+  assert.equal(await browser.waitForResponse(), 'Привет, мир');
+  assert.deepEqual(browser.usage, usage);
+  assert.deepEqual(Object.keys(requests[0]).sort(), ['messages', 'model', 'stream']);
+  assert.equal(requests[0].stream, true);
+  await browser.sendMessage('again');
+  await browser.waitForResponse();
+  assert.deepEqual(requests[1].messages, [
+    { role: 'user', content: 'test' }, { role: 'assistant', content: 'Привет, мир' }, { role: 'user', content: 'again' },
+  ]);
+  await browser.newChat();
+  assert.equal(browser.usage, null);
+  browser.usage = usage;
+  await browser.close();
+  assert.equal(browser.usage, null);
+});
+
+test('[DONE] ends the stream without a finish_reason or a closed connection', async t => {
+  const browser = await apiChat(t, (_req, res) => sse(res, chunk({ content: 'ok' }), DONE), { RESPONSE_TIMEOUT: 2000 });
+  assert.equal(await browser.waitForResponse(), 'ok');
+  assert.equal(browser.usage, null);
+  await browser.close();
+});
+
+test('the stream timeout counts inactivity, and keep-alives are not activity', async t => {
+  let mode = 'text';
+  const browser = await apiChat(t, (_req, res) => {
+    sse(res);
+    let sent = 0;
+    const timer = setInterval(() => {
+      if (mode !== 'text') return res.write(mode === 'comment' ? ': keep-alive\n\n' : chunk({ content: '', reasoning_content: null }));
+      res.write(chunk(sent % 2 ? { reasoning_content: 'r' } : { tool_calls: [{ index: 0, function: { arguments: 'a' } }] }));
+      if (++sent === 19) res.end(chunk({ content: 'done' }, 'stop'));
+    }, 50);
+    res.on('close', () => clearInterval(timer));
+  }, { RESPONSE_TIMEOUT: 600 });
+  assert.equal(await browser.waitForResponse(), 'done');
+  await browser.sendMessage('more');
+  for (mode of ['comment', 'empty']) {
+    await assert.rejects(browser.waitForResponse(), { code: 'RESPONSE_TIMEOUT' });
+  }
+  await browser.close();
+});
+
+test('a broken or cancelled stream leaves the history without an assistant message', async t => {
+  let mode;
+  const browser = await apiChat(t, (_req, res) => {
+    sse(res, chunk({ content: 'half' }));
+    if (mode === 'end') res.end();
+    if (mode === 'destroy') setTimeout(() => res.destroy(), 20);
+  });
+  for (mode of ['end', 'destroy']) await assert.rejects(browser.waitForResponse(), interrupted);
+  mode = 'hang';
+  const controller = new AbortController();
+  const pending = browser.waitForResponse(true, { signal: controller.signal });
+  setTimeout(() => controller.abort(), 50);
+  await assert.rejects(pending, { name: 'AbortError' });
+  assert.deepEqual(browser.messages, [{ role: 'user', content: 'test' }]);
+  await browser.close();
+});
+
+test('errors inside a stream are sanitized provider errors', async t => {
+  let line;
+  const browser = await apiChat(t, (_req, res) => sse(res, chunk({ content: 'half' }), line));
+  line = `data: ${JSON.stringify({ error: { message: 'bad\r\n very-secret-key' } })}\n\n`;
+  await assert.rejects(browser.waitForResponse(), { apiError: true, message: 'The API provider reported an error: bad ***.' });
+  line = 'data: very-secret-key{\n\n';
+  await assert.rejects(browser.waitForResponse(), { apiError: true, message: 'API returned invalid JSON.' });
+  assert.equal(browser.messages.length, 1);
+  await browser.close();
+});
+
+test('finish_reason is handled the same for streamed and plain replies', async t => {
+  const logger = require('../src/logger');
+  const warn = t.mock.method(logger, 'warn', () => {});
+  let stream, reason, content;
+  const browser = await apiChat(t, (_req, res) => {
+    if (stream) { sse(res, chunk({ content }, reason), DONE); return; }
+    res.end(JSON.stringify({ choices: [{ message: { content }, finish_reason: reason }], usage: { total_tokens: 1 } }));
+  });
+  for (stream of [true, false]) {
+    content = 'partial';
+    for (reason of ['insufficient_system_resource', 'aborted']) await assert.rejects(browser.waitForResponse(), interrupted);
+    content = '';
+    reason = 'length';
+    await assert.rejects(browser.waitForResponse(), { apiError: true, message: 'The reply hit the output limit before any text.' });
+    reason = 'stop';
+    await assert.rejects(browser.waitForResponse(), { apiError: true, message: 'API returned no text response.' });
+    assert.equal(browser.messages.at(-1).role, 'user');
+    const before = warn.mock.callCount();
+    content = 'partial';
+    reason = 'length';
+    assert.equal(await browser.waitForResponse(), 'partial');
+    assert.equal(warn.mock.callCount(), before + 1);
+    await browser.sendMessage('next');
+  }
+  assert.deepEqual(browser.usage, { total_tokens: 1 });
+  await browser.close();
+});
+
+test('an empty balance is reported plainly', async t => {
+  const browser = await apiChat(t, (_req, res) => { res.writeHead(402); res.end('{"error":{"message":"Insufficient Balance"}}'); });
+  await assert.rejects(browser.waitForResponse(), {
+    apiError: true, message: 'The API account has run out of balance (HTTP 402). Top it up with the provider.',
+  });
+  await browser.close();
+});
+
+// ── Native tool calls: only for https://api.deepseek.com ────────────────────
+
+const DEEPSEEK = 'https://api.deepseek.com';
+const native = { PROVIDER: 'api', API_BASE_URL: DEEPSEEK, API_MODEL: 'deepseek-model', API_KEY: 'key', RESPONSE_TIMEOUT: 1000, SUBAGENT_RETRIES: 0 };
+const toolCall = (index, id, name, args) => ({ index, id, type: 'function', function: { name, arguments: args } });
+const calls = (...list) => chunk({ reasoning_content: 'plan' }) + chunk({ tool_calls: list }, 'tool_calls') + DONE;
+const final = (text, extra) => chunk({ reasoning_content: 'sure' }) + chunk({ content: text }, 'stop', extra) + DONE;
+
+// Every request ever sent must answer each tool call at once and in order.
+function assertAnswered(bodies) {
+  for (const { messages } of bodies) {
+    let open = [];
+    for (const m of messages) {
+      if (m.role === 'tool') { assert.equal(m.tool_call_id, open.shift()); continue; }
+      assert.deepEqual(open, [], 'unanswered tool call');
+      if (m.role === 'assistant') assert.equal(typeof m.reasoning_content, 'string');
+      open = (m.tool_calls || []).map(call => call.id);
+    }
+    assert.deepEqual(open, [], 'unanswered tool call');
+  }
+}
+
+// An agent on the real DeepSeek URL, with fetch redirected to a local server that plays `replies`.
+async function deepseekAgent(t, replies, { tools = {}, ...overrides } = {}) {
+  const bodies = [];
+  const base = await serve(t, async (req, res) => {
+    let body = '';
+    for await (const part of req) body += part;
+    bodies.push(JSON.parse(body));
+    sse(res);
+    res.end(replies[bodies.length - 1] ?? final('Out of replies.'));
+  });
+  const real = globalThis.fetch;
+  globalThis.fetch = (url, init) => real(String(url).replace(DEEPSEEK + '/', base), init);
+  t.after(() => { globalThis.fetch = real; });
+  const ran = [];
+  const { TOOLS, registerTool } = require('../src/tools');
+  for (const name of ['probe_one', 'probe_two']) {
+    registerTool(name, {
+      description: 'probe', parameters: { value: { type: 'string' } },
+      execute: async args => { ran.push([name, args]); return tools[name] ? tools[name](agent, args) : `${name} got ${args.value}`; },
+    });
+    t.after(() => { delete TOOLS[name]; });
+  }
+  const settings = { ...config, ...native, WORKING_DIR: home, ...overrides };
+  const browser = new ApiBrowser(settings);
+  await browser.launch();
+  const agent = new Agent({ runtimeConfig: settings, browser });
+  t.after(() => browser.close());
+  return { agent, browser, bodies, ran };
+}
+
+test('native tool calls run in order and keep the history DeepSeek requires', async t => {
+  const { agent, bodies, ran } = await deepseekAgent(t, [
+    chunk({ reasoning_content: 'plan' }) + chunk({ content: 'Looking.' })
+      + chunk({ tool_calls: [toolCall(0, 'a', 'probe_one', '{"val'), toolCall(1, 'b', 'probe_two', '')] })
+      + chunk({ tool_calls: [{ index: 1, function: { arguments: '{"value":"```2"}' } }, { index: 0, function: { arguments: 'ue":"1"}' } }] }, 'tool_calls')
+      + DONE,
+    final('All done.'),
+    final('Still here.'),
+  ]);
+  assert.equal(await agent.run('Probe twice'), 'All done.');
+  assert.deepEqual(ran, [['probe_one', { value: '1' }], ['probe_two', { value: '```2' }]]);
+  assert.ok(bodies[0].tools.some(tool => tool.function.name === 'probe_one'));
+  assert.equal(bodies[0].tool_choice, undefined);
+  const [, assistant, first, second, ...rest] = bodies[1].messages;
+  assert.equal(assistant.reasoning_content, 'plan');
+  assert.equal(assistant.content, 'Looking.');
+  assert.deepEqual(assistant.tool_calls[0], { id: 'a', type: 'function', function: { name: 'probe_one', arguments: '{"value":"1"}' } });
+  assert.deepEqual([first, second], [
+    { role: 'tool', tool_call_id: 'a', content: 'probe_one got 1' },
+    { role: 'tool', tool_call_id: 'b', content: 'probe_two got ```2' },
+  ]);
+  assert.deepEqual(rest, []);
+  assert.match(agent.localSummary('Probe twice'), /probe_one\(1\) -> probe_one got 1[\s\S]*probe_two/);
+  assert.equal(await agent.run('Follow up'), 'Still here.');
+  assert.deepEqual(bodies[2].messages.slice(0, 4), bodies[1].messages);
+  assert.deepEqual(bodies[2].messages[4], { role: 'assistant', content: 'All done.', reasoning_content: 'sure' });
+  assertAnswered(bodies);
+});
+
+test('invalid tool arguments go back to the model as an error', async t => {
+  const { agent, bodies, ran } = await deepseekAgent(t, [
+    calls(toolCall(2, 'a', 'probe_one', '{"value":'), toolCall(3, 'b', 'probe_two', '')),
+    final('Recovered.'),
+  ]);
+  assert.equal(await agent.run('Probe'), 'Recovered.');
+  assert.deepEqual(ran, []);
+  const [, assistant, first, second] = bodies[1].messages;
+  assert.equal(assistant.content, '');
+  assert.equal(assistant.tool_calls[1].function.arguments, '{}');
+  assert.match(first.content, /^Error: "args" for probe_one must be a JSON object/);
+  assert.match(second.content, /^Not run:/);
+  assertAnswered(bodies);
+});
+
+test('a message typed while tools run follows their results', async t => {
+  const { agent, bodies } = await deepseekAgent(t, [
+    calls(toolCall(0, 'a', 'probe_one', '{}'), toolCall(1, 'b', 'probe_two', '{}')),
+    final('Both done.'),
+  ], { tools: { probe_one: agent => { agent.queue('also do B'); return ''; } } });
+  assert.equal(await agent.run('Probe'), 'Both done.');
+  assert.deepEqual(bodies[1].messages.map(m => m.role), ['user', 'assistant', 'tool', 'tool', 'user']);
+  assert.equal(bodies[1].messages[2].content, '(no output)');
+  assert.match(bodies[1].messages[4].content, /^MESSAGE FROM THE USER[^\n]*\nalso do B$/);
+  assertAnswered(bodies);
+});
+
+test('calls left open by a stop are answered before the next task', async t => {
+  const { agent, bodies, ran } = await deepseekAgent(t, [
+    calls(toolCall(0, 'a', 'probe_one', '{}'), toolCall(1, 'b', 'probe_two', '{}')),
+    final('New task done.'),
+  ], { tools: { probe_one: agent => { agent.stop(); return 'stopping'; } } });
+  assert.equal(await agent.run('Probe'), 'Stopped by user.');
+  assert.equal(ran.length, 1);
+  assert.equal(await agent.run('New task'), 'New task done.');
+  const [, , first, second, user] = bodies[1].messages;
+  assert.match(first.content, /not recorded/);
+  assert.match(second.content, /not recorded/);
+  assert.match(user.content, /New task/);
+  assertAnswered(bodies);
+});
+
+test('context rollover answers open calls and carries the real results over', async t => {
+  const { agent, bodies } = await deepseekAgent(t, [
+    chunk({ tool_calls: [toolCall(0, 'a', 'probe_one', '{"value":"roll"}'), toolCall(1, 'b', 'probe_two', '{}')] }, 'tool_calls', { usage: { total_tokens: 95_000 } }) + DONE,
+    final('Summary: the probe ran, the remaining step is to report the outcome to the user.'),
+    final('Reported.'),
+  ], { CONTEXT_LIMIT: 100_000, tools: { probe_two: () => { throw new Error('probe broke'); } } });
+  assert.equal(await agent.run('Probe'), 'Reported.');
+  const summary = bodies[1].messages;
+  assert.deepEqual(summary.map(m => m.role), ['user', 'assistant', 'tool', 'tool', 'user']);
+  assert.equal(summary[2].content, 'Finished. The result is delivered to the next chat.');
+  assert.equal(summary[3].content, 'Failed. The error is delivered to the next chat.');
+  assert.match(summary[4].content, /CONTEXT HANDOFF/);
+  assert.equal(bodies[2].messages.length, 1);
+  assert.match(bodies[2].messages[0].content, /probe_one got roll[^]*probe broke/);
+  assertAnswered(bodies);
+});
+
+test('another host gets no tools, reasoning or tool messages', async t => {
+  const bodies = [];
+  const browser = await apiChat(t, async (req, res) => {
+    let body = '';
+    for await (const part of req) body += part;
+    bodies.push(JSON.parse(body));
+    sse(res, chunk({ reasoning_content: 'why' }), chunk({ tool_calls: [toolCall(0, 'a', 'probe', '{}')] }), chunk({ content: 'text' }, 'stop'), DONE);
+    res.end();
+  }, { PROVIDER: 'api' });
+  assert.equal(await browser.waitForResponse(), 'text');
+  assert.deepEqual(browser.toolCalls, []);
+  await browser.sendMessage('next', { results: [{ result: 'x' }], note: 'n' });
+  await browser.waitForResponse();
+  assert.deepEqual(bodies[1], {
+    model: 'model', stream: true,
+    messages: [{ role: 'user', content: 'test' }, { role: 'assistant', content: 'text' }, { role: 'user', content: 'next' }],
+  });
+  await browser.close();
+});
+
+test('native calls from a plain JSON reply are exposed and rendered; errors are marked', async t => {
+  const { browser, bodies } = await deepseekAgent(t, []);
+  globalThis.fetch = async (_url, init) => {
+    bodies.push(JSON.parse(init.body));
+    return Response.json({ choices: [{ finish_reason: 'tool_calls', message: { content: null, tool_calls: [toolCall(0, 'a', 'probe_one', '{"value":"v"}')] } }] });
+  };
+  await browser.sendMessage('go');
+  const text = await browser.waitForResponse();
+  assert.equal(text, '```tool_call\n{"name":"probe_one","args":{"value":"v"}}\n```');
+  assert.deepEqual(browser.toolCalls, [{ name: 'probe_one', args: { value: 'v' } }]);
+  assert.equal(await browser.waitForResponse(false), text);
+  assert.equal(browser.toolCalls.length, 1);
+  await browser.sendMessage('ignored', { results: [{ result: 'boom', isError: true }], note: '' });
+  assert.deepEqual(browser.toolCalls, []);
+  assert.deepEqual(bodies[0].messages, [{ role: 'user', content: 'go' }]);
+  assert.deepEqual(browser.messages.at(-1), { role: 'tool', tool_call_id: 'a', content: 'ERROR: boom' });
+  await browser.waitForResponse();
+  assertAnswered(bodies);
+  await browser.newChat();
+  assert.deepEqual(browser.toolCalls, []);
+});
+
+test('the official DeepSeek API is recognised by host and gets its 1M context', () => {
+  const { DEFAULT_CONTEXT_LIMIT, isDeepSeekApi, contextLimit } = require('../src/deepseekApi');
+  assert.equal(config.CONTEXT_LIMIT, DEFAULT_CONTEXT_LIMIT);
+  assert.equal(isDeepSeekApi(native), true);
+  assert.equal(isDeepSeekApi({ ...native, API_BASE_URL: DEEPSEEK + '/v1/' }), true);
+  for (const other of [{ PROVIDER: 'browser' }, { API_BASE_URL: 'https://api.deepseek.com.evil.test' }, { API_BASE_URL: 'https://example.com/api.deepseek.com' }, { API_BASE_URL: 'nonsense' }]) {
+    assert.equal(isDeepSeekApi({ ...native, ...other }), false);
+  }
+  assert.equal(contextLimit({ ...native, CONTEXT_LIMIT: 256_000 }), 1_048_576);
+  assert.equal(contextLimit({ ...native, CONTEXT_LIMIT: 100_000 }), 100_000);
+  assert.equal(contextLimit({ ...native, PROVIDER: 'browser', CONTEXT_LIMIT: 256_000 }), 256_000);
+});
+
+test('tool schemas are valid function definitions', t => {
+  const { TOOLS, registerTool, getToolSchemas } = require('../src/tools');
+  const logger = require('../src/logger');
+  const warn = t.mock.method(logger, 'warn', () => {});
+  const long = 'x'.repeat(129);
+  registerTool('mcp__s__mixed', { description: 'm', parameters: { a: { type: 'any' }, b: { type: 'string|null' }, c: {}, d: { type: 'array|null' } } });
+  registerTool(long, { description: 'l', parameters: {} });
+  t.after(() => { delete TOOLS.mcp__s__mixed; delete TOOLS[long]; });
+  const schemas = getToolSchemas();
+  getToolSchemas();
+  assert.equal(warn.mock.callCount(), 1);
+  const names = schemas.map(s => s.function.name);
+  assert.equal(new Set(names).size, names.length);
+  assert.deepEqual(names, Object.keys(TOOLS).filter(name => name !== long));
+  for (const { type, function: fn } of schemas) {
+    assert.equal(type, 'function');
+    assert.match(fn.name, /^[\w-]{1,128}$/);
+    assert.equal(typeof fn.description, 'string');
+    assert.equal(fn.parameters.type, 'object');
+    const required = Object.entries(TOOLS[fn.name].parameters || {}).filter(([, p]) => p.required).map(([key]) => key);
+    assert.deepEqual(fn.parameters.required, required.length ? required : undefined);
+    for (const p of Object.values(fn.parameters.properties)) {
+      if ([].concat(p.type).includes('array')) assert.deepEqual(p.items, {});
+    }
+  }
+  const mixed = schemas.find(s => s.function.name === 'mcp__s__mixed').function.parameters;
+  assert.deepEqual(mixed, { type: 'object', properties: { a: {}, b: { type: ['string', 'null'] }, c: {}, d: { type: ['array', 'null'], items: {} } } });
+});
+
+test('measured usage drives the context estimate', () => {
+  const { ConversationManager } = require('../src/prompt');
+  const c = new ConversationManager();
+  c.buildFollowUpMessage('a'.repeat(300));
+  const rough = c.estimatedTokens;
+  for (const bad of [undefined, null, 0, -1, 1.5, '10']) c.noteUsage(bad);
+  assert.equal(c.estimatedTokens, rough);
+  c.noteUsage(5000);
+  assert.equal(c.estimatedTokens, 5000);
+  c.addAssistantMessage('b'.repeat(31));
+  assert.equal(c.estimatedTokens, 5011);
+  c.popLastMessage();
+  c.popLastMessage();
+  assert.equal(c.estimatedTokens, 5000);
 });

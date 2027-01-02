@@ -19,7 +19,8 @@ const MAX_CHATS = 100;
 const MAX_TASKS = 1000;
 const FINISHED = new Set(['done', 'stopped', 'error']);
 const RELAUNCH_KEYS = ['HEADLESS', 'PROXY', 'PROVIDER'];
-// The API transport reads these on every request; only an agent that failed to start needs a restart for them.
+// The model and key are read on every request, so they need a restart only when the agent failed to start.
+// A changed address always starts a new chat: chat histories are not portable between platforms.
 const API_KEYS = ['API_BASE_URL', 'API_MODEL', 'API_KEY'];
 
 class HttpError extends Error {
@@ -233,8 +234,8 @@ async function start(agent, opts = {}) {
   /** `after` may be partial: only the settings it contains can have changed. */
   const needsRelaunch = (before, after) => {
     const changed = key => key in after && after[key] !== before[key];
-    return RELAUNCH_KEYS.some(changed) ||
-      ((after.PROVIDER ?? before.PROVIDER) === 'api' && agent.ready === false && API_KEYS.some(changed));
+    return RELAUNCH_KEYS.some(changed) || ((after.PROVIDER ?? before.PROVIDER) === 'api' &&
+      (changed('API_BASE_URL') || (agent.ready === false && API_KEYS.some(changed))));
   };
 
   /** Run fn with every other state-changing call refused (409) until it settles */

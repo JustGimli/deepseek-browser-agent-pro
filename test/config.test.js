@@ -18,7 +18,7 @@ function loadConfig(globalConfig, projectConfig) {
       mkdirSync: () => {},
       chmodSync: () => {},
       lstatSync: () => ({ isSymbolicLink: () => false }),
-    } : name === 'os' ? { homedir: () => '/user' } : require(name),
+    } : name === 'os' ? { homedir: () => '/user' } : require(name.startsWith('.') ? path.join(root, 'src', name) : name),
   });
   return module.exports;
 }

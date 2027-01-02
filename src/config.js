@@ -4,6 +4,7 @@
 const path = require('path');
 const fs   = require('fs');
 const os   = require('os');
+const { DEFAULT_CONTEXT_LIMIT } = require('./deepseekApi');
 
 // ─────────────────────────────────────────────
 //  Default configuration
@@ -27,7 +28,7 @@ const defaults = {
 
   // Agent
   MAX_ITERATIONS   : 300,
-  CONTEXT_LIMIT    : 256_000, // tokens (estimate)
+  CONTEXT_LIMIT    : DEFAULT_CONTEXT_LIMIT, // tokens (estimate)
   CONTEXT_ROLLOVER : 0.9,     // summarize + move to a new chat at this fraction
   MAX_MESSAGE_CHARS : 40_000, // longest single message typed into the web chat (its real cap is unknown)
   WORKING_DIR      : process.cwd(),

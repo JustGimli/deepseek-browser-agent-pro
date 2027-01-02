@@ -122,6 +122,20 @@ test('API model changes apply live; a restart happens only for an agent that is 
   assert.equal(restarts(), before + 1);
 });
 
+test('a new API address starts a new chat only in API mode', async t => {
+  const put = values => call('PUT', '/api/settings', { body: { values } });
+  t.after(() => put({ PROVIDER: 'browser', API_KEY: '', API_MODEL: '', API_BASE_URL: snapshot.API_BASE_URL }));
+  assert.equal((await put({ API_BASE_URL: 'https://one.example.test/v1' })).value.relaunching, false);
+  await put({ PROVIDER: 'api', API_KEY: 'k' });
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal((await put({ API_MODEL: 'm', API_KEY: 'k2' })).value.relaunching, false);
+  agent.busy = true;
+  assert.equal((await put({ API_BASE_URL: 'https://two.example.test/v1' })).status, 409);
+  agent.busy = false;
+  assert.equal((await put({ API_BASE_URL: 'https://two.example.test/v1' })).value.relaunching, true);
+  await new Promise(r => setTimeout(r, 20));
+});
+
 test('task is started when idle and queued when busy', async () => {
   agent.calls.length = 0;
   assert.deepEqual((await call('POST', '/api/task', { body: { text: 'do it' } })).value, { queued: false });

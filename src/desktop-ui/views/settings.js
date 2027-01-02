@@ -16,7 +16,7 @@ function markDirty(dirty) {
 }
 
 const GROUPS = [
-  { title: 'Подключение', hint: 'Браузер DeepSeek или OpenAI-совместимый API. Адрес, модель и ключ нужны только для API.', keys: ['PROVIDER', 'API_BASE_URL', 'API_MODEL', 'API_KEY'] },
+  { title: 'Подключение', hint: 'Браузер DeepSeek, DeepSeek API или другой OpenAI-совместимый API. Адрес, модель и ключ нужны только для API.', keys: ['PROVIDER', 'API_BASE_URL', 'API_MODEL', 'API_KEY'] },
   { title: 'Браузер', hint: 'Окно, прокси и ожидания. Паузы и повторы действуют только в режиме браузера.', keys: ['HEADLESS', 'PROXY', 'RESPONSE_TIMEOUT', 'STABLE_DELAY', 'SEND_DELAY', 'BUSY_MAX_RETRIES', 'BUSY_RETRY_DELAY'] },
   { title: 'Агент', hint: 'Лимиты шагов и контекста, свои инструкции.', keys: ['MAX_ITERATIONS', 'CONTEXT_LIMIT', 'CONTEXT_ROLLOVER', 'MAX_MESSAGE_CHARS', 'MAX_OUTPUT_LENGTH', 'EXTRA_INSTRUCTIONS'] },
   { title: 'Субагенты', hint: 'Каждый работает в своём профиле; если профилей не хватает, то во вкладке основного аккаунта.', keys: ['SUBAGENTS_ENABLED', 'MAX_SUBAGENTS', 'SUBAGENT_RATE', 'SUBAGENT_RETRIES', 'SUBAGENT_RETRY_DELAY'] },
@@ -25,18 +25,18 @@ const GROUPS = [
 /** Russian texts for the schema keys; an unknown key keeps the schema's own label and description. */
 export const TEXT = {
   PROVIDER: { label: 'Через что работает агент', desc: 'Браузер с вашим входом в DeepSeek или API с ключом.' },
-  API_BASE_URL: { label: 'Адрес API', desc: 'Корневой адрес OpenAI-совместимого API, например https://api.deepseek.com.' },
+  API_BASE_URL: { label: 'Адрес API', desc: 'Корневой адрес DeepSeek API или другого OpenAI-совместимого. Смена адреса в режиме API начинает новый чат (только когда агент свободен).' },
   API_MODEL: { label: 'Модель', desc: 'Идентификатор модели у поставщика API. Её можно сменить и в чате.' },
   API_KEY: { label: 'Ключ API', desc: 'Хранится локально в профиле.' },
   HEADLESS: { label: 'Скрывать окно браузера', desc: 'Chromium работает без окна. Сначала войдите в DeepSeek с видимым окном.' },
   PROXY: { label: 'Прокси', desc: 'http://, https:// или socks5://. Пустое поле: без прокси. Только для браузера: запросы к API идут напрямую.' },
-  RESPONSE_TIMEOUT: { label: 'Ожидание ответа', desc: 'Сколько ждать, если новый текст ответа не появляется. В режиме API это время на весь ответ.', unit: 'мс' },
+  RESPONSE_TIMEOUT: { label: 'Ожидание ответа', desc: 'Сколько ждать, если новый текст ответа не появляется. В режиме API это время на весь ответ, только если платформа не передаёт его по частям.', unit: 'мс' },
   STABLE_DELAY: { label: 'Пауза перед концом ответа', desc: 'Ответ считается готовым, если текст не менялся это время.', unit: 'мс' },
   SEND_DELAY: { label: 'Пауза перед отправкой', desc: 'Между вводом сообщения и отправкой.', unit: 'мс' },
   BUSY_MAX_RETRIES: { label: 'Повторы при занятом сервере', desc: 'Сколько раз нажать «Продолжить» или отправить сообщение заново, когда DeepSeek сообщает, что сервер занят.' },
   BUSY_RETRY_DELAY: { label: 'Пауза между повторами', unit: 'мс' },
   MAX_ITERATIONS: { label: 'Шагов на задачу', desc: 'После этого числа шагов агент останавливается, работу можно продолжить.' },
-  CONTEXT_LIMIT: { label: 'Размер контекста', desc: 'Оценка, сколько токенов помещается в один чат.', unit: 'токенов' },
+  CONTEXT_LIMIT: { label: 'Размер контекста', desc: 'Оценка, сколько токенов помещается в один чат. Для DeepSeek API значение по умолчанию 256000 означает 1 048 576 (его настоящее окно); другое берётся как есть.', unit: 'токенов' },
   CONTEXT_ROLLOVER: { label: 'Когда начинать новый чат', desc: 'Доля контекста от 0 до 1. После неё агент кратко пересказывает чат и продолжает в новом.' },
   MAX_OUTPUT_LENGTH: { label: 'Длина результата инструмента', desc: 'Сколько символов результата видит модель. Чтение файла отдаёт до 100 000 символов (не больше четверти контекста, а в режиме браузера — не больше половины длины одного сообщения).', unit: 'символов' },
   MAX_MESSAGE_CHARS: { label: 'Длина одного сообщения', desc: 'Сколько символов агент вводит в веб-чат за раз; середина более длинного сохраняется в файл. Не меньше 25 000.', unit: 'символов' },
@@ -55,7 +55,9 @@ export const TEXT = {
 const RELAUNCH = new Set(['HEADLESS', 'PROXY', 'PROVIDER']);
 const SECRETS = new Set(['PROXY', 'API_KEY']);
 const SECRET_MASK = '__DSA_SECRET__'; // what src/profiles.js sends instead of a stored secret
-const API_BASE_URLS = ['https://api.quotum.org/v1', 'https://api.openai.com/v1', 'https://openrouter.ai/api/v1', 'https://api.deepseek.com', 'https://api.groq.com/openai/v1', 'http://localhost:11434/v1'];
+const DEFAULT_BASE_URL = 'https://api.openai.com/v1'; // the built-in default in src/config.js
+const DEEPSEEK_BASE_URL = 'https://api.deepseek.com';
+const API_BASE_URLS = [DEEPSEEK_BASE_URL, 'https://api.quotum.org/v1', DEFAULT_BASE_URL, 'https://openrouter.ai/api/v1', 'https://api.groq.com/openai/v1', 'http://localhost:11434/v1'];
 export const form = { fields: [], dirty: false, profile: null };
 let stale = false; // a render was skipped because the view was hidden
 
@@ -71,7 +73,7 @@ function writeField(f, v) {
 }
 function control(s, id) {
   const base = { id, name: s.key, autocomplete: 'off' };
-  if (s.key === 'PROVIDER') return el('select', base, el('option', { value: 'browser', text: 'Браузер DeepSeek' }), el('option', { value: 'api', text: 'OpenAI-совместимый API' }));
+  if (s.key === 'PROVIDER') return el('select', base, el('option', { value: 'browser', text: 'Браузер DeepSeek' }), el('option', { value: 'api', text: 'DeepSeek API или другой OpenAI-совместимый' }));
   if (s.key === 'SUBAGENT_RATE') return el('input', { ...base, type: 'number', min: 1, step: 1 });
   if (s.type === 'number') return el('input', { ...base, type: 'number', step: 'any' });
   if (s.type === 'json') return el('textarea', { ...base, rows: 5, spellcheck: 'false', class: 'mono' });
@@ -121,8 +123,22 @@ function buildField(s, v) {
   }
   writeField(f, f.orig);
   function update() { form.failed = false; f.sync?.(); readField(f); markField(f); refreshBar(); }
-  input.addEventListener('input', update); input.addEventListener('change', update);
+  const typed = () => { f.suggested = false; update(); };
+  input.addEventListener('input', typed); input.addEventListener('change', typed);
   return f;
+}
+/**
+ * DeepSeek is what a new user gets with API mode. The built-in default stays OpenAI (profiles store only
+ * differences from it), so the address is filled in as a visible unsaved draft, and only while no key is stored.
+ */
+function suggestDeepSeek() {
+  const [provider, base, key] = ['PROVIDER', 'API_BASE_URL', 'API_KEY'].map((k) => form.fields.find((f) => f.key === k));
+  if (!provider || !base || !key || key.orig || base.orig !== DEFAULT_BASE_URL) return;
+  const api = provider.input.value === 'api';
+  if (api ? base.input.value !== base.orig : !base.suggested || base.input.value !== DEEPSEEK_BASE_URL) return;
+  writeField(base, api ? DEEPSEEK_BASE_URL : base.orig);
+  base.input.dispatchEvent(new Event('change'));
+  base.suggested = api;
 }
 /** Kept in this browser, applied at once: not a profile setting and not part of the save bar. */
 function appearance() {
@@ -207,6 +223,7 @@ export function renderSettings() {
     button({ label: 'Отменить', kind: 'ghost', id: 'btn-reset', onclick: renderSettings }),
     button({ label: 'Сохранить', kind: 'primary', type: 'submit', id: 'btn-save' }))));
   form.fields.forEach(readField);
+  $('set-PROVIDER')?.addEventListener('change', suggestDeepSeek);
   refreshBar();
   markGroup();
   if (form.saving) form.fields.forEach(f => { f.input.disabled = true; });
