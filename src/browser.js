@@ -582,35 +582,8 @@ class DeepSeekBrowser {
     this._sentLength = outgoing.length;
     await this._contentTooLong(true); // notices already on screen are not about this message; pasting may raise one
     const hasClipboard = await this.page.evaluate(() => !!(navigator.clipboard?.writeText)).catch(() => false);
-    if (hasClipboard) {
-      const previousPaste = pasteTurn;
-      let finishPaste;
-      pasteTurn = new Promise(resolve => { finishPaste = resolve; });
-      await previousPaste;
-      try {
-        this._checkAbort(signal);
-        await el.click();
-        this._checkAbort(signal);
-        await el.fill(''); // paste must replace a saved draft
-        await this.page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
-        // shortcut: 800-character pastes avoid the observed attachment conversion; recalibrate if DeepSeek changes paste handling.
-        for (let offset = 0; offset < outgoing.length;) {
-          this._checkAbort(signal);
-          const end = safeCut(outgoing, Math.min(offset + 800, outgoing.length));
-          await this.page.evaluate(t => navigator.clipboard.writeText(t), outgoing.slice(offset, end));
-          await this.page.keyboard.press('Control+V');
-          offset = end;
-        }
-        const inserted = await el.evaluate(node => node.value ?? node.innerText);
-        if (inserted.replace(/\r/g, '\n') !== outgoing.replace(/\r/g, '\n')) {
-          throw new Error('DeepSeek did not keep the pasted message in its input; it may have become an attachment.');
-        }
-      } finally {
-        finishPaste();
-      }
-    } else {
-      await el.fill(outgoing);
-    }
+    if (hasClipboard) await this._pasteMessage(el, outgoing, signal);
+    else await el.fill(outgoing);
     this._checkAbort(signal);
 
     await this.page.waitForTimeout(this.config.SEND_DELAY);
@@ -632,6 +605,34 @@ class DeepSeekBrowser {
     await this.page.waitForTimeout(500);
     this._rememberChatUrl();
     this._checkAbort(signal);
+  }
+
+  async _pasteMessage(el, outgoing, signal) {
+    const previousPaste = pasteTurn;
+    let finishPaste;
+    pasteTurn = new Promise(resolve => { finishPaste = resolve; });
+    await previousPaste;
+    try {
+      this._checkAbort(signal);
+      await el.click();
+      this._checkAbort(signal);
+      await el.fill(''); // paste must replace a saved draft
+      await this.page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+      // shortcut: 800-character pastes avoid the observed attachment conversion; recalibrate if DeepSeek changes paste handling.
+      for (let offset = 0; offset < outgoing.length;) {
+        this._checkAbort(signal);
+        const end = safeCut(outgoing, Math.min(offset + 800, outgoing.length));
+        await this.page.evaluate(t => navigator.clipboard.writeText(t), outgoing.slice(offset, end));
+        await this.page.keyboard.press('Control+V');
+        offset = end;
+      }
+      const inserted = await el.evaluate(node => node.value ?? node.innerText);
+      if (inserted.replace(/\r/g, '\n') !== outgoing.replace(/\r/g, '\n')) {
+        throw new Error('DeepSeek did not keep the pasted message in its input; it may have become an attachment.');
+      }
+    } finally {
+      finishPaste();
+    }
   }
 
   async _tryFindInput(signal) {
