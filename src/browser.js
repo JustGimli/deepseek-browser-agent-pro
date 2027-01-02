@@ -205,6 +205,7 @@ function proxyOption(value) {
 const USER_MESSAGE = '.ds-message:not(:has(.ds-assistant-message-main-content)):not(:has(.ds-think-content)), ' +
   '[data-role="user"], [data-message-author-role="user"], [class*="user-message"], [class*="user"][class*="message"]';
 const THINK_BLOCK = '.ds-think-content, [class*="think"]';
+let pasteTurn = Promise.resolve(); // Chromium tabs share one clipboard
 // Attribute used to mark replies already counted/read. Named with the per-install tag (see
 // config.js) instead of a fixed string, so it isn't a DOM signature shared by every install.
 const SEEN_ATTR = 'data-seen-' + config.RESULT_TAG.toLowerCase();
@@ -580,18 +581,23 @@ class DeepSeekBrowser {
     const outgoing = fitMessage(text.replace(/\r\n/g, '\n'), this.messageLimit);
     this._sentLength = outgoing.length;
     await this._contentTooLong(true); // notices already on screen are not about this message; pasting may raise one
-    // A real keyboard paste (clipboard write + Ctrl+V) instead of one synthetic insertText
-    // event: it fires the normal focus/keydown/paste/input sequence a human's paste does,
-    // and stays fast regardless of message length (unlike typing 40,000 characters out).
-    // The Clipboard API only exists in a secure context (https, not e.g. an opaque-origin
-    // test page) — fall back to the direct fill there rather than throw.
-    await el.click();
-    this._checkAbort(signal);
     const hasClipboard = await this.page.evaluate(() => !!(navigator.clipboard?.writeText)).catch(() => false);
     if (hasClipboard) {
-      await this.page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
-      await this.page.evaluate(t => navigator.clipboard.writeText(t), outgoing);
-      await this.page.keyboard.press('Control+V');
+      const previousPaste = pasteTurn;
+      let finishPaste;
+      pasteTurn = new Promise(resolve => { finishPaste = resolve; });
+      await previousPaste;
+      try {
+        this._checkAbort(signal);
+        await el.click();
+        this._checkAbort(signal);
+        await el.fill(''); // paste must replace a saved draft
+        await this.page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+        await this.page.evaluate(t => navigator.clipboard.writeText(t), outgoing);
+        await this.page.keyboard.press('Control+V');
+      } finally {
+        finishPaste();
+      }
     } else {
       await el.fill(outgoing);
     }

@@ -102,7 +102,8 @@ test('send captures the reply baseline before submit, not after a fast reply', a
 test('cancel during input preparation prevents submission', async t => {
   const b = fakeBrowser(t);
   const controller = new AbortController();
-  b._findInput = async () => ({ el: { click: async () => controller.abort(), fill: async () => {} }, isTextarea: true });
+  b._findInput = async () => ({ el: { fill: async () => controller.abort() }, isTextarea: true });
+  b.page.evaluate = async () => false;
   b.page.keyboard = { press: async () => {} };
   b._clickSendButton = async () => assert.fail('must not submit after stop');
   await assert.rejects(b.sendMessage('hello', { signal: controller.signal }), { name: 'AbortError' });
